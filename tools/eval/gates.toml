@@ -29,11 +29,11 @@ user-agents_false_blocks = { max = 0 }
 
 # crs_eval: OWASP CRS regression tests, rules of every paranoia level (development data)
 [crs]
-attacks_blocked_pct = { min = 53.8 }      # 54.32 % of 3 730 (categories 930–944)
+attacks_blocked_pct = { min = 54.0 }      # 54.56 % of 3 730 (categories 930–944)
 negatives_blocked_pct = { max = 10.2 }    # 9.67 % of 765
 cat930_blocked_pct = { min = 59.7 }       # 61.19 % of 67, local file inclusion
 cat931_blocked_pct = { min = 24.3 }       # 27.03 % of 37, remote file inclusion
-cat932_blocked_pct = { min = 34.4 }       # 34.93 % of 793, remote code execution
+cat932_blocked_pct = { min = 35.5 }       # 36.07 % of 793, remote code execution
 cat933_blocked_pct = { min = 29.7 }       # 30.28 % of 327, PHP injection
 cat934_blocked_pct = { min = 69.0 }       # 69.58 % of 240, generic (SSRF / SSTI / Node)
 cat941_blocked_pct = { min = 60.2 }       # 60.77 % of 209, XSS
@@ -43,7 +43,7 @@ cat944_blocked_pct = { min = 75.2 }       # 75.77 % of 1 143, Java
 
 # crs_eval --pl 1: paranoia level 1 rules only (the ROADMAP KPI)
 [crs_pl1]
-attacks_blocked_pct = { min = 64.0 }      # 64.51 % of 2 082
+attacks_blocked_pct = { min = 64.0 }      # 64.55 % of 2 082
 negatives_blocked_pct = { max = 13.8 }    # 13.25 % of 453
 
 # realworld_eval: the adaptive engine with the built-in model on one simulated hour

@@ -566,6 +566,28 @@ WAF bypasses found in an internal security review (regression tests in
 - Cost of the bypass fixes above: a typical request took ~19 µs instead of ~17.5 µs before
   the CPU fix brought it to ~15.5 µs (`inspect_bench`).
 
+WAF bypasses found by the red-team harness (`tools/redteam`; regression tests in
+`crates/waf/tests/bypass_regressions.rs`):
+
+- **Content-type confusion**: a JSON body sent as `text/plain` (or `text/html`, XML) was
+  inspected as one value, so `{"id":"1 OR 1<=>1"}` got through although the same value
+  blocks as a query, form or JSON field; a form body sent as JSON or text, and JSON sent as
+  a form, were read the wrong way too. A body is now read by its shape as well as its
+  declared type: one that starts like a JSON object or array and parses is walked as JSON
+  whatever the type, and one that starts like a form (`name=…`) is also read as form fields.
+  Input caps unchanged.
+- **Shell wildcard evasion**: wildcards in place of the letters of a command or file
+  (``127.0.0.1`/u?r/b?n/i?` ``, `;/???/??t /???/p??s??`, `/bin/c?t /e*c/pa*wd`) scored 0.
+  In command position (the start of a value, after a separator, inside backticks or `$(`), a
+  wildcard path that resolves to a command in a standard `bin` directory adds
+  `shell_glob_command` (4), and a wildcard argument that resolves to a sensitive file
+  `shell_glob_file` (4). Wildcards that only extend or replace a whole name (`*.log`,
+  `py*`, `/**/`, `.gitignore` lines), question marks in prose and URLs don't count.
+- Measured: CRS attacks 54.32 → 54.56 % (932 remote code execution 34.93 → 36.07 %,
+  PL1 64.51 → 64.55 %), CRS negatives unchanged, `waf_eval` development and benign
+  unchanged (1 of 17 719); hold-out unchanged (96.2 %). Red team: the rotating and
+  proof-of-work scenarios no longer find a vulnerability (were 1 of 6 each).
+
 Gateway issues found in the same review:
 
 - **Behavioural engine: shared evidence can challenge, not block.** Evidence innocent

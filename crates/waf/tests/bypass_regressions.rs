@@ -993,3 +993,101 @@ fn multipart_delimiters_are_matched_as_parsers_match_them() {
         "benign"
     );
 }
+
+/// Red-team harness (tools/redteam), pow-solver scenario: a JSON body sent as
+/// `text/plain` was inspected as one value, so a payload that blocks as a JSON field got
+/// through. The declared type is the client's choice: a body is read by its shape too.
+#[test]
+fn json_and_form_bodies_under_another_content_type() {
+    let w = Inspector::new();
+    let json = br#"{"id": "1 OR 1<=>1", "n": 5}"#;
+    let form = b"id=1%20OR%201%3C%3D%3E1&n=5";
+    for ct in [
+        None,
+        Some("text/plain"),
+        Some("text/plain; charset=utf-8"),
+        Some("application/octet-stream"),
+        Some("application/x-www-form-urlencoded"),
+        Some("text/html"),
+        Some("application/xml"),
+    ] {
+        assert!(request_score(&w, &[], ct, json) >= BLOCK, "JSON as {ct:?}");
+        assert!(
+            request_score(&w, &[], ct, br#"[{"q": "<script>alert(1)</script>"}]"#) >= BLOCK,
+            "JSON array as {ct:?}"
+        );
+    }
+    for ct in [
+        None,
+        Some("text/plain"),
+        Some("application/json"),
+        Some("application/octet-stream"),
+        Some("application/xml"),
+    ] {
+        assert!(request_score(&w, &[], ct, form) >= BLOCK, "form as {ct:?}");
+    }
+    assert!(request_score(&w, &[], Some("application/json"), br#""1 OR 1<=>1""#) >= BLOCK);
+
+    for (ct, body) in [
+        (
+            "text/plain",
+            &b"Hello, my name is O'Brien. Is this the right place? Thanks!"[..],
+        ),
+        (
+            "text/plain",
+            b"a=b is how most languages assign a value, isn't it? See https://example.com/doc?x=1&y=2",
+        ),
+        (
+            "text/plain",
+            br#"{"comment": "O'Brien asked: is 1 < 2? Yes, and 3 or 4 people agreed."}"#,
+        ),
+        ("text/plain", b"name=O'Brien&city=Cork&note=select a seat"),
+        ("application/json", b"name=John&age=30"),
+        ("text/plain", b"{not json, just braces} and a question?"),
+        ("text/csv", b"name,city\nO'Brien,Cork\nSmith-Jones,Leeds\n"),
+    ] {
+        assert!(
+            request_score(&w, &[], Some(ct), body) < BLOCK,
+            "{ct}: {body:?}"
+        );
+    }
+}
+
+/// Red-team harness, rotating scenario: shell wildcards in place of the letters of a
+/// command (`/u?r/b?n/i?` runs `/usr/bin/id`) or a file (`/e*c/pa*wd`). Only in command
+/// position; question marks in prose and URLs, and globs that list files, stay clean.
+#[test]
+fn shell_wildcard_evasions() {
+    let w = Inspector::new();
+    let form = |v: &str| {
+        w.inspect_value("body:host", v, true)
+            .map_or(0.0, |f| f.score)
+    };
+    for attack in [
+        "127.0.0.1`/u?r/b?n/i?`",
+        "127.0.0.1%60%2Fu%3Fr%2Fb%3Fn%2Fi%3F%60",
+        "127.0.0.1;/???/??t /???/p??s??",
+        "/bin/c?t /e*c/pa*wd",
+        "127.0.0.1|/b?n/c?t /e?c/p?s?w?",
+        "$(/u?r/b?n/wh?am?)",
+        "127.0.0.1;/???/??t${IFS}/???/p??s??",
+        "127.0.0.1\n/b[i]n/c[a-z]t /e[t]c/p[a]sswd",
+    ] {
+        assert!(form(attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "Who is O'Brien? Where does he live?",
+        "is the binary in /usr/bin?",
+        "https://example.com/search?q=shoes&page=2",
+        "/search?q=a+b&sort=price",
+        "/target/\n*.log\n/build/*\n!/build/keep\n/**/node_modules\n/**/b*\n/bin/*",
+        "rm -f /tmp/*.log",
+        "cp src/*.rs /backup/",
+        "Use `?` to match one character: `file?.txt` matches file1.txt",
+        "Glob patterns like /usr/*/bin or ~/.config/**/*.toml are expanded by the shell.",
+        "The pattern /var/log/*.[0-9] matches rotated logs; /tmp/??? matches three-letter names.",
+        "/home/*/public_html",
+    ] {
+        assert!(form(benign) < BLOCK, "{benign}");
+    }
+}

@@ -31,8 +31,49 @@ const EXTRA: &[&str] = &[
 /// regex indicators: Markdown uses them for inline code.
 const SEPARATORS: &[char] = &[';', '\n', '|', '&', '(', ')', '{', '}'];
 
+/// Directories a shell runs commands from, for wildcard paths (`/u?r/b?n/i?`).
+const BIN_DIRS: &[&[&str]] = &[
+    &["bin"],
+    &["sbin"],
+    &["usr", "bin"],
+    &["usr", "sbin"],
+    &["usr", "local", "bin"],
+    &["usr", "local", "sbin"],
+];
+
+/// Files an attacker reads, for wildcard arguments (`/e*c/pa*wd`).
+const SENSITIVE_FILES: &[&str] = &[
+    "/etc/passwd",
+    "/etc/shadow",
+    "/etc/group",
+    "/etc/hosts",
+    "/etc/hostname",
+    "/etc/issue",
+    "/etc/sudoers",
+    "/proc/self/environ",
+    "/proc/self/cmdline",
+    "/proc/version",
+    "/root/.bash_history",
+    "/root/.ssh/id_rsa",
+];
+
+/// A command word as a shell would run it.
+struct Command {
+    name: String,
+    /// shell-shaped arguments: flags, paths, variables, redirections
+    has_args: bool,
+    /// no arguments at all
+    bare: bool,
+    /// the command was only reached through wildcards (`/u?r/b?n/i?`)
+    globbed: bool,
+    /// an argument names a sensitive file through wildcards (`/e*c/pa*wd`)
+    glob_file: bool,
+}
+
 pub(crate) struct Shell {
     commands: HashSet<String>,
+    /// The same names sorted, so a wildcard resolves to the same command every time.
+    sorted: Vec<String>,
     dangerous: HashSet<&'static str>,
     ifs: Regex,
     brace: Regex,
@@ -58,8 +99,12 @@ impl Shell {
                 .map(str::to_ascii_lowercase),
         );
         commands.extend(EXTRA.iter().map(|s| s.to_string()));
+        // dangerous names first: `/???/??` may run `sh` as well as `id`
+        let mut sorted: Vec<String> = commands.iter().cloned().collect();
+        sorted.sort_by_key(|c| (!DANGEROUS.contains(&c.as_str()), c.clone()));
         Self {
             commands,
+            sorted,
             dangerous: DANGEROUS.iter().copied().collect(),
             ifs: Regex::new(r"\$\{ifs[^}]*\}|\$ifs\b").unwrap(),
             // {cat,/etc/passwd} → cat /etc/passwd
@@ -112,6 +157,8 @@ impl Shell {
         let mut at_start = false;
         let mut args = false;
         let mut dangerous = false;
+        let mut globbed = false;
+        let mut glob_file = false;
         let mut commands = 0;
         let mut rest = norm.as_str();
         let mut first = true;
@@ -125,18 +172,35 @@ impl Shell {
             };
             // `$(` opens a command like `(`: drop the `$` left at the end of the segment
             let segment = segment.strip_suffix('$').unwrap_or(segment);
-            if let Some((cmd, has_args, bare)) = self.command(segment) {
+            // Inside backticks a shell runs a command too. Markdown uses them for inline
+            // code, so there only a command hidden behind wildcards counts.
+            let in_backticks = segment
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .filter_map(|s| self.command(s).filter(|c| c.globbed))
+                .map(|c| (c, false));
+            for (c, at_value_start) in self
+                .command(segment)
+                .map(|c| (c, first))
+                .into_iter()
+                .chain(in_backticks)
+            {
                 commands += 1;
-                if first {
+                if at_value_start {
                     at_start = true;
                 } else {
                     chained = true;
                 }
-                args |= has_args;
+                args |= c.has_args;
+                globbed |= c.globbed;
+                glob_file |= c.glob_file;
                 // A sentence may start with a command word ("rm -rf is dangerous") and
                 // user agents list "; java 1.8.0": only a command after a separator,
                 // with shell arguments or on its own (`;sh`), counts as dangerous.
-                dangerous |= !first && (has_args || bare) && self.dangerous.contains(cmd.as_str());
+                dangerous |= !at_value_start
+                    && (c.has_args || c.bare)
+                    && self.dangerous.contains(c.name.as_str());
             }
             first = false;
             match next {
@@ -161,13 +225,21 @@ impl Shell {
         if commands >= 3 {
             out.push(("shell_command_sequence", 2.0));
         }
+        // Nobody types `/u?r/b?n/i?` for `id` or `/e*c/pa*wd` for `/etc/passwd` except to
+        // get past a filter that looks for the plain names.
+        if globbed {
+            out.push(("shell_glob_command", 4.0));
+        }
+        if glob_file {
+            out.push(("shell_glob_file", 4.0));
+        }
         out
     }
 
-    /// The command a shell segment starts with, and whether its arguments look like a
-    /// shell's (flags, paths, variables, redirections), and whether it has no
-    /// arguments at all.
-    fn command(&self, segment: &str) -> Option<(String, bool, bool)> {
+    /// The command a shell segment starts with: its name, whether its arguments look
+    /// like a shell's (flags, paths, variables, redirections), whether it has no
+    /// arguments at all, and whether wildcards hide the command or a sensitive file.
+    fn command(&self, segment: &str) -> Option<Command> {
         let mut words = segment.split_whitespace().peekable();
         // skip `!`, variable assignments (a=b cmd) and redirections before the command
         while let Some(w) = words.peek() {
@@ -186,11 +258,23 @@ impl Shell {
         } else {
             name
         };
-        if name.is_empty() || !self.commands.contains(name) {
-            return None;
-        }
+        let (name, globbed) = if !name.is_empty() && self.commands.contains(name) {
+            // `/b?n/cat`: a plain command name behind a wildcard directory
+            let globbed = glob_path(word).is_some_and(|p| self.glob_command(&p).is_some());
+            (name.to_string(), globbed)
+        } else {
+            let resolved = glob_path(word).and_then(|p| self.glob_command(&p));
+            (resolved?.to_string(), true)
+        };
         // a bare word inside a sentence ("I like cat videos") has no shell syntax around it
         let rest: Vec<&str> = words.collect();
+        let glob_file = rest.iter().any(|a| {
+            glob_path(a).is_some_and(|p| {
+                p.question
+                    .is_none_or(|stem| !SENSITIVE_FILES.contains(&stem))
+                    && SENSITIVE_FILES.iter().any(|f| p.matches(f))
+            })
+        });
         let has_args = rest.iter().any(|a| {
             (a.len() > 1
                 && (a.starts_with('-') || a.starts_with('+'))
@@ -209,8 +293,176 @@ impl Shell {
                 || a.contains("/var/")
         }) || segment.contains('>')
             || segment.contains("&&");
-        Some((name.to_string(), has_args, rest.is_empty()))
+        Some(Command {
+            name,
+            has_args,
+            bare: rest.is_empty(),
+            globbed,
+            glob_file,
+        })
     }
+
+    /// The command a wildcard path runs, if it can run one from a standard directory
+    /// (dangerous commands first). A name that is only `*` matches anything and is not
+    /// taken as a command.
+    fn glob_command(&self, p: &GlobPath) -> Option<&str> {
+        let (name, dirs) = p.parts.split_last()?;
+        if name.iter().all(|t| *t == Tok::Star) {
+            return None;
+        }
+        // "is it in /bin/ls?": a question mark after a command's path ends a sentence
+        if p.question.is_some_and(|stem| {
+            self.commands
+                .contains(stem.rsplit('/').next().unwrap_or(stem))
+        }) {
+            return None;
+        }
+        let in_bin_dir = BIN_DIRS.iter().any(|d| {
+            d.len() == dirs.len() && d.iter().zip(dirs).all(|(lit, pat)| glob_match(pat, lit))
+        });
+        if !in_bin_dir {
+            return None;
+        }
+        self.sorted
+            .iter()
+            .find(|c| glob_match(name, c))
+            .map(String::as_str)
+    }
+}
+
+/// One element of a wildcard pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    Lit(u8),
+    /// `?`
+    Any,
+    /// `*`
+    Star,
+    /// `[abc]`, `[a-z]`, `[!x]`: (negated, inclusive byte ranges)
+    Set(bool, Vec<(u8, u8)>),
+}
+
+/// An absolute path written with shell wildcards, component by component.
+struct GlobPath<'a> {
+    parts: Vec<Vec<Tok>>,
+    /// The path without its last character when that is the only wildcard, a `?`
+    /// (`/bin/i?`, but also "is it in /bin/ls?").
+    question: Option<&'a str>,
+}
+
+impl GlobPath<'_> {
+    /// Whether the pattern matches the literal absolute path `path`.
+    fn matches(&self, path: &str) -> bool {
+        let lits: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+        lits.len() == self.parts.len()
+            && self.parts.iter().zip(&lits).all(|(p, l)| glob_match(p, l))
+    }
+}
+
+/// `word` as a wildcard path written to evade a filter: absolute, at least a directory
+/// and a name, made only of path characters, with a wildcard that stands for letters
+/// *inside* a name (`u?r`, `??t`, `e*c`, `pa*wd`, `c[a]t`). Wildcards that only extend
+/// or replace a whole name (`*.log`, `py*`, `/**/`, `/build/*`) are how people list
+/// files, in docs and `.gitignore` files, and don't count.
+fn glob_path(word: &str) -> Option<GlobPath<'_>> {
+    let ok = |b: u8| b.is_ascii_alphanumeric() || b"/._-?*[]!".contains(&b);
+    if !word.starts_with('/')
+        || word.len() > 128
+        || !word.bytes().all(ok)
+        || !word.contains(['?', '*', '['])
+    {
+        return None;
+    }
+    let comps: Vec<&str> = word.split('/').filter(|c| !c.is_empty()).collect();
+    if comps.len() < 2 {
+        return None;
+    }
+    let parts: Vec<Vec<Tok>> = comps.iter().map(|c| tokens(c)).collect::<Option<_>>()?;
+    let evasive = |p: &[Tok]| {
+        let lit = |t: &Tok| matches!(t, Tok::Lit(_));
+        p.iter().enumerate().any(|(i, t)| match t {
+            Tok::Any | Tok::Set(..) => true,
+            // a literal on both sides: `e*c`, `pa*wd`
+            Tok::Star => p[..i].iter().any(lit) && p[i + 1..].iter().any(lit),
+            Tok::Lit(_) => false,
+        })
+    };
+    if !parts.iter().any(|p| evasive(p)) {
+        return None;
+    }
+    let question = word
+        .strip_suffix('?')
+        .filter(|stem| !stem.contains(['?', '*', '[']));
+    Some(GlobPath { parts, question })
+}
+
+/// The wildcard elements of one path component; `None` for a broken `[` set.
+fn tokens(c: &str) -> Option<Vec<Tok>> {
+    let b = c.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'?' => out.push(Tok::Any),
+            b'*' => {
+                if out.last() != Some(&Tok::Star) {
+                    out.push(Tok::Star);
+                }
+            }
+            b'[' => {
+                let neg = b.get(i + 1) == Some(&b'!');
+                let start = i + 1 + usize::from(neg);
+                let close = start + 1 + b.get(start + 1..)?.iter().position(|&x| x == b']')?;
+                let set = &b[start..close];
+                let mut ranges = Vec::new();
+                let mut k = 0;
+                while k < set.len() {
+                    if k + 2 < set.len() && set[k + 1] == b'-' {
+                        ranges.push((set[k], set[k + 2]));
+                        k += 3;
+                    } else {
+                        ranges.push((set[k], set[k]));
+                        k += 1;
+                    }
+                }
+                out.push(Tok::Set(neg, ranges));
+                i = close;
+            }
+            x => out.push(Tok::Lit(x)),
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// Wildcard match of one component, `*` backtracking to its last position (linear in
+/// practice, never exponential).
+fn glob_match(p: &[Tok], s: &str) -> bool {
+    let s = s.as_bytes();
+    let one = |t: &Tok, c: u8| match t {
+        Tok::Lit(x) => *x == c,
+        Tok::Any => true,
+        Tok::Set(neg, r) => r.iter().any(|(lo, hi)| (*lo..=*hi).contains(&c)) != *neg,
+        Tok::Star => false,
+    };
+    let (mut pi, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if pi < p.len() && p[pi] == Tok::Star {
+            star = Some((pi, si));
+            pi += 1;
+        } else if pi < p.len() && one(&p[pi], s[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some((sp, ss)) = star {
+            pi = sp + 1;
+            si = ss + 1;
+            star = Some((sp, ss + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|t| *t == Tok::Star)
 }
 
 #[cfg(test)]
@@ -257,6 +509,88 @@ mod tests {
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
         }
+    }
+
+    #[test]
+    fn wildcard_commands_and_files_score_high() {
+        let s = Shell::new();
+        for v in [
+            "127.0.0.1`/u?r/b?n/i?`",
+            "127.0.0.1;/u?r/b?n/i?",
+            "$(/u?r/b?n/i?)",
+            "127.0.0.1;/???/??t /???/p??s??",
+            "/bin/c?t /e*c/pa*wd",
+            ";/bin/c?t /e*c/pa*wd",
+            "x|/b?n/cat /etc/passwd",
+            "127.0.0.1;/bin/i?",
+            "`/???/?h -c id`",
+            "a&&/b[a-z]n/c[!x]t /etc/hosts",
+            "127.0.0.1\n/usr//b?n/wh?ami",
+            "/u?r/b?n/i?",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+            assert!(
+                s.scan(v).iter().any(|(n, _)| n.starts_with("shell_glob")),
+                "{v}: {:?}",
+                s.scan(v)
+            );
+        }
+        // a wildcard resolves to the same command every time, dangerous ones first
+        let p = glob_path("/???/??").unwrap();
+        assert_eq!(s.glob_command(&p), Some("cc"));
+        let p = glob_path("/???/?h").unwrap();
+        assert_eq!(s.glob_command(&p), Some("sh"));
+    }
+
+    #[test]
+    fn wildcards_in_prose_urls_and_file_lists_stay_low() {
+        let s = Shell::new();
+        for v in [
+            "who is o'brien? where does he live?",
+            "where is /bin/c?",
+            "is the binary in /usr/bin?",
+            "is that /usr/local/bin/node?",
+            "https://example.com/search?q=shoes&page=2",
+            "/search?q=a+b&sort=price",
+            "/api/v1/items?id=3&sort=desc",
+            "/target/\n*.log\n/build/*\n!/build/keep\n/**/node_modules\n/**/b*\n/bin/*\n/sbin/*.d",
+            "rm -f /tmp/*.log",
+            "ls /usr/lib/*.so",
+            "cp src/*.rs /backup/",
+            "use `?` to match one character: `file?.txt` matches file1.txt",
+            "glob patterns like /usr/*/bin or ~/.config/**/*.toml are expanded by the shell.",
+            "the pattern /var/log/*.[0-9] matches rotated logs; /tmp/??? matches three-letter names.",
+            "/home/*/public_html",
+            "/usr/local/bin/*",
+            "/bin/[ is the test command",
+            "/* a c comment */ int x = 1;",
+        ] {
+            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
+            assert!(
+                !s.scan(v).iter().any(|(n, _)| n.starts_with("shell_glob")),
+                "{v}: {:?}",
+                s.scan(v)
+            );
+        }
+    }
+
+    #[test]
+    fn wildcard_matching() {
+        let m = |p: &str, s: &str| glob_match(&tokens(p).unwrap(), s);
+        assert!(m("u?r", "usr"));
+        assert!(m("??t", "cat"));
+        assert!(!m("??t", "cats"));
+        assert!(m("pa*wd", "passwd"));
+        assert!(m("*", ""));
+        assert!(m("c[a-z]t", "cat"));
+        assert!(!m("c[!a]t", "cat"));
+        assert!(m("a*b*c", "axxbyyc"));
+        assert!(!m("a*b*c", "axxbyy"));
+        assert!(tokens("c[at").is_none());
+        // many stars on a long name stay fast (no exponential backtracking)
+        let long = "a".repeat(120);
+        assert!(!m(&"*a".repeat(20), &format!("{long}b")));
+        assert!(!m("*a*a*a*a*a*a*a*a*b", &long));
     }
 
     #[test]
