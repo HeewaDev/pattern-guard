@@ -536,6 +536,9 @@ pub struct WafConfig {
     /// Parameter / field names whose values are not inspected (e.g. `password`, `html_body`).
     #[serde(default)]
     pub exclude_params: Vec<String>,
+    /// Small edits of a payload the WAF blocked, from the same client.
+    #[serde(default)]
+    pub near_duplicate: NearDuplicateConfig,
 }
 
 impl Default for WafConfig {
@@ -629,6 +632,59 @@ impl WafConfig {
             .with_max_body_len(self.inspect_body_bytes)
             .with_flag_oversize(self.flag_oversize)
     }
+}
+
+/// `[waf.near_duplicate]`: the retry loop of an attacker who edits a blocked payload
+/// until it gets through (see `policy/near_duplicate.rs`). It only acts on clients that
+/// had a WAF block within `window_secs`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NearDuplicateConfig {
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    /// Jaccard similarity (0–1] of two values' character 3-grams from which one is a
+    /// near-duplicate of the other.
+    #[serde(default = "d_nd_similarity")]
+    pub similarity: f64,
+    /// A near-duplicate of a blocked payload that the WAF scores at least this (below
+    /// `block_score`), in the same attack class, is blocked.
+    #[serde(default = "d_log_score")]
+    pub min_score: f64,
+    /// Distinct near-duplicates below that, within `window_secs`, that ban the client
+    /// through `[bans]` (0: never).
+    #[serde(default = "d_nd_ban_after")]
+    pub ban_after: u32,
+    /// How long a blocked payload is remembered, and the window of `ban_after`.
+    #[serde(default = "d_nd_window")]
+    pub window_secs: u64,
+    /// Blocked payloads remembered per client (newest kept).
+    #[serde(default = "d_nd_remember")]
+    pub remember: usize,
+    /// Clients remembered (least recently used evicted).
+    #[serde(default = "d_nd_max_clients")]
+    pub max_clients: usize,
+}
+
+impl Default for NearDuplicateConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_nd_similarity() -> f64 {
+    0.5
+}
+fn d_nd_ban_after() -> u32 {
+    5
+}
+fn d_nd_window() -> u64 {
+    600
+}
+fn d_nd_remember() -> usize {
+    8
+}
+fn d_nd_max_clients() -> usize {
+    10_000
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1486,6 +1542,17 @@ impl GatewayConfig {
                     .into(),
             );
         }
+        let nd = &self.waf.near_duplicate;
+        let similarity_ok = nd.similarity > 0.0 && nd.similarity <= 1.0;
+        if !similarity_ok
+            || !(0.0..=self.waf.block_score).contains(&nd.min_score)
+            || nd.window_secs == 0
+            || !(1..=64).contains(&nd.remember)
+            || !(1..=10_000_000).contains(&nd.max_clients)
+            || nd.ban_after > 1000
+        {
+            return Err("waf.near_duplicate: need 0 < similarity ≤ 1, 0 ≤ min_score ≤ waf.block_score, window_secs ≥ 1, remember 1–64, max_clients 1–10 000 000, ban_after ≤ 1000".into());
+        }
         if self.bans.threshold == 0
             || self.bans.escalation < 1.0
             || !self.bans.escalation.is_finite()
@@ -1856,6 +1923,41 @@ mod tests {
         let e = GatewayConfig::from_toml_str(tiny).unwrap_err();
         assert!(e.contains("waf.inspect_body_bytes"), "{e}");
         assert!(GatewayConfig::from_toml_str(&format!("{tiny}flag_oversize = false\n")).is_ok());
+    }
+
+    #[test]
+    fn near_duplicate_defaults_and_bounds() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        let nd = &c.waf.near_duplicate;
+        assert!(
+            nd.enabled,
+            "on by default: it only acts on clients with a WAF block"
+        );
+        assert_eq!(
+            (nd.similarity, nd.min_score, nd.ban_after, nd.window_secs),
+            (0.5, 4.0, 5, 600)
+        );
+        assert_eq!((nd.remember, nd.max_clients), (8, 10_000));
+        let bad = |l: &str| {
+            GatewayConfig::from_toml_str(&format!(
+                "upstream = \"http://x\"\n[waf.near_duplicate]\n{l}\n"
+            ))
+            .is_err()
+        };
+        for l in [
+            "similarity = 0.0",
+            "similarity = 1.5",
+            "min_score = 8.0",
+            "window_secs = 0",
+            "remember = 0",
+            "remember = 65",
+            "max_clients = 0",
+            "ban_after = 5000",
+            "typo = 1",
+        ] {
+            assert!(bad(l), "{l}");
+        }
+        assert!(!bad("enabled = false\nban_after = 0\nsimilarity = 1.0"));
     }
 
     #[test]

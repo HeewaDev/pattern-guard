@@ -269,6 +269,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use are refused (`content-*`, `x-forwarded-*`, `expect`, `accept-encoding`, …). Off by
   default. It applies on a reload; a missing (or non-Unicode) `secret_env` variable stops
   start-up or refuses the reload. `Debug` of the config shows the secret as `<redacted>`.
+- **Near-duplicate payload detection** (`[waf.near_duplicate]`, on by default): the
+  gateway remembers MinHash fingerprints (character 3-grams of the WAF's normalised value)
+  of the values the WAF blocked, per client. A later value from that client that is a
+  near-duplicate (Jaccard ≥ `similarity`, 0.5) and that the WAF still scores at least
+  `min_score` (4) in the same class is blocked (layer `waf`, reason `waf:near_duplicate at
+  <location> (…)`); `ban_after` (5) distinct other near-duplicates within `window_secs`
+  (600) ban the client through `[bans]`. A person who edits the trigger out of a falsely
+  blocked value is never blocked, and re-sending the same value counts once. Detect mode
+  logs only. Path and header values never count towards a ban, nor does a typing edit of
+  the client's previous value in the same parameter (text added or removed at the end,
+  one character inserted or deleted: a search box that sends every keystroke). Bounded:
+  `max_clients` (10 000) × `remember` (8) fingerprints of 128 bytes, plus the last value
+  (≤ 256 bytes) of two parameters per client, in memory only. New metric
+  `pattern_guard_near_duplicates_total{result="block|count|ban"}`. WAF API:
+  `Inspector::inspect_observed` and `ValueView` (every inspected value with its normalised
+  form and score); `Bans::ban_offender`.
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit
   now sets `ExecReload`), or with `pattern_guard_gateway::reload` / `reload_from_path`.
   The whole config, the engine config and its model are validated and compiled before

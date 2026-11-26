@@ -36,6 +36,7 @@ learning layers.
 | `policy/bans.rs` | `[bans]` escalating bans for repeat offenders, `[traps]` honeypot paths (`Bans`), and the counts per IP (`Offenders`) |
 | `policy/deception.rs` | `[deception]`: the per-deployment `Decoys` (HMAC-derived), recognising a touch, the bans it records, and the subnet / fingerprint / account `Marks` (learned) |
 | `policy/browser.rs` | `made_for_a_page`: whether a browser made a request for a page, or a link previewer for a posted link (Fetch Metadata, `Origin`, `Accept`, a foreign `Referer`, old Safari, previewer user agents); such decoy touches are only logged |
+| `policy/near_duplicate.rs` | `[waf.near_duplicate]`: MinHash fingerprints of the values the WAF blocked, per client (`NearDuplicates`); a `Matcher` fed every inspected value; `apply` blocks suspicious near-duplicates and bans after `ban_after` other ones |
 | `policy/protocol.rs` | `[protocol]`: methods, sizes, NUL bytes, `Host`, restricted extensions |
 | `policy/bola/` | `[bola]`: `Bola` (endpoints, thresholds, `check` → hit + **ticket**, `Ticket::refused` for a refused request, `Ticket::settle` with the upstream's answer, the `classification_label` hook), `names.rs` (resource namespaces: which resource an endpoint and an id in an answer name), `learn.rs` (ids and owner fields read from 2xx JSON answers as they stream out: `Tee`, under a global byte budget), `store.rs` (`BolaState`: per-user owned-object Bloom filters keyed by namespace, windows, sharers, endpoint baselines; one lock), `persist.rs` (the `.bola` state file, streamed both ways) |
 | `identity/` | `[identity]`: `Identity` (token source, keys, verification cache, `User` = 64-bit hash of issuer and user claim, plus the issuer-bound `Claim` for `[bola]` when tokens come from one issuer), `jwt.rs` (strict compact-JWS verification: the key decides the algorithm, claims before signatures), `keys.rs` (PEM and JWKS loading, a minimal DER reader) |
@@ -156,7 +157,7 @@ The stages below are in code order.
 | 6 | Rules | Country lookup (if a GeoDb is loaded), then `rules.evaluate`. The first terminal rule wins, `log` rules accumulate, `skip_waf` sets a flag. A terminal `allow` → forward immediately |
 | 7 | Gatekeeper checks | `identity.user` (a verified JWT names the user; anything else, nobody), `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `bola.check` (a verified user on a `[bola]` endpoint: hit and ticket), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away, unless `made_for_a_page` says a browser made it for a page or a previewer fetched it (then it is only logged). `deception::check` looks up the marks of earlier decoy touches (subnet, fingerprint, account) and whether this request touches a decoy (the key in headers always; in the target and body, and the honeypot field, only where payloads are inspected: not on `exclude_paths` or `skip_waf`). A touch a browser made for a page or a previewer fetched (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, a subresource `Accept`, a foreign `Referer`, an old Safari, a previewer's user agent) is only logged; any other calls `bans.ban_now` and marks the subnet, fingerprint and accounts (header tokens; cookie and Basic sessions only when the key came in a request header) |
 | 8 | Behavioural ML | `guard.assess(event)` with actor `ip:<addr>` (`user:<hash>` with `identity.engine_actor`), method, path + query, server time, IP, UA and fingerprint header. **This runs on every request from here on**, including ones blocked below |
-| 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect_with(.., cfg.waf.inspect_limits())` over path, query, headers, cookies and the whole body. The inspector keeps to `inspect_body_bytes` (64 KiB) of parameters (multipart fields and names count, file content doesn't; text files have a budget of the same size) and flags the rest as `inspection_limit` (7) unless `flag_oversize = false`; a file body (binary, plain text, CSV) past it is not flagged. The limits come from the current config, so they change on a reload. Findings below `log_score` (4) or on an `exclude_params` name are dropped |
+| 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect_with(.., cfg.waf.inspect_limits())` over path, query, headers, cookies and the whole body. The inspector keeps to `inspect_body_bytes` (64 KiB) of parameters (multipart fields and names count, file content doesn't; text files have a budget of the same size) and flags the rest as `inspection_limit` (7) unless `flag_oversize = false`; a file body (binary, plain text, CSV) past it is not flagged. The limits come from the current config, so they change on a reload. Findings below `log_score` (4) or on an `exclude_params` name are dropped. With `[waf.near_duplicate]` (default on) it is `inspect_observed`: every value (with its score, even below `min_score`) goes to a `Matcher` holding the client's remembered fingerprints; the usual client has none, so a clean value costs one branch |
 | 10 | Reputation | `intel.lookup(ip)` (the strongest live entry) and `access.deny` |
 | 11 | Fuse | See [Fusion](#fusion) |
 | 12 | Adjust | Challenge with `challenge.enabled = false` → Block. A valid clearance cookie turns Challenge or Delay (never Block) into Allow |
@@ -190,7 +191,7 @@ therefore the tie-break order, is:
 | 8 | `rule` (log) | Allow | `rule-log:<name>` |
 | 9 | `challenge_list` | Challenge | `challenge_list` |
 | 10 | `reputation` | Block (ban), Challenge | `<source>: <reason>`; decoy marks after it: `gateway:decoy: account=<hash>` (Block), `gateway:decoy: subnet <net>` / `fingerprint` (Challenge) |
-| 11 | `waf` | Block when top score ≥ `block_score` (7) | `waf:<class> at <location> (score N)` |
+| 11 | `waf` | Block when top score ≥ `block_score` (7); then, from `near_duplicate::apply`, Block for a near-duplicate of a payload this client had blocked (suspicious, same class) or for the `ban_after`-th other one | `waf:<class> at <location> (score N)`, `waf:near_duplicate at <location> (…)` |
 | 12 | `behaviour` | Block, Challenge, Delay | `ml:<reason>,<reason>,…` |
 | 13 | `bola` | Block, Challenge, Allow (log, the default) | `bola:<endpoint>:<signal>+<signal> user=<hash> object=<hash>` |
 
@@ -333,7 +334,7 @@ with SHA-256, keeping 64 bits. Caches hold at most 200 000 entries, and 256 acco
   snapshot too, for its connection-level limits.
 - `learned`: what is learned from traffic. The behavioural `Guard`, the `IntelStore`,
   ban `Offenders`, rate-limit `Buckets`, `OperationCaches` (with the login counters), the
-  `Inventory` and `BolaState` (`[bola]`). Entries of rate limits, operations and logins are keyed by the definition's
+  `Inventory`, `BolaState` (`[bola]`) and the `NearDuplicates` fingerprints. Entries of rate limits, operations and logins are keyed by the definition's
   name (`policy::definition_ids`), not its position in the config.
 - `runtime`: the WAF `Inspector` (config-independent and expensive to build), the upstream
   HTTP client, `Metrics`, the decision log, the connection and in-flight counts, the request
@@ -351,6 +352,7 @@ A request that reaches the fuse takes these locks:
 | `learned.offenders` | `Mutex<LruCache>` (100 000) | on a Block in prevent mode | |
 | `learned.decoy_marks` | one `Mutex` over three `LruCache`s (100 000 each) | 1× with `[deception]` (2× when an account is marked, 3× on a touch) | |
 | `learned.bola` | one `Mutex` (owned sets, windows, sharers, baselines) | verified users only: 1× on a `[bola]` endpoint, 1× more when the answer is settled, 1× per 2xx JSON answer read for ids | a few lookups held; the JSON is parsed outside the lock |
+| `learned.near_duplicates` | `Mutex<LruCache>` (`max_clients`, 10 000) | 1× (copy the client's fingerprints and last values), again when a value was blocked or counted, or a client with blocks sent a parameter (its last value, for typing) | matching runs outside the lock |
 | `intel` | `RwLock` | 1 read | single IPs and /64s are map lookups; other ranges a linear scan |
 | `in_flight` | `Mutex<HashMap>` | per request (enter and leave) | requests in flight per resolved client IP |
 | `conns` | `Mutex<HashMap>` | per connection, not per request | |

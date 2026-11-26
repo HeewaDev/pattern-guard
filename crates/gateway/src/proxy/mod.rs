@@ -199,7 +199,20 @@ pub async fn handle(
     }
     let assessment = state.learned.guard.assess(&event);
 
-    // ---- WAF ----
+    // ---- WAF (and near-duplicates of payloads this client had blocked) ----
+    let excluded = |location: &str| {
+        param_name(location).is_some_and(|n| {
+            c.cfg
+                .waf
+                .exclude_params
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(n))
+        })
+    };
+    let nd = &c.cfg.waf.near_duplicate;
+    let mut near = (nd.enabled && c.cfg.waf.enabled && payload).then(|| {
+        (state.learned.near_duplicates).matcher(nd, c.cfg.waf.block_score, ip, Instant::now())
+    });
     let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
         let headers: Vec<(String, String)> = parts
             .headers
@@ -212,31 +225,25 @@ pub async fn handle(
             .collect();
         // the whole body: the inspector keeps to `inspect_body_bytes` itself, flags
         // what it couldn't inspect, and still finds fields after large file uploads
-        state
-            .runtime
-            .waf
-            .inspect_with(
-                &HttpRequest {
-                    path_and_query: &path_q,
-                    headers: &headers,
-                    content_type: header_str(&parts.headers, "content-type"),
-                    body: &body,
-                },
-                c.cfg.waf.inspect_limits(),
-            )
-            .findings
-            .into_iter()
-            .filter(|f| f.score >= c.cfg.waf.log_score)
-            .filter(|f| {
-                !param_name(&f.location).is_some_and(|n| {
-                    c.cfg
-                        .waf
-                        .exclude_params
-                        .iter()
-                        .any(|x| x.eq_ignore_ascii_case(n))
-                })
-            })
-            .collect()
+        let req = HttpRequest {
+            path_and_query: &path_q,
+            headers: &headers,
+            content_type: header_str(&parts.headers, "content-type"),
+            body: &body,
+        };
+        let (waf, limits) = (&state.runtime.waf, c.cfg.waf.inspect_limits());
+        match near.as_mut() {
+            Some(m) => waf.inspect_observed(&req, limits, &mut |v| {
+                if !excluded(v.location) {
+                    m.observe(v)
+                }
+            }),
+            None => waf.inspect_with(&req, limits),
+        }
+        .findings
+        .into_iter()
+        .filter(|f| f.score >= c.cfg.waf.log_score && !excluded(&f.location))
+        .collect()
     } else {
         Vec::new()
     };
@@ -395,6 +402,9 @@ pub async fn handle(
                 ),
             ));
         }
+    }
+    if let Some(m) = near {
+        crate::policy::near_duplicate::apply(&state, &c, &mut verdict, m, ip);
     }
     let ml = match assessment.decision {
         Decision::Block => Action::Block,

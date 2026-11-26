@@ -49,6 +49,11 @@ pub struct Metrics {
     pub reloads_ok: AtomicU64,
     /// Config reloads that were refused (the running config was kept).
     pub reloads_failed: AtomicU64,
+    /// `[waf.near_duplicate]`: near-duplicates of a blocked payload that were blocked,
+    /// counted towards a ban, and the bans (or would-be bans in detect mode).
+    pub near_duplicate_blocks: AtomicU64,
+    pub near_duplicate_counted: AtomicU64,
+    pub near_duplicate_bans: AtomicU64,
     pub duration_us_sum: AtomicU64,
     pub requests: AtomicU64,
     /// HTML pages and robots.txt files that got the `[deception]` decoys.
@@ -337,6 +342,22 @@ impl Metrics {
             let _ = writeln!(
                 s,
                 "pattern_guard_requests_rejected_total{{reason=\"{reason}\"}} {}",
+                v.load(Relaxed)
+            );
+        }
+        c(
+            &mut s,
+            "pattern_guard_near_duplicates_total",
+            "Near-duplicates of a payload the WAF blocked for the same client, by result (block: suspicious, blocked; count: counted towards a ban; ban: the client reached waf.near_duplicate.ban_after).",
+        );
+        for (result, v) in [
+            ("block", &self.near_duplicate_blocks),
+            ("count", &self.near_duplicate_counted),
+            ("ban", &self.near_duplicate_bans),
+        ] {
+            let _ = writeln!(
+                s,
+                "pattern_guard_near_duplicates_total{{result=\"{result}\"}} {}",
                 v.load(Relaxed)
             );
         }

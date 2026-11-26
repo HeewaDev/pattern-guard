@@ -132,6 +132,29 @@ impl Bans {
         Duration::from_secs(secs)
     }
 
+    /// Bans immediately for `ban_secs`, escalating like a repeat-offender ban (e.g. on
+    /// near-duplicate payloads); `None` when `[bans]` is disabled.
+    pub fn ban_offender(
+        &self,
+        offenders: &Offenders,
+        ip: IpAddr,
+        intel: &IntelStore,
+        reason: String,
+    ) -> Option<Duration> {
+        if !self.cfg.enabled {
+            return None;
+        }
+        let now = Instant::now();
+        let mut g = offenders.lock();
+        let o = g.get_or_insert_mut(ip, Offender::default);
+        o.recent.clear();
+        let secs = self.duration_for(o.bans, self.cfg.ban_secs);
+        o.bans += 1;
+        drop(g);
+        add_ban(intel, ip, secs, reason, now);
+        Some(Duration::from_secs(secs))
+    }
+
     fn duration_for(&self, previous_bans: u32, base: u64) -> u64 {
         let factor = self.cfg.escalation.powi(previous_bans.min(32) as i32);
         ((base as f64 * factor) as u64).min(self.cfg.max_ban_secs.max(base))

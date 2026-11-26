@@ -15,6 +15,7 @@ Detection results and their history are in [../FEATURES.md](../FEATURES.md) and
 | `Inspector::new()` | Compile all indicators. Expensive: do it once |
 | `Inspector::inspect(&HttpRequest) -> Inspection` | Walk a whole request and return one `Finding` per suspicious value |
 | `Inspector::inspect_with(&HttpRequest, InspectLimits) -> Inspection` | The same within caps given per call, so one inspector serves callers whose caps differ or change (the gateway takes them from `[waf]` on every request, so they reload) |
+| `Inspector::inspect_observed(&HttpRequest, InspectLimits, &mut dyn FnMut(&ValueView))` | `inspect_with`, and calls the closure for every inspected value with its normalised form and its top class and score, even below `min_score` (the gateway's near-duplicate detection) |
 | `Inspector::inspect_value(location, raw, form) -> Option<Finding>` | Score a single value (`form = true`: `+` means space) |
 | `Inspector.min_score` (3.0) | Findings below it are dropped |
 | `Inspector.max_value_len` (64 KiB), `.max_body_len` (64 KiB), `.flag_oversize` (true); `Inspector::limits()` | The caps `inspect` uses (see [Input caps](#performance)). Past one, the request gets an `inspection_limit` finding unless `flag_oversize` is off |

@@ -112,10 +112,14 @@ enum BodyLimit {
     PartHeaders,
 }
 
+/// A caller's closure that sees every inspected value (see [`Inspector::inspect_observed`]).
+type Observer<'o> = RefCell<&'o mut dyn FnMut(&ValueView<'_>)>;
+
 /// Per-request inspection state.
 #[derive(Default)]
-struct Scan {
+struct Scan<'o> {
     limits: InspectLimits,
+    observer: Option<Observer<'o>>,
     values: Cell<usize>,
     set_time: Cell<Duration>,
     limited: Cell<bool>,
@@ -142,7 +146,7 @@ struct Scan {
     json_clean: RefCell<HashSet<u64>>,
 }
 
-impl Scan {
+impl Scan<'_> {
     fn new(limits: InspectLimits) -> Self {
         Self {
             limits,
@@ -186,6 +190,20 @@ pub struct Finding {
     pub indicators: Vec<&'static str>,
     /// Decoded value for the log, cut to [`SAMPLE_BYTES`].
     pub sample: String,
+}
+
+/// One value as the inspector saw it, for callers that compare values across requests
+/// (the gateway's near-duplicate detection). See [`Inspector::inspect_observed`].
+#[derive(Debug)]
+pub struct ValueView<'a> {
+    /// As in [`Finding::location`].
+    pub location: &'a str,
+    /// The decoded value the indicators ran on: URL, `%u`, entity and escape decoding,
+    /// lower-cased, whitespace collapsed; at most `max_value_len` bytes.
+    pub normalised: &'a str,
+    /// The strongest class and its score (0–10), before `min_score` is applied; `None`
+    /// when no indicator matched.
+    pub top: Option<(AttackClass, f64)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -605,7 +623,15 @@ impl Inspector {
             }
         }
 
-        let (class, (score, inds)) = scores.into_iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
+        let top = scores.into_iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        if let Some(observe) = &scan.observer {
+            (observe.borrow_mut())(&ValueView {
+                location,
+                normalised: &decoded,
+                top: top.as_ref().map(|(c, (s, _))| (*c, s.min(10.0))),
+            });
+        }
+        let (class, (score, inds)) = top?;
         let score = score.min(10.0);
         if score < self.min_score {
             return None;
@@ -628,7 +654,26 @@ impl Inspector {
 
     /// [`inspect`](Self::inspect) within `limits` instead of the inspector's own fields.
     pub fn inspect_with(&self, req: &HttpRequest, limits: InspectLimits) -> Inspection {
-        let scan = Scan::new(limits);
+        self.inspect_scan(req, Scan::new(limits))
+    }
+
+    /// [`inspect_with`](Self::inspect_with), calling `observe` once for every value it
+    /// inspects, whatever its score (a JSON key or string already inspected clean in this
+    /// request is not repeated). Synthetic findings (`inspection_limit`, `json_too_deep`,
+    /// multipart anomalies, upload checks) are not values and are not observed.
+    pub fn inspect_observed(
+        &self,
+        req: &HttpRequest,
+        limits: InspectLimits,
+        observe: &mut dyn FnMut(&ValueView<'_>),
+    ) -> Inspection {
+        let mut scan = Scan::new(limits);
+        scan.observer = Some(RefCell::new(observe));
+        self.inspect_scan(req, scan)
+    }
+
+    fn inspect_scan(&self, req: &HttpRequest, scan: Scan) -> Inspection {
+        let limits = scan.limits;
         let mut out = Inspection::default();
         let mut push = |f: Option<Finding>| {
             if let Some(f) = f {
@@ -1404,6 +1449,48 @@ mod tests {
                 assert_eq!(set, w.indicator_matches(v, true, jndi_only), "{v:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_observer_sees_every_value_with_its_score() {
+        let w = Inspector::new();
+        let headers = vec![("User-Agent".to_string(), "Mozilla/5.0".to_string())];
+        let req = HttpRequest {
+            path_and_query: "/p?q=Blue+Jacket&id=1%20OR%201%3D1&n=a%2F*b*%2F",
+            headers: &headers,
+            content_type: Some("application/json"),
+            body: br#"{"a": "same", "b": "same", "c": "<script>alert(1)</script>"}"#,
+        };
+        let mut seen: Vec<(String, String, Option<f64>)> = Vec::new();
+        let observed = w.inspect_observed(&req, w.limits(), &mut |v| {
+            seen.push((
+                v.location.to_string(),
+                v.normalised.to_string(),
+                v.top.map(|t| t.1),
+            ))
+        });
+        let plain = w.inspect(&req);
+        let key = |i: &Inspection| {
+            i.findings
+                .iter()
+                .map(|f| (f.location.clone(), f.score))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(key(&observed), key(&plain), "observing changes nothing");
+        let get = |loc: &str| seen.iter().find(|s| s.0 == loc).cloned();
+        assert_eq!(
+            get("query:q"),
+            Some(("query:q".into(), "blue jacket".into(), None))
+        );
+        assert!(get("query:id").unwrap().2.unwrap() >= 7.0);
+        // below `min_score` (no finding), the score is still reported
+        let weak = get("query:n").unwrap().2.unwrap();
+        assert!(weak > 0.0 && weak < w.min_score, "{weak}");
+        assert!(plain.findings.iter().all(|f| f.location != "query:n"));
+        assert!(get("path").is_some() && get("header:user-agent").is_some());
+        assert!(get("json.c").unwrap().2.unwrap() >= 7.0);
+        // a JSON string inspected clean once is not repeated
+        assert_eq!(seen.iter().filter(|s| s.1 == "same").count(), 1);
     }
 
     #[test]

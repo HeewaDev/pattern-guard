@@ -54,6 +54,7 @@ Find the request (by the block page reference, or by IP and time) and look at `l
 | `layer` | Typical cause | Fix |
 |---|---|---|
 | `waf` | A field legitimately contains code/HTML/SQL-like text (CMS editor, code paste) | `waf.exclude_params = ["field"]`, or `waf.exclude_paths` for whole endpoints. Raise `block_score` only as a last resort. |
+| `waf`, reason `waf:near_duplicate …` | After a WAF block, the client sent a variant of the blocked value that is still suspicious, or `ban_after` different variants (typing edits of the previous value don't count, so a field rewritten several characters at a time after a false positive) | Fix the first block (above); then raise `waf.near_duplicate.ban_after`, set it to 0 (never ban), or `enabled = false`. |
 | `behaviour` | Legit automation (monitor, partner, mobile app sync) or an unusual but valid usage pattern | In `guard.toml`: `[guard.actors."ip:x.x.x.x"] trusted = true`. For many such cases, label your logs and retrain (`pattern-guard train`). |
 | `reputation` | Shared IP (carrier NAT, VPN) on a community blocklist | `access.allow`, or switch that source to challenge. |
 | `deny_list` / `challenge_list` | Your own lists | Edit `[access]`. |

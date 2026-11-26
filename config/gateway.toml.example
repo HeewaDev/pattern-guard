@@ -103,6 +103,17 @@ exclude_paths = ["/healthz"]
 exclude_params = []                    # e.g. ["html_body"] for rich-text editors; a name
                                        # is excluded in every location and on every path
 
+# Small edits of a payload the WAF blocked, from the same client: the retry loop of an
+# attacker or agent. Only acts on clients that had a WAF block within window_secs.
+[waf.near_duplicate]
+enabled = true
+similarity = 0.5                       # Jaccard similarity (0–1] of character 3-grams
+min_score = 4.0                        # near-duplicate scoring this (same class): blocked
+ban_after = 5                          # distinct other near-duplicates: ban via [bans] (0 = never)
+window_secs = 600                      # how long blocked payloads are remembered
+remember = 8                           # blocked payloads per client (1–64)
+max_clients = 10000                    # clients remembered (LRU)
+
 [challenge]
 enabled = true
 difficulty = 16                        # leading zero bits; ~0.1–0.5 s in a browser

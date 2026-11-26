@@ -1305,6 +1305,58 @@ against a live Wazuh manager:
   at the price of not inspecting its other parameters.
 * Measured accuracy, including hold-out results and their limits: [FEATURES.md](FEATURES.md) §3.
 
+### Near-duplicates of a blocked payload (`[waf.near_duplicate]`)
+
+An attacker, or an automated agent, whose payload was blocked edits it and tries again:
+another case, quotes inside a command (`i\d`, `i""d`), a comment, one character at a
+time, another location or body type, until a variant gets through. On by default,
+because it only acts on clients that had a WAF block in the last `window_secs`:
+
+* For every value the WAF blocks, the gateway remembers a fingerprint of the WAF's
+  normalised value (decoded, lower-cased) per client (the resolved client IP, as for the
+  behavioural engine). A later value from that client whose character 3-grams overlap a
+  remembered one by at least `similarity` (Jaccard, default 0.5) is a near-duplicate.
+* A near-duplicate the WAF still scores at least `min_score` (default 4, the WAF's log
+  level) in the **same attack class**, below `block_score`, is **blocked**: layer `waf`,
+  reason `waf:near_duplicate at <location> (<class> score N, similarity S to a blocked payload)`.
+  The blocked variant is remembered in turn, so the chain follows the edits.
+* Any other near-duplicate (no indicator left, or a weak one) is only **counted**.
+  `ban_after` *distinct* ones (default 5) within `window_secs` block that request and ban
+  the client through `[bans]` (`ban_secs`, escalation; not when `[bans]` is disabled).
+  Values in the path and in headers never count: they repeat from request to request
+  (the User-Agent, a Referer on the same site).
+* **A person whose input was blocked by mistake** and who edits the trigger out sends a
+  value the WAF doesn't find suspicious: it is never blocked, and sending it again is the
+  same value, which counts once. Only `ban_after` different edits within the window ban.
+* **Typing is not counted.** A search box that sends every keystroke, or an autosave,
+  re-sends a field with small changes many times. A value that is a typing edit of the
+  client's previous value in the same parameter (ignoring whitespace: text added or
+  removed at the end, or one character inserted or deleted anywhere) never counts; for
+  that, the gateway keeps the last value (first 256 bytes) of two parameters per client
+  that had a block, in memory only. An attacker's variants replace or rewrite characters
+  (`i$9d`, then `i$8d`), so they still count. The risk left: a person who, after a false
+  positive, pastes or rewrites several characters at once, in the middle of the text, five
+  times within the window. Raise `ban_after`, or set it to 0 (block suspicious
+  near-duplicates, never ban), if your app has fields like that.
+* Detect mode logs the blocks and the bans it would make (`near-duplicates: would ban`),
+  enforces neither. Excluded parameters (`exclude_params`) are ignored here too.
+* Metric `pattern_guard_near_duplicates_total{result="block|count|ban"}`.
+
+```toml
+[waf.near_duplicate]
+enabled = true
+similarity = 0.5     # Jaccard similarity (0–1] of character 3-grams (first 256 bytes)
+min_score = 4.0      # a near-duplicate scoring this (same class, below block_score): blocked
+ban_after = 5        # distinct other near-duplicates within window_secs: ban (0 = never)
+window_secs = 600    # how long blocked payloads are remembered
+remember = 8         # blocked payloads per client (1–64)
+max_clients = 10000  # clients remembered (LRU)
+```
+
+Per-client and not per payload: a client that rotates its address with every request
+(residential proxies) is not caught by this; the rate of WAF blocks across clients is
+what shows that.
+
 ## Connection-level protection
 
 * `limits.max_connections_per_ip`: concurrent connections per client IP (trusted proxies exempt).
@@ -1576,6 +1628,7 @@ attacker-sized value:
 | `[bola]` owned objects per user | `bola.max_users` users (default 20 000, least recently active evicted) | two Bloom filters of `max_ids_per_user` (512) hashed ids, 1 KiB each (the second only once the first is full); one answer adds at most 256 |
 | `[bola]` windows per user and endpoint, sharers per object | `bola.max_users` windows; 100 000 objects | ~0.6 KiB per window, ~1.1 KiB with the last 32 unowned numeric ids (as block hashes); ~60 bytes per object (at most 4 users each, hashed) |
 | `[bola]` answers being read for ids | 64 MiB in total, `bola.max_response_bytes` each | the answer's bytes so far; past the total an answer is read only as far as it got (`pattern_guard_bola_unread_responses_total`) |
+| Near-duplicates of blocked payloads (`[waf.near_duplicate]`) | `max_clients` (default 10 000; least recently used evicted), only clients with a WAF block | at most `remember` (8) fingerprints of 32 × 4 bytes, `ban_after` 64-bit hashes and the last value of 2 parameters (≤ 256 bytes each, to recognise typing): ~2 KiB |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 
 **Decision log under pressure.** With `log.mask` on, sensitive values are masked before

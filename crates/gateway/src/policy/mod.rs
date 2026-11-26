@@ -1,5 +1,6 @@
 //! Gatekeeper policy evaluated before inspection: custom rules, rate limits, business
-//! operations and logins, bans, honeypot traps and protocol enforcement.
+//! operations and logins, bans, honeypot traps and protocol enforcement; and, next to the
+//! WAF, near-duplicates of blocked payloads.
 //!
 //! Policies that learn from traffic come in two halves: the **definitions**, compiled
 //! from the config and rebuilt on a reload (`Limits`, `Operations`, `Bans`), and the
@@ -18,6 +19,7 @@ pub mod browser;
 pub mod deception;
 mod fields;
 mod logins;
+pub mod near_duplicate;
 pub mod operations;
 pub mod path;
 pub mod protocol;

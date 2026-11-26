@@ -45,6 +45,7 @@ use crate::observability::metrics::Metrics;
 use crate::policy::bans::{self, Bans, Offenders};
 use crate::policy::bola::{Bola, BolaState};
 use crate::policy::deception::{Deception, Marks};
+use crate::policy::near_duplicate::NearDuplicates;
 use crate::policy::operations::{OperationCaches, Operations};
 use crate::policy::protocol::Protocol;
 use crate::policy::rate_limit::{Buckets, Limits};
@@ -193,6 +194,8 @@ pub struct Learned {
     pub decoy_marks: Marks,
     /// BOLA: owned objects per user, windows, sharers, endpoint baselines.
     pub bola: BolaState,
+    /// Fingerprints of payloads the WAF blocked, per client (`[waf.near_duplicate]`).
+    pub near_duplicates: NearDuplicates,
 }
 
 impl Learned {
@@ -211,6 +214,7 @@ impl Learned {
             inventory: Arc::new(Inventory::default()),
             decoy_marks: Marks::default(),
             bola: BolaState::new(cfg.bola.max_users),
+            near_duplicates: NearDuplicates::default(),
         }
     }
 }
