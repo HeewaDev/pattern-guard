@@ -70,6 +70,8 @@ pub struct Metrics {
     /// Responses classified, and those holding each class of sensitive data.
     responses_classified: AtomicU64,
     sensitive: [AtomicU64; 6],
+    /// `[identity]`: tokens by result.
+    pub identity_tokens: crate::identity::TokenCounts,
     waf: Mutex<HashMap<&'static str, u64>>,
     blocked_by: Mutex<HashMap<String, u64>>,
     feeds: Mutex<HashMap<&'static str, u64>>,
@@ -397,6 +399,27 @@ impl Metrics {
             self.duration_us_sum.load(Relaxed) as f64 / 1e6,
             self.requests.load(Relaxed)
         );
+        self.render_identity(&mut s);
         s
+    }
+
+    fn render_identity(&self, s: &mut String) {
+        let t = &self.identity_tokens;
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_identity_tokens_total Tokens seen by [identity], by result (invalid: malformed, unknown algorithm or key, bad signature; claims: no exp, wrong iss or aud, no user).\n# TYPE pattern_guard_identity_tokens_total counter"
+        );
+        for (result, v) in [
+            ("verified", &t.verified),
+            ("invalid", &t.invalid),
+            ("expired", &t.expired),
+            ("claims", &t.claims),
+        ] {
+            let _ = writeln!(
+                s,
+                "pattern_guard_identity_tokens_total{{result=\"{result}\"}} {}",
+                v.load(Relaxed)
+            );
+        }
     }
 }

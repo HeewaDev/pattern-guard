@@ -124,6 +124,7 @@ re-verified line by line.
 | 2c.11 | Push decisions to CrowdSec / host firewall (nftables) | CrowdSec, fail2ban | ⬜ |
 | 2c.19 | Business-operation protection: per-account budgets, allowed sources, replay / race protection | Imperva (API & business logic), Cloudflare (rate limiting by session) | ✅ `[[operations]]` |
 | 2c.20 | Login protection: per-account lockout across IPs, credential stuffing per IP | Cloudflare, Imperva ATO, fail2ban (per IP only) | ✅ `[[logins]]` |
+| 2c.23 | Verified user identity from JWTs (HS256, RS256, ES256; PEM / JWKS files) | Kong / APISIX JWT plugins, Envoy `jwt_authn`, Cloudflare API Shield | ✅ `[identity]`: the key decides the algorithm (`alg: none` and key confusion fail), `exp` required, `nbf` / `iss` / `aud`, strict encoding, the user kept as a 64-bit hash (`crates/gateway/src/identity/`, unit- and e2e-tested) · ⬜ JWKS URL refresh, opaque session tokens |
 | 2c.12 | Verified good bots (reverse DNS) | Cloudflare, BunkerWeb | ⬜ |
 | 2c.13 | Tor / anonymiser / DNSBL blocking | open-appsec Enterprise, BunkerWeb | ⬜ |
 | 2c.14 | Path-level authentication (basic auth / OIDC) | BunkerWeb, SafeLine | ⬜ |

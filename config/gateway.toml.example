@@ -24,6 +24,21 @@ trusted_proxies = ["127.0.0.1"]
 header = "x-forwarded-for"
 # fingerprint_header = "x-ja4"         # if your TLS terminator adds a JA4 fingerprint
 
+# ---- Verified identity: the JWT your app issues names the user (logged as a hash in
+# pattern_guard.user; needed by [bola]). Only a verified token counts: a missing, forged,
+# unsigned (alg none), expired or foreign one gives no identity, and the request is
+# handled by its IP as before. The key decides the algorithm: an HS256 secret, RSA keys
+# (RS256) and P-256 keys (ES256) from PEM or JWKS files, re-read on reload.
+# [identity]
+# token = "header:authorization"         # Bearer scheme; or "cookie:<name>"
+# user_claim = "sub"
+# issuer = "https://id.example.com"      # optional: iss must match
+# audience = "shop-api"                  # optional: aud must contain it
+# leeway_secs = 30                       # clock skew on exp / nbf (at most 300)
+# hs256_secret_env = "PG_JWT_SECRET"     # HS256 secret (≥ 32 bytes); or hs256_secret = "…"
+# key_files = ["jwks.json"]              # RS256 / ES256 public keys; relative to this file
+# engine_actor = false                   # true: the behavioural engine's actor is the user
+
 [limits]
 max_connections_per_ip = 256
 max_requests_in_flight_per_ip = 256    # per client IP after trusted_proxies (works behind a CDN); else 429

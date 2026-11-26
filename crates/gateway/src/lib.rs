@@ -12,6 +12,7 @@ pub mod challenge;
 pub mod config;
 pub mod geo;
 pub mod hardening;
+pub mod identity;
 pub mod intel;
 pub mod ipnet;
 pub mod observability;

@@ -16,6 +16,7 @@ use pattern_guard::waf::Finding;
 
 use super::{Action, Layer};
 use crate::hardening::classify;
+use crate::identity::User;
 use crate::intel::IntelEntry;
 use crate::observability::eventlog::rfc3339_now;
 use crate::state::State;
@@ -107,6 +108,8 @@ pub(super) struct LogCtx<'a> {
     pub(super) response_mode: Option<&'static str>,
     /// Mask sensitive values (`log.mask`).
     pub(super) mask: bool,
+    /// The verified user (`[identity]`), logged as its hash.
+    pub(super) user: Option<User>,
 }
 
 /// `s` masked by `f` when `mask` is set, then cut to `max` bytes.
@@ -117,9 +120,10 @@ fn shown(mask: bool, s: &str, f: fn(&str) -> Cow<'_, str>, max: usize) -> String
 
 /// The decision-log JSON line. Field names are a public contract (SIEM rules, Wazuh
 /// decoders and dashboards key on them). `pattern_guard.waf_omitted` is only present
-/// when findings beyond `MAX_LOGGED_FINDINGS` were left out, and
+/// when findings beyond `MAX_LOGGED_FINDINGS` were left out,
 /// `pattern_guard.response_mode` only for an enforced block (`standard`, `uniform`,
-/// `tarpit`, `fake_success`, `shadow`): `http.status` stays the decided status.
+/// `tarpit`, `fake_success`, `shadow`; `http.status` stays the decided status), and
+/// `pattern_guard.user` only for a verified token.
 fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String {
     let kept = strongest(c.findings);
     let omitted = c.findings.len() - kept.len();
@@ -178,6 +182,9 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
     }
     if let Some(m) = c.response_mode {
         line["pattern_guard"]["response_mode"] = m.into();
+    }
+    if let Some(u) = c.user {
+        line["pattern_guard"]["user"] = u.id().into();
     }
     line.to_string()
 }
@@ -271,6 +278,7 @@ mod tests {
             country: None,
             response_mode: Some("uniform"),
             mask: true,
+            user: None,
         };
         let l = line(&parts, &ctx, 403);
         assert!(l.len() < 12 * 1024, "line of {} bytes", l.len());
@@ -330,6 +338,7 @@ mod tests {
             country: None,
             mask: true,
             response_mode: None,
+            user: None,
         };
         let v: serde_json::Value = serde_json::from_str(&line(&parts, &ctx, 403)).unwrap();
         assert_eq!(

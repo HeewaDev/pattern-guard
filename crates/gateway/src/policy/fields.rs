@@ -502,7 +502,7 @@ impl Route {
 }
 
 /// SHA-256 of `scope` and `value`, 64 bits kept: how identifiers are stored.
-pub(super) fn hash(scope: &str, value: &str) -> u64 {
+pub(crate) fn hash(scope: &str, value: &str) -> u64 {
     let d = Sha256::new()
         .chain_update(scope.as_bytes())
         .chain_update([0u8])

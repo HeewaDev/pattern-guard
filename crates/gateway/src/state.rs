@@ -33,6 +33,7 @@ use crate::geo::{GeoDb, GeoPolicy};
 use crate::hardening::classify::Classifier;
 use crate::hardening::headers::SecurityHeaders;
 use crate::hardening::leaks::LeakInspector;
+use crate::identity::Identity;
 use crate::intel::IntelStore;
 use crate::intel::tasks::IntelTasks;
 use crate::ipnet::Cidr;
@@ -111,6 +112,9 @@ pub struct Compiled {
     pub api_spec: Option<Arc<ApiSpec>>,
     /// Picks responses to classify (`[api] classify_one_in`).
     pub classifier: Option<Classifier>,
+    /// `[identity]`: verifies tokens (keys are read when the config is compiled, so a
+    /// reload rotates them).
+    pub identity: Option<Identity>,
 }
 
 impl Compiled {
@@ -159,6 +163,7 @@ impl Compiled {
             api_spec: (cfg.api.spec.as_deref().map(ApiSpec::load))
                 .transpose()?
                 .map(Arc::new),
+            identity: cfg.identity.as_ref().map(Identity::compile).transpose()?,
             cfg,
         })
     }

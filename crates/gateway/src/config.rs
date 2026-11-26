@@ -108,6 +108,10 @@ pub struct GatewayConfig {
     /// docs/GATEWAY.md#api-discovery).
     #[serde(default)]
     pub api: ApiConfig,
+    /// Verified user identity from a JWT (see docs/GATEWAY.md#verified-identity).
+    /// Absent = no identity: every request is its client IP.
+    #[serde(default)]
+    pub identity: Option<IdentityConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -152,6 +156,52 @@ fn d_confirm_clients() -> usize {
 }
 fn d_classify_one_in() -> u64 {
     10
+}
+
+/// `[identity]`: where the token is, the keys that verify it and the claims it must have.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityConfig {
+    /// `header:<name>` (for `authorization`, the `Bearer` scheme) or `cookie:<name>`.
+    #[serde(default = "d_token")]
+    pub token: String,
+    /// The claim naming the user (a string or an integer).
+    #[serde(default = "d_user_claim")]
+    pub user_claim: String,
+    /// If set, the `iss` claim must be exactly this.
+    #[serde(default)]
+    pub issuer: Option<String>,
+    /// If set, the `aud` claim (a string or a list) must contain this.
+    #[serde(default)]
+    pub audience: Option<String>,
+    /// Clock skew allowed on `exp` and `nbf`, at most 300.
+    #[serde(default = "d_leeway")]
+    pub leeway_secs: u64,
+    /// HS256 secret (at least 32 bytes). Prefer `hs256_secret_env`.
+    #[serde(default)]
+    pub hs256_secret: Option<String>,
+    /// Environment variable holding the HS256 secret.
+    #[serde(default)]
+    pub hs256_secret_env: Option<String>,
+    /// RS256 / ES256 public keys: PEM files or JWKS documents. Relative to this file.
+    /// Read at startup and on every reload.
+    #[serde(default)]
+    pub key_files: Vec<PathBuf>,
+    /// Make the behavioural engine's actor the user (`user:<hash>`) instead of the
+    /// client IP for requests with a verified token. Off by default: `[guard.actors]`
+    /// overrides keyed by `ip:` would no longer apply to those requests.
+    #[serde(default)]
+    pub engine_actor: bool,
+}
+
+fn d_token() -> String {
+    "header:authorization".into()
+}
+fn d_user_claim() -> String {
+    "sub".into()
+}
+fn d_leeway() -> u64 {
+    30
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1101,6 +1151,9 @@ impl GatewayConfig {
                 c.api.spec = Some(dir.join(p));
             }
         }
+        if let (Some(id), Some(dir)) = (&mut c.identity, path.parent()) {
+            crate::identity::resolve_paths(id, dir);
+        }
         Ok(c)
     }
 
@@ -1249,6 +1302,21 @@ impl GatewayConfig {
                 return Err(
                     "block_response.shadow_upstream must be an http://host:port URL".into(),
                 );
+            }
+        }
+        if let Some(id) = &self.identity {
+            if id.leeway_secs > crate::identity::MAX_LEEWAY_SECS {
+                return Err(format!(
+                    "identity.leeway_secs must be at most {}",
+                    crate::identity::MAX_LEEWAY_SECS
+                ));
+            }
+            if id.user_claim.trim().is_empty() {
+                return Err("identity.user_claim must name a claim".into());
+            }
+            if id.hs256_secret.is_none() && id.hs256_secret_env.is_none() && id.key_files.is_empty()
+            {
+                return Err("identity: set hs256_secret_env (or hs256_secret) or key_files: without a key no token can be verified".into());
             }
         }
         if self.crowdsec.enabled {

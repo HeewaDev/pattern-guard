@@ -23,6 +23,10 @@ pub mod protocol;
 pub mod rate_limit;
 pub mod rules;
 
+/// SHA-256 of a scope and a value, 64 bits kept: how user names, accounts and object
+/// ids are stored and logged.
+pub(crate) use fields::hash;
+
 /// Stable identities for definitions in config order: the `n`-th definition called
 /// `name` gets a hash of `(name, n)`. Learned state is keyed by it rather than by the
 /// position in the list, so a definition keeps its state when others are added or

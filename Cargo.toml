@@ -30,3 +30,4 @@ sha2 = "0.10"
 hmac = "0.12"
 # YAML OpenAPI documents (gateway `[api] spec`): pure safe Rust, MIT OR Apache-2.0, MSRV 1.85.
 yaml-rust2 = { version = "0.13", default-features = false }
+ring = { version = "0.17.14", default-features = false, features = ["alloc"] }

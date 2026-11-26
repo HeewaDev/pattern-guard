@@ -201,6 +201,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   but 4 of 19 562 routes answered with evidence (20 of 24 templates; the rest are used by
   one client on one day, or only by a flood the behavioural engine flags), and a draft
   exported halfway 100 % of the routes first seen afterwards.
+- **Verified user identity** (`[identity]`, gateway): the JWT your application issues
+  (an `Authorization: Bearer` header or a cookie) is verified at the gateway: HS256 with a
+  secret (≥ 32 bytes, from an environment variable or the config), RS256 and ES256 with
+  public keys from PEM or JWKS files (re-read on reload). The key decides the algorithm,
+  so `alg: none`, unknown algorithms and key confusion (an HS256 token signed with the RSA
+  public key) fail; `exp` is required, `nbf`, `iss` and `aud` are checked with
+  `leeway_secs`; encoding is strict (base64url, ≤ 8 KiB, no duplicate claims, one token
+  per request). Only a verified token gives an identity: anything else is handled by its
+  IP as before. The user is a 64-bit SHA-256 hash of issuer and `user_claim` (`sub`),
+  logged as the new decision-log field `pattern_guard.user`; tokens and claims are never
+  stored or logged. Verifications are cached per token (16 384). New metric
+  `pattern_guard_identity_tokens_total{result="verified|invalid|expired|claims"}`.
+  `engine_actor = true` makes the behavioural engine's actor `user:<hash>`. New
+  dependency: `ring` 0.17 (RS256 / ES256 verification; Apache-2.0 AND ISC).
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit
   now sets `ExecReload`), or with `pattern_guard_gateway::reload` / `reload_from_path`.
   The whole config, the engine config and its model are validated and compiled before

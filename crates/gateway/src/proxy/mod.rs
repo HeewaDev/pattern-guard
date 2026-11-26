@@ -120,6 +120,11 @@ pub async fn handle(
         discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
         return Ok(resp);
     }
+    // ---- verified identity: only a token that checks out names a user ----
+    let user = c.identity.as_ref().and_then(|i| {
+        let counts = &state.runtime.metrics.identity_tokens;
+        i.user(&parts.headers, crate::util::now_secs(), counts)
+    });
     let limit = c.rate_limits.check(&state.learned.rate_buckets, ip, &parts);
     // business operations and logins (settled with the upstream status below)
     let (op_hit, op_ticket) = c
@@ -157,8 +162,14 @@ pub async fn handle(
     }
 
     // ---- behavioural ML (always recorded, even if another layer blocks) ----
+    let actor = match user {
+        Some(u) if c.identity.as_ref().is_some_and(|i| i.engine_actor) => {
+            format!("user:{}", u.id())
+        }
+        _ => format!("ip:{ip}"),
+    };
     let mut event = Event::new(
-        format!("ip:{ip}"),
+        actor,
         parts.method.as_str(),
         path_q.clone(),
         SystemTime::now(),
@@ -459,6 +470,7 @@ pub async fn handle(
         country,
         response_mode: None,
         mask: c.cfg.log.mask,
+        user,
     };
 
     // ---- enforce ----

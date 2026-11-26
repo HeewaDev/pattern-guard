@@ -3668,3 +3668,76 @@ async fn masking_keeps_the_url_structure_and_accounts_are_labelled() {
     assert_eq!(Class::in_bits(r.data_classes), [Class::Iban, Class::Card]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- verified identity ([identity]) ----
+
+const JWT_SECRET: &str = "e2e-secret-e2e-secret-e2e-secret-0001";
+
+/// An HS256 token for `sub`, valid for an hour, signed with `secret`.
+fn jwt(sub: &str, secret: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use pattern_guard_gateway::identity::jwt::b64url_encode;
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let msg = format!(
+        "{}.{}",
+        b64url_encode(br#"{"alg":"HS256","typ":"JWT"}"#),
+        b64url_encode(format!(r#"{{"sub":"{sub}","exp":{exp}}}"#).as_bytes())
+    );
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(msg.as_bytes());
+    format!("{msg}.{}", b64url_encode(&mac.finalize().into_bytes()))
+}
+
+/// The decision-log lines once `n` are there (or after 2 s).
+#[tokio::test]
+async fn verified_tokens_name_the_user_and_others_name_nobody() {
+    let dir = std::env::temp_dir().join(format!("pg_gw_identity_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("decisions.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let gw = start_gateway(&format!(
+        "mode = \"detect\"\n[identity]\nhs256_secret = \"{JWT_SECRET}\"\n[log]\ndecisions = \"{}\"\ninclude_allowed = true",
+        log.display()
+    ))
+    .await;
+    let good = jwt("alice", JWT_SECRET);
+    let forged = jwt("alice", "another-secret-another-secret-0002");
+    let none = format!(
+        "{}.{}.",
+        pattern_guard_gateway::identity::jwt::b64url_encode(br#"{"alg":"none"}"#),
+        good.split('.').nth(1).unwrap()
+    );
+    for t in [&good, &forged, &none, &good] {
+        let auth = format!("Bearer {t}");
+        let r = send(gw.addr, "GET", "/account", &[("authorization", &auth)], "").await;
+        assert_eq!(r.status, StatusCode::OK, "identity never blocks");
+    }
+    let lines = log_lines(&log, 4).await;
+    let users: Vec<Option<&str>> = lines
+        .iter()
+        .map(|l| l["pattern_guard"]["user"].as_str())
+        .collect();
+    assert_eq!(users.len(), 4);
+    let alice = users[0].expect("a verified token names the user");
+    assert_eq!(alice.len(), 16, "a 64-bit hash");
+    assert_eq!(users, [Some(alice), None, None, Some(alice)]);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        !text.contains("alice") && !text.contains(&good[..20]),
+        "never raw"
+    );
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    assert!(
+        m.contains("pattern_guard_identity_tokens_total{result=\"verified\"} 2"),
+        "{m}"
+    );
+    assert!(
+        m.contains("pattern_guard_identity_tokens_total{result=\"invalid\"} 2"),
+        "{m}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
