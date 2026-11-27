@@ -311,6 +311,22 @@ impl Operations {
         out
     }
 
+    /// The headers the `header:` identifiers of every operation and login read
+    /// (credentials, which `[block_response]` keeps from a shadow sandbox).
+    pub fn credential_headers(&self) -> Vec<&str> {
+        let ops = self.ops.iter().filter_map(|op| op.account.as_ref());
+        let fields = ops.chain(self.logins.iter().map(|l| &l.account));
+        let mut out: Vec<&str> = Vec::new();
+        for f in fields {
+            if let Field::Header(h) = f {
+                if !out.contains(&h.as_str()) {
+                    out.push(h);
+                }
+            }
+        }
+        out
+    }
+
     /// Checks a request. The returned ticket must be completed with the upstream
     /// status once the request has been forwarded.
     pub fn check<'a>(

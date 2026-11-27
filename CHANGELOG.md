@@ -45,13 +45,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block), `tarpit` (the uniform answer dripped out over `tarpit_secs`, at most
   `tarpit_max` at once, then uniform at once), `fake_success` (a plausible 200: an empty
   HTML page, `[]` or `{}`), `shadow` (forwarded to a sandbox `shadow_upstream`;
-  `fake_success` without one or when it fails). `standard_layers` keeps the standard
+  `fake_success` without one, when it fails or after `shadow_timeout_secs` (5 s, which
+  also cuts off a body still arriving); at most `shadow_max` (64) at once, beyond that the
+  standard answer; the client's `Cookie`, `Authorization` and `[[operations]]` /
+  `[[logins]]` header identifiers are kept from the sandbox unless
+  `shadow_forward_credentials = true`). `standard_layers` keeps the standard
   answer for some layers (e.g. `rate_limit`'s 429 for API clients). Challenges, delays and
   detect mode are unchanged. **Decision log (public contract, additive):**
   `pattern_guard.response_mode` on enforced blocks; `layer` and `http.status` keep the real
   layer and decided status, and the behavioural engine learns from the decided status in
-  every mode. New metrics `pattern_guard_block_responses_total{mode}` and
-  `pattern_guard_tarpit_active`.
+  every mode. New metrics `pattern_guard_block_responses_total{mode}`,
+  `pattern_guard_tarpit_active` and `pattern_guard_shadow_active`.
 - **Deception** (`[deception]`, opt-in): decoys in HTML pages and robots.txt that people never
   see and attackers reading the page source do: a hidden link to an admin-looking route, an
   HTML comment with a fake internal API endpoint and API key, a honeypot field in

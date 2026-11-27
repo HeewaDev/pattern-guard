@@ -56,6 +56,9 @@ pub struct Metrics {
     /// Tarpitted block answers being dripped right now (`[block_response]`); also what
     /// `tarpit_max` is enforced on.
     pub tarpit_active: AtomicU64,
+    /// Blocked requests at the `[block_response]` shadow sandbox right now (`shadow_max`
+    /// is enforced on it).
+    pub shadow_active: AtomicU64,
     block_responses: Mutex<HashMap<&'static str, u64>>,
     waf: Mutex<HashMap<&'static str, u64>>,
     blocked_by: Mutex<HashMap<String, u64>>,
@@ -253,6 +256,11 @@ impl Metrics {
             s,
             "# HELP pattern_guard_tarpit_active Tarpitted block answers being dripped right now.\n# TYPE pattern_guard_tarpit_active gauge\npattern_guard_tarpit_active {}",
             self.tarpit_active.load(Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_shadow_active Blocked requests at the shadow sandbox right now.\n# TYPE pattern_guard_shadow_active gauge\npattern_guard_shadow_active {}",
+            self.shadow_active.load(Relaxed)
         );
         c(
             &mut s,

@@ -220,6 +220,9 @@ standard_layers = []          # e.g. ["rate_limit", "operation"] for API clients
 tarpit_secs = 10
 tarpit_max = 256
 # shadow_upstream = "http://127.0.0.1:9000"
+shadow_max = 64               # at the sandbox at once; beyond it, the standard answer
+shadow_timeout_secs = 5       # the sandbox's whole answer, else fake_success (or cut off)
+shadow_forward_credentials = false  # true: Cookie, Authorization, header tokens go to it
 
 # ---- HTTP protocol enforcement (OWASP CRS 911/920 ideas). Defaults shown.
 [protocol]

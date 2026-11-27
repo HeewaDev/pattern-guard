@@ -2302,7 +2302,26 @@ async fn compressed_large_streamed_and_api_responses_are_untouched() {
 
 // ---- [block_response] ----
 
-/// A sandbox for `shadow` mode: answers everything with `sandbox <method> <target>`.
+/// One chunk, then nothing: a body that hangs halfway.
+struct Stall(Option<Bytes>);
+
+impl hyper::body::Body for Stall {
+    type Data = Bytes;
+    type Error = Infallible;
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Infallible>>> {
+        match self.get_mut().0.take() {
+            Some(b) => std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(b)))),
+            None => std::task::Poll::Pending,
+        }
+    }
+}
+
+/// A sandbox for `shadow` mode: answers with `sandbox <method> <target> cookie=…
+/// authorization=…` (what it received, `-` for none). `/hang…` never answers; `/stall…`
+/// sends its headers and part of its body, then nothing.
 async fn start_sandbox() -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -2311,8 +2330,28 @@ async fn start_sandbox() -> SocketAddr {
             let (s, _) = l.accept().await.unwrap();
             tokio::spawn(async move {
                 let svc = service_fn(|req: Request<hyper::body::Incoming>| async move {
-                    let body = format!("sandbox {} {}", req.method(), req.uri());
-                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
+                    if req.uri().path().starts_with("/hang") {
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                    }
+                    if req.uri().path().starts_with("/stall") {
+                        let mut r = Response::new(Stall(Some(Bytes::from("<p>half"))).boxed());
+                        r.headers_mut()
+                            .insert("content-length", "100".parse().unwrap());
+                        return Ok::<_, Infallible>(r);
+                    }
+                    let seen = |h: &str| {
+                        (req.headers().get(h))
+                            .map_or("-".to_string(), |v| v.to_str().unwrap().to_string())
+                    };
+                    let body = format!(
+                        "sandbox {} {} cookie={} authorization={} x-api-token={}",
+                        req.method(),
+                        req.uri(),
+                        seen("cookie"),
+                        seen("authorization"),
+                        seen("x-api-token")
+                    );
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body)).boxed()))
                 });
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(s), svc)
@@ -2537,12 +2576,36 @@ async fn fake_success_answers_a_plausible_200_and_detect_mode_is_unaffected() {
 async fn shadow_mode_sends_blocks_to_the_sandbox() {
     let sandbox = start_sandbox().await;
     let gw = start_gateway(&format!(
-        "[block_response]\nmode = \"shadow\"\nshadow_upstream = \"http://{sandbox}\"\n"
+        "[[operations]]\nname = \"api\"\npath = \"/api/\"\naccount = \"header:x-api-token\"\n[block_response]\nmode = \"shadow\"\nshadow_upstream = \"http://{sandbox}\"\n"
     ))
     .await;
     let r = send(gw.addr, "GET", &format!("/s{XSS}"), &[], "").await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.body.starts_with("sandbox GET /s?q="), "{}", r.body);
+    // someone blocked by mistake doesn't hand their session to the honeypot
+    let creds = [
+        ("x-forwarded-for", "198.51.100.41"),
+        ("cookie", "session=real"),
+        ("authorization", "Bearer real-token"),
+        ("x-api-token", "real-key"),
+    ];
+    let r = send(gw.addr, "GET", &format!("/s{XSS}"), &creds, "").await;
+    assert!(
+        r.body.ends_with(" cookie=- authorization=- x-api-token=-"),
+        "{}",
+        r.body
+    );
+    let forwarding = start_gateway(&format!(
+        "[block_response]\nmode = \"shadow\"\nshadow_upstream = \"http://{sandbox}\"\nshadow_forward_credentials = true\n"
+    ))
+    .await;
+    let r = send(forwarding.addr, "GET", &format!("/s{XSS}"), &creds, "").await;
+    assert!(
+        r.body
+            .ends_with(" cookie=session=real authorization=Bearer real-token x-api-token=real-key"),
+        "{}",
+        r.body
+    );
     let r = send(
         gw.addr,
         "GET",
@@ -2572,9 +2635,72 @@ async fn shadow_mode_sends_blocks_to_the_sandbox() {
     );
     let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
     assert!(
-        m.contains("pattern_guard_block_responses_total{mode=\"shadow\"} 1"),
+        m.contains("pattern_guard_block_responses_total{mode=\"shadow\"} 2"),
         "{m}"
     );
+    assert!(m.contains("pattern_guard_shadow_active 0"), "{m}");
+}
+
+#[tokio::test]
+async fn a_shadow_sandbox_is_capped_and_cannot_hold_a_request() {
+    let sandbox = start_sandbox().await;
+    let gw = start_gateway(&format!(
+        "[[operations]]\nname = \"api\"\npath = \"/api/\"\naccount = \"header:x-api-token\"\n[block_response]\nmode = \"shadow\"\nshadow_upstream = \"http://{sandbox}\"\nshadow_max = 1\nshadow_timeout_secs = 0.5\n"
+    ))
+    .await;
+    let timed = |path: &'static str, ip: &'static str, wait_ms: u64| async move {
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        let started = std::time::Instant::now();
+        let h = [("x-forwarded-for", ip), ("accept", "application/json")];
+        let r = send(gw.addr, "GET", &format!("{path}{XSS}"), &h, "").await;
+        (started.elapsed(), r.status, r.body)
+    };
+    // a sandbox that never answers holds the only slot until the timeout: fake_success;
+    // a block meanwhile gets the standard answer at once
+    let (hung, over) = tokio::join!(
+        timed("/hang", "198.51.100.60", 0),
+        timed("/s", "198.51.100.61", 150)
+    );
+    assert!(hung.0 >= Duration::from_millis(450), "{hung:?}");
+    assert!(hung.0 < Duration::from_secs(3), "bounded: {hung:?}");
+    assert_eq!((hung.1, hung.2.as_str()), (StatusCode::OK, "{}"));
+    assert!(over.0 < Duration::from_millis(300), "{over:?}");
+    assert_eq!(over.1, StatusCode::FORBIDDEN);
+    assert!(over.2.contains("\"blocked\""), "{}", over.2);
+    // the slot is given back
+    let again = timed("/s", "198.51.100.62", 0).await;
+    assert!(again.2.starts_with("sandbox GET /s?q="), "{}", again.2);
+    // a sandbox that hangs halfway through its body: cut off at the deadline
+    let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    let req = Request::get(format!("http://{}/stall{XSS}", gw.addr))
+        .header("x-forwarded-for", "198.51.100.63")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let started = std::time::Instant::now();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.into_body().collect().await.is_err(), "cut off");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    let mut active = String::new();
+    for _ in 0..50 {
+        active = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+        if active.contains("pattern_guard_shadow_active 0") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(active.contains("pattern_guard_shadow_active 0"), "{active}");
+    for line in [
+        "pattern_guard_block_responses_total{mode=\"shadow\"} 2",
+        "pattern_guard_block_responses_total{mode=\"fake_success\"} 1",
+        "pattern_guard_block_responses_total{mode=\"standard\"} 1",
+    ] {
+        assert!(active.contains(line), "{line}: {active}");
+    }
 }
 
 #[tokio::test]

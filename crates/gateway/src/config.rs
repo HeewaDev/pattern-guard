@@ -626,6 +626,18 @@ pub struct BlockResponseConfig {
     /// `http://host:port` of a sandbox that answers blocked requests in `shadow` mode.
     #[serde(default)]
     pub shadow_upstream: Option<String>,
+    /// Blocked requests at the sandbox at once; beyond it, the standard answer.
+    #[serde(default = "d_shadow_max")]
+    pub shadow_max: u32,
+    /// How long the sandbox may take to answer in full, body included; then
+    /// `fake_success` (before its headers) or the body is cut off.
+    #[serde(default = "d_shadow_timeout_secs")]
+    pub shadow_timeout_secs: f64,
+    /// Send the client's `Cookie`, `Authorization` and the headers `[[operations]]` /
+    /// `[[logins]]` read identities from to the sandbox. Off: they are removed, so a
+    /// person blocked by mistake never hands their session to the honeypot.
+    #[serde(default)]
+    pub shadow_forward_credentials: bool,
 }
 
 impl Default for BlockResponseConfig {
@@ -639,6 +651,12 @@ fn d_tarpit_secs() -> f64 {
 }
 fn d_tarpit_max() -> u32 {
     256
+}
+fn d_shadow_max() -> u32 {
+    64
+}
+fn d_shadow_timeout_secs() -> f64 {
+    5.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -1108,6 +1126,13 @@ impl GatewayConfig {
         if b.tarpit_max == 0 {
             return Err("block_response.tarpit_max must be at least 1".into());
         }
+        if b.shadow_max == 0 {
+            return Err("block_response.shadow_max must be at least 1".into());
+        }
+        let shadow_ok = b.shadow_timeout_secs > 0.0 && b.shadow_timeout_secs <= 60.0; // not NaN
+        if !shadow_ok {
+            return Err("block_response.shadow_timeout_secs must be above 0 and at most 60".into());
+        }
         if let Some(u) = &b.shadow_upstream {
             let uri = (u
                 .starts_with("http://")
@@ -1205,6 +1230,16 @@ mod tests {
             "a whole number is fine"
         );
         assert!(bad("[block_response]\ntarpit_max = 0"));
+        assert_eq!(c.block_response.shadow_max, 64);
+        assert_eq!(c.block_response.shadow_timeout_secs, 5.0);
+        assert!(!c.block_response.shadow_forward_credentials);
+        assert!(bad("[block_response]\nshadow_max = 0"));
+        assert!(bad("[block_response]\nshadow_timeout_secs = 0"));
+        assert!(bad("[block_response]\nshadow_timeout_secs = 61"));
+        assert!(bad("[block_response]\nshadow_timeout_secs = nan"));
+        assert!(!bad(
+            "[block_response]\nshadow_max = 1\nshadow_timeout_secs = 0.5\nshadow_forward_credentials = true"
+        ));
         assert!(bad(
             "[block_response]\nshadow_upstream = \"https://sandbox\""
         ));

@@ -13,7 +13,10 @@
 //!   of what looks like a collection, `{}` otherwise), with the security headers and
 //!   `Cache-Control: no-store`.
 //! * `shadow`: the request is forwarded to `shadow_upstream`, a sandbox; without one, or
-//!   when it fails, `fake_success`.
+//!   when it fails or takes longer than `shadow_timeout_secs`, `fake_success`. At most
+//!   `shadow_max` at once (a flood of blocks must not tie up the sandbox); beyond that,
+//!   the standard answer. The sandbox's body is cut off at the same deadline, and it never
+//!   gets the client's credentials unless `shadow_forward_credentials` is set.
 //!
 //! `standard_layers` keeps the standard answer for the layers named there.
 
@@ -21,6 +24,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -82,39 +86,110 @@ pub(super) async fn answer(
     match mode_for(cfg, b.layer) {
         BlockMode::Standard => (standard(b.respond, h, b.id), BlockMode::Standard),
         BlockMode::Uniform => (uniform(h, b.id), BlockMode::Uniform),
-        BlockMode::Tarpit => match Slot::take(&state.runtime.metrics, cfg.tarpit_max) {
-            Some(slot) => {
-                let total = Duration::from_secs_f64(cfg.tarpit_secs);
-                (tarpit(h, b.id, total, slot), BlockMode::Tarpit)
+        BlockMode::Tarpit => {
+            match Slot::take(&state.runtime.metrics, Gauge::Tarpit, cfg.tarpit_max) {
+                Some(slot) => {
+                    let total = Duration::from_secs_f64(cfg.tarpit_secs);
+                    (tarpit(h, b.id, total, slot), BlockMode::Tarpit)
+                }
+                None => (uniform(h, b.id), BlockMode::Uniform),
             }
-            None => (uniform(h, b.id), BlockMode::Uniform),
-        },
-        BlockMode::FakeSuccess => (fake_success(c, parts), BlockMode::FakeSuccess),
-        BlockMode::Shadow => {
-            let sandbox = (cfg.shadow_upstream.as_deref())
-                .and_then(|u| u.parse::<hyper::Uri>().ok())
-                .and_then(|u| Some((u.scheme().cloned()?, u.authority().cloned()?)));
-            let Some((scheme, authority)) = sandbox else {
-                return (fake_success(c, parts), BlockMode::FakeSuccess);
-            };
-            let (resp, status, _) = forward_to(
-                state,
-                c,
-                (&scheme, &authority),
-                parts.clone_head(),
-                body,
-                b.peer.ip(),
-                b.ip,
-                b.id,
-                Some(assessment),
-            )
-            .await;
-            // the sandbox is down or slow: never show a gateway error page
-            if matches!(status, 502 | 504) {
-                return (fake_success(c, parts), BlockMode::FakeSuccess);
-            }
-            (resp, BlockMode::Shadow)
         }
+        BlockMode::FakeSuccess => (fake_success(c, parts), BlockMode::FakeSuccess),
+        BlockMode::Shadow => shadow(state, c, b, parts, body, assessment).await,
+    }
+}
+
+/// `shadow`: the sandbox's answer, within `shadow_max` and `shadow_timeout_secs`.
+async fn shadow(
+    state: &State,
+    c: &Compiled,
+    b: Blocked<'_>,
+    parts: &Parts,
+    body: Bytes,
+    assessment: &Assessment,
+) -> (Response<Body>, BlockMode) {
+    let cfg = &c.cfg.block_response;
+    let sandbox = (cfg.shadow_upstream.as_deref())
+        .and_then(|u| u.parse::<hyper::Uri>().ok())
+        .and_then(|u| Some((u.scheme().cloned()?, u.authority().cloned()?)));
+    let Some((scheme, authority)) = sandbox else {
+        return (fake_success(c, parts), BlockMode::FakeSuccess);
+    };
+    // a flood of blocks (a rate limit, a ban) must not tie up the sandbox
+    let Some(slot) = Slot::take(&state.runtime.metrics, Gauge::Shadow, cfg.shadow_max) else {
+        return (
+            standard(b.respond, &parts.headers, b.id),
+            BlockMode::Standard,
+        );
+    };
+    let mut head = parts.clone_head();
+    if !cfg.shadow_forward_credentials {
+        // someone blocked by mistake keeps their session out of the honeypot
+        for name in ["cookie", "authorization"]
+            .into_iter()
+            .chain(c.operations.credential_headers())
+        {
+            head.headers.remove(name);
+        }
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(cfg.shadow_timeout_secs);
+    let to = (&scheme, &authority);
+    let forwarded = forward_to(
+        state,
+        c,
+        to,
+        head,
+        body,
+        b.peer.ip(),
+        b.ip,
+        b.id,
+        Some(assessment),
+    );
+    match tokio::time::timeout_at(deadline, forwarded).await {
+        // the sandbox is down, failing or slow: never show a gateway error page
+        Err(_) | Ok((_, 502 | 504, _)) => (fake_success(c, parts), BlockMode::FakeSuccess),
+        Ok((resp, _, _)) => {
+            let (head, body) = resp.into_parts();
+            let body = Deadline {
+                inner: body,
+                deadline: Box::pin(tokio::time::sleep_until(deadline)),
+                _slot: slot,
+            };
+            (Response::from_parts(head, body.boxed()), BlockMode::Shadow)
+        }
+    }
+}
+
+/// A sandbox's body, ended at the deadline (one still arriving is cut off, and the
+/// connection closes), holding its slot until it is done or dropped.
+struct Deadline {
+    inner: Body,
+    deadline: Pin<Box<tokio::time::Sleep>>,
+    _slot: Slot,
+}
+
+impl hyper::body::Body for Deadline {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        let this = self.get_mut();
+        if this.deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        Pin::new(&mut this.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
     }
 }
 
@@ -155,24 +230,43 @@ fn fake_success(c: &Compiled, parts: &Parts) -> Response<Body> {
     r
 }
 
-/// One of the `tarpit_max` tarpits; given back when the body is done or dropped (the
-/// client went away).
-struct Slot(Arc<Metrics>);
+/// What a [`Slot`] is one of, counted on its gauge.
+#[derive(Clone, Copy)]
+enum Gauge {
+    /// `tarpit_max` tarpits.
+    Tarpit,
+    /// `shadow_max` requests at the sandbox.
+    Shadow,
+}
+
+impl Gauge {
+    fn of(self, m: &Metrics) -> &AtomicU64 {
+        match self {
+            Gauge::Tarpit => &m.tarpit_active,
+            Gauge::Shadow => &m.shadow_active,
+        }
+    }
+}
+
+/// One of at most `max` answers in progress; given back when its body is done or dropped
+/// (the client went away).
+struct Slot(Arc<Metrics>, Gauge);
 
 impl Slot {
-    fn take(metrics: &Arc<Metrics>, max: u32) -> Option<Self> {
-        let before = metrics.tarpit_active.fetch_add(1, Relaxed);
+    fn take(metrics: &Arc<Metrics>, gauge: Gauge, max: u32) -> Option<Self> {
+        let g = gauge.of(metrics);
+        let before = g.fetch_add(1, Relaxed);
         if before >= u64::from(max) {
-            metrics.tarpit_active.fetch_sub(1, Relaxed);
+            g.fetch_sub(1, Relaxed);
             return None;
         }
-        Some(Slot(metrics.clone()))
+        Some(Slot(metrics.clone(), gauge))
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.tarpit_active.fetch_sub(1, Relaxed);
+        self.1.of(&self.0).fetch_sub(1, Relaxed);
     }
 }
 
@@ -305,8 +399,12 @@ mod tests {
     async fn a_tarpit_drips_the_uniform_body_and_gives_its_slot_back() {
         let metrics = Arc::new(Metrics::default());
         let h = parts("GET", "/", "text/html").headers;
-        let slot = Slot::take(&metrics, 1).unwrap();
-        assert!(Slot::take(&metrics, 1).is_none(), "capped");
+        let slot = Slot::take(&metrics, Gauge::Tarpit, 1).unwrap();
+        assert!(Slot::take(&metrics, Gauge::Tarpit, 1).is_none(), "capped");
+        let other = Slot::take(&metrics, Gauge::Shadow, 1).expect("a gauge of its own");
+        assert_eq!(metrics.shadow_active.load(Relaxed), 1);
+        drop(other);
+        assert_eq!(metrics.shadow_active.load(Relaxed), 0);
         let started = std::time::Instant::now();
         let r = tarpit(&h, "1-1", Duration::from_millis(100), slot);
         assert_eq!(
@@ -323,10 +421,45 @@ mod tests {
             &h,
             "1-1",
             Duration::from_secs(60),
-            Slot::take(&metrics, 1).unwrap(),
+            Slot::take(&metrics, Gauge::Tarpit, 1).unwrap(),
         );
         assert_eq!(metrics.tarpit_active.load(Relaxed), 1);
         drop(r);
         assert_eq!(metrics.tarpit_active.load(Relaxed), 0);
+    }
+
+    /// One chunk, then nothing (a sandbox that hangs halfway through its body).
+    struct Stalled(Option<Bytes>);
+
+    impl hyper::body::Body for Stalled {
+        type Data = Bytes;
+        type Error = hyper::Error;
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+            match self.get_mut().0.take() {
+                Some(b) => Poll::Ready(Some(Ok(Frame::data(b)))),
+                None => Poll::Pending,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_body_ends_at_the_deadline_and_gives_its_slot_back() {
+        let metrics = Arc::new(Metrics::default());
+        let slot = Slot::take(&metrics, Gauge::Shadow, 1).unwrap();
+        assert!(Slot::take(&metrics, Gauge::Shadow, 1).is_none(), "capped");
+        let started = std::time::Instant::now();
+        let body = Deadline {
+            inner: Stalled(Some(Bytes::from_static(b"<p>half"))).boxed(),
+            deadline: Box::pin(tokio::time::sleep(Duration::from_millis(50))),
+            _slot: slot,
+        };
+        let got = body.collect().await.unwrap().to_bytes();
+        assert_eq!(got, Bytes::from_static(b"<p>half"));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(40) && took < Duration::from_secs(2));
+        assert_eq!(metrics.shadow_active.load(Relaxed), 0, "slot given back");
     }
 }
