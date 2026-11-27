@@ -2,26 +2,43 @@
 //! carries (with inferred types, never values), whether clients authenticate, and how it
 //! compares with the API description (`[api] spec`, see `discovery`).
 //!
-//! Bounded: at most `MAX_ROUTES` routes, each keyed by a method and a template cut to
+//! Two tiers. A route is **confirmed** once it is documented by the spec or evidence for
+//! it (see `discovery`) came from `[api] confirm_clients` distinct clients or on as many
+//! distinct days (an endpoint only one admin or partner uses); only confirmed
+//! routes learn parameters, raise shadow and change alerts, appear in the draft OpenAPI and
+//! are persisted. Every other route is on **probation**: counted, and forgotten (least
+//! recently seen first) when new ones need the room, so a scanner's probes can't fill the
+//! inventory or keep real routes out.
+//!
+//! Bounded: at most `MAX_ROUTES` confirmed and `MAX_PROBATION` probation routes (both
+//! least recently seen first out), each keyed by a method and a template cut to
 //! `MAX_TEMPLATE` bytes (a 64 KB path would otherwise make a ~120 KB key);
 //! `MAX_PARAMS_PER_ROUTE` parameters per route and `MAX_PARAMS` in all, each named in at
 //! most `MAX_PARAM_KEY` bytes; `MAX_STATUSES` status codes per route; `MAX_OPS` tracked
-//! spec operations. The request path doesn't record requests refused by `[protocol]`
-//! (see `proxy/mod.rs`).
+//! spec operations; the template collapser's own bounds (`template::Collapse`). The request
+//! path doesn't record requests refused by `[protocol]` (see `proxy/mod.rs`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+use lru::LruCache;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::hardening::classify::{self, Class};
-use crate::observability::apispec::ApiSpec;
+use crate::observability::apispec::{ApiSpec, Operation};
+use crate::observability::template::Collapse;
 use crate::util::now_secs;
 
+/// Confirmed routes.
 pub const MAX_ROUTES: usize = 10_000;
+/// Routes on probation.
+pub const MAX_PROBATION: usize = 10_000;
+/// Most distinct clients a probation route waits for (`[api] confirm_clients`).
+pub const MAX_CONFIRM_CLIENTS: usize = 16;
 /// Longest template kept; longer ones are cut and marked with `…`, so they share an
 /// entry with every route that has the same first `MAX_TEMPLATE` bytes.
 pub const MAX_TEMPLATE: usize = 512;
@@ -178,9 +195,38 @@ pub struct Route {
     pub responses_classified: u64,
     /// The operation documenting it in the spec of this id, if any.
     spec_match: Option<(u64, Option<usize>)>,
+    /// Confirmed (documented, or evidence from enough clients), else on probation.
+    pub confirmed: bool,
+    /// On probation: the distinct clients evidence came from (hashed, see
+    /// `discovery::client_key`), and the distinct days (UTC) it came on, at most
+    /// `[api] confirm_clients` each.
+    clients: Vec<u64>,
+    days: Vec<u32>,
 }
 
 impl Route {
+    fn new(now: u64) -> Self {
+        Self {
+            stats: RouteStat {
+                first_seen: now,
+                last_seen: now,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn count(&mut self, o: &Observation<'_>) {
+        let s = &mut self.stats;
+        s.requests += 1;
+        s.blocked += o.blocked as u64;
+        s.served += o.served as u64;
+        s.last_seen = o.now;
+        if s.statuses.len() < MAX_STATUSES || s.statuses.contains_key(&o.status) {
+            *s.statuses.entry(o.status).or_default() += 1;
+        }
+    }
+
     /// The index of the operation of `spec` documenting this route.
     pub(crate) fn documented_by(
         &self,
@@ -258,20 +304,47 @@ impl Alert {
 /// One request as the inventory records it.
 pub(crate) struct Observation<'a> {
     pub method: &'a str,
+    /// From [`Inventory::prepare`].
     pub template: &'a str,
     pub status: u16,
     pub blocked: bool,
     /// The application answered (see [`RouteStat::served`]).
     pub served: bool,
-    /// For clean, served requests: the parameters with their types, and the auth flags.
+    /// Evidence the route exists (`discovery::evidence`, from a clean request that isn't a
+    /// scanner probe): confirms routes, raises shadow alerts.
+    pub evidence: bool,
+    /// A clean request the application answered (`discovery::in_use`): its documented
+    /// operation is in use.
+    pub used: bool,
+    /// The client (`discovery::client_key`).
+    pub client: u64,
+    /// The index of the operation of the spec passed to [`Inventory::observe`] documenting
+    /// the route.
+    pub op: Option<usize>,
+    /// For evidence: the parameters with their types, and the auth flags.
     pub params: Option<(&'a [(String, ValueType)], u8)>,
     pub now: u64,
 }
 
+/// What `[api]` sets for learning.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Learning {
+    /// `learn_requests`: clean requests before a new parameter is a change.
+    pub requests: u64,
+    /// `confirm_clients`: distinct clients, or distinct days, that confirm an undocumented
+    /// route.
+    pub clients: usize,
+}
+
 struct Table {
-    routes: HashMap<String, Route>,
+    /// Confirmed routes, least recently seen first out.
+    routes: LruCache<String, Route>,
+    /// Routes on probation, least recently seen first out.
+    probation: LruCache<String, Route>,
+    /// Parameters of the confirmed routes.
     params: usize,
     ops: HashMap<String, OpUse>,
+    collapse: Collapse,
     observing_since: u64,
     alert_tokens: f64,
     alert_refilled: u64,
@@ -290,26 +363,58 @@ impl Table {
             false
         }
     }
+
+    /// Marks a spec operation as used at `now`.
+    fn use_op(&mut self, op: &Operation, now: u64) {
+        let key = op.key();
+        if self.ops.len() < MAX_OPS || self.ops.contains_key(&key) {
+            let u = self.ops.entry(key).or_insert_with(|| OpUse {
+                since: now,
+                ..Default::default()
+            });
+            u.last_used = Some(now);
+            u.zombie = false;
+        }
+    }
+
+    /// Adds a confirmed route, making room by dropping the least recently seen one, and
+    /// teaches the collapser its template.
+    fn confirm(&mut self, key: String, mut r: Route) {
+        if let Some((_, template)) = key.split_once(' ') {
+            self.collapse.remember(template);
+        }
+        r.confirmed = true;
+        r.clients = Vec::new();
+        r.days = Vec::new();
+        if let Some((_, old)) = self.routes.push(key, r) {
+            self.params -= old.params.len().min(self.params);
+        }
+    }
 }
 
 pub struct Inventory {
     table: Mutex<Table>,
     len: AtomicUsize,
+    probation_len: AtomicUsize,
 }
 
 impl Default for Inventory {
     fn default() -> Self {
         let now = now_secs();
+        let cap = |n: usize| NonZeroUsize::new(n).expect("non-zero");
         Self {
             table: Mutex::new(Table {
-                routes: HashMap::new(),
+                routes: LruCache::new(cap(MAX_ROUTES)),
+                probation: LruCache::new(cap(MAX_PROBATION)),
                 params: 0,
                 ops: HashMap::new(),
+                collapse: Collapse::default(),
                 observing_since: now,
                 alert_tokens: ALERT_LINES_PER_MIN,
                 alert_refilled: now,
             }),
             len: AtomicUsize::new(0),
+            probation_len: AtomicUsize::new(0),
         }
     }
 }
@@ -340,7 +445,42 @@ impl Inventory {
         self.table.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Records a request without parameters (see `Inventory::observe`).
+    fn update_len(&self, t: &Table) {
+        self.len.store(t.routes.len(), Relaxed);
+        self.probation_len.store(t.probation.len(), Relaxed);
+    }
+
+    /// The template of a request (`discovery::template`, with the literal segments the
+    /// collapser no longer keeps as `{param}`), and the cached match of the route in the
+    /// spec of id `spec` (`Some(None)`: known to be undocumented; `None`: not cached, match
+    /// it).
+    pub(crate) fn prepare(
+        &self,
+        method: &str,
+        path_q: &str,
+        spec: Option<u64>,
+    ) -> (String, Option<Option<usize>>) {
+        let raw = crate::observability::discovery::template(path_q);
+        let mut g = self.lock();
+        let template = g.collapse.apply(&raw);
+        let cached = spec.and_then(|id| {
+            let key = route_key(method, &template);
+            let r = g.routes.peek(&key).or_else(|| g.probation.peek(&key))?;
+            match r.spec_match {
+                Some((i, m)) if i == id => Some(m),
+                _ => None,
+            }
+        });
+        (template, cached)
+    }
+
+    /// The inventory key (`METHOD /template`) of a request: its method and path (the query
+    /// is ignored), templated as discovery does (`GET /api/cards/7` → `GET /api/cards/{n}`).
+    pub fn route_of(&self, method: &str, path: &str) -> String {
+        route_key(method, &self.prepare(method, path, None).0)
+    }
+
+    /// Records a request that is no evidence (see `Inventory::observe`).
     pub fn record(&self, method: &str, template: &str, status: u16, blocked: bool) {
         self.observe(
             &Observation {
@@ -349,72 +489,79 @@ impl Inventory {
                 status,
                 blocked,
                 served: false,
+                evidence: false,
+                used: false,
+                client: 0,
+                op: None,
                 params: None,
                 now: now_secs(),
             },
             None,
-            u64::MAX,
+            Learning {
+                requests: u64::MAX,
+                clients: 1,
+            },
         );
     }
 
-    /// Records one request and returns the alerts it raises: a shadow API (served, not in
-    /// `spec`, once per route) and API changes (a parameter new to the route that `spec`
+    /// Records one request and returns the alerts it raises. A route on probation is
+    /// confirmed by evidence when `spec` documents it or once evidence came from
+    /// `learn.clients` distinct clients or on as many distinct days (UTC). On a confirmed
+    /// route: a shadow API (evidence, not
+    /// in `spec`, once per route) and API changes (a parameter new to the route that `spec`
     /// doesn't declare for it, or, where the spec doesn't say, that appears after the
-    /// route's first `learn` clean requests; once per parameter).
+    /// route's first `learn.requests` evidence requests; once per parameter).
     pub(crate) fn observe(
         &self,
         o: &Observation<'_>,
         spec: Option<&ApiSpec>,
-        learn: u64,
+        learn: Learning,
     ) -> Vec<Alert> {
         let key = route_key(o.method, o.template);
+        let op = spec.and_then(|s| o.op.and_then(|i| s.operation(i)));
+        let now = o.now;
         let mut g = self.lock();
         let t = &mut *g;
-        if !t.routes.contains_key(&key) && t.routes.len() >= MAX_ROUTES {
-            return Vec::new();
-        }
-        let now = o.now;
-        let r = t.routes.entry(key.clone()).or_insert_with(|| Route {
-            stats: RouteStat {
-                first_seen: now,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        let s = &mut r.stats;
-        s.requests += 1;
-        s.blocked += o.blocked as u64;
-        s.served += o.served as u64;
-        s.last_seen = now;
-        if s.statuses.len() < MAX_STATUSES || s.statuses.contains_key(&o.status) {
-            *s.statuses.entry(o.status).or_default() += 1;
-        }
         let mut alerts = Vec::new();
-        let op = spec.and_then(|spec| {
-            let i = r.documented_by(spec, o.method, o.template);
-            r.spec_match = Some((spec.id, i));
-            spec.operation(i?)
-        });
-        let preflight = o.method == "OPTIONS";
-        if o.served && !preflight {
-            match (spec, op) {
-                (_, Some(op)) => {
-                    let used = t.ops.len() < MAX_OPS || t.ops.contains_key(&op.key());
-                    if used {
-                        let u = t.ops.entry(op.key()).or_insert_with(|| OpUse {
-                            since: now,
-                            ..Default::default()
-                        });
-                        u.last_used = Some(now);
-                        u.zombie = false;
-                    }
-                }
-                (Some(_), None) if !r.shadow_reported => {
-                    r.shadow_reported = true;
-                    alerts.push(Alert::new(AlertKind::Shadow, key.clone()));
-                }
-                _ => {}
+        if let (true, Some(op)) = (o.used, op) {
+            t.use_op(op, now);
+        }
+        let spec_match = spec.map(|s| (s.id, o.op));
+        let r = if t.routes.contains(&key) {
+            let r = t.routes.get_mut(&key).expect("confirmed");
+            r.count(o);
+            r.spec_match = spec_match.or(r.spec_match);
+            r
+        } else {
+            if !t.probation.contains(&key) {
+                t.probation.push(key.clone(), Route::new(now));
             }
+            let r = t.probation.get_mut(&key).expect("on probation");
+            r.count(o);
+            r.spec_match = spec_match.or(r.spec_match);
+            let day = (o.now / 86_400) as u32;
+            if o.evidence {
+                if !r.clients.contains(&o.client) && r.clients.len() < learn.clients {
+                    r.clients.push(o.client);
+                }
+                if !r.days.contains(&day) && r.days.len() < learn.clients {
+                    r.days.push(day);
+                }
+            }
+            let enough = learn.clients.max(1);
+            if !(o.evidence
+                && (op.is_some() || r.clients.len() >= enough || r.days.len() >= enough))
+            {
+                self.update_len(t);
+                return alerts;
+            }
+            let r = t.probation.pop(&key).expect("on probation");
+            t.confirm(key.clone(), r);
+            t.routes.get_mut(&key).expect("just confirmed")
+        };
+        if o.evidence && spec.is_some() && op.is_none() && !r.shadow_reported {
+            r.shadow_reported = true;
+            alerts.push(Alert::new(AlertKind::Shadow, key.clone()));
         }
         if let Some((params, flags)) = o.params {
             r.sampled += 1;
@@ -422,7 +569,7 @@ impl Inventory {
                 r.auth_with += 1;
                 r.auth_schemes |= flags;
             }
-            let learned = r.sampled > learn;
+            let learned = r.sampled > learn.requests;
             for (k, ty) in params {
                 if let Some(p) = r.params.get_mut(k) {
                     p.types[ty.index()] = p.types[ty.index()].saturating_add(1);
@@ -449,7 +596,7 @@ impl Inventory {
                     Some(Some(declared)) => !declared,
                     _ => learned,
                 };
-                if report && !preflight {
+                if report {
                     let mut a = Alert::new(AlertKind::Change, key.clone());
                     a.param = Some((k.clone(), *ty));
                     a.spec_path = op.map(|op| op.path.clone());
@@ -460,8 +607,14 @@ impl Inventory {
         for a in &mut alerts {
             a.logged = t.alert_line(now);
         }
-        self.len.store(t.routes.len(), Relaxed);
+        self.update_len(t);
         alerts
+    }
+
+    /// Marks a documented operation as used at `now` (a request that skipped inspection,
+    /// see `discovery::record_trusted`).
+    pub(crate) fn mark_used(&self, op: &Operation, now: u64) {
+        self.lock().use_op(op, now);
     }
 
     /// Zombie APIs of `spec`: operations unused for `after_secs` (counted from their last
@@ -506,51 +659,45 @@ impl Inventory {
     }
 
     /// Records what a sampled response of `route` held (bits of [`Class`]). A route not
-    /// recorded yet is added (its request is recorded right after), unless the table is
-    /// full.
+    /// recorded yet is added on probation (its request is recorded right after).
     pub(crate) fn label(&self, route: &str, classes: u8) {
         let mut g = self.lock();
         let t = &mut *g;
-        if !t.routes.contains_key(route) {
-            if t.routes.len() >= MAX_ROUTES {
-                return;
-            }
-            let now = now_secs();
-            let stats = RouteStat {
-                first_seen: now,
-                last_seen: now,
-                ..Default::default()
-            };
-            t.routes.insert(
-                route.to_string(),
-                Route {
-                    stats,
-                    ..Default::default()
-                },
-            );
-            self.len.store(t.routes.len(), Relaxed);
+        if !t.routes.contains(route) && !t.probation.contains(route) {
+            t.probation.push(route.to_string(), Route::new(now_secs()));
+            self.update_len(t);
         }
-        if let Some(r) = t.routes.get_mut(route) {
+        let r = match t.routes.peek_mut(route) {
+            Some(r) => Some(r),
+            None => t.probation.peek_mut(route),
+        };
+        if let Some(r) = r {
             r.data_classes |= classes & classify::ALL_BITS;
             r.responses_classified += 1;
         }
     }
 
-    /// The most sensitive kind of data `route` (`METHOD /template`, see [`route_key`]) has
-    /// returned in a sampled response: what risk scoring and BOLA detection read.
+    /// The most sensitive kind of data `route` (`METHOD /template`, see
+    /// [`Inventory::route_of`]) has returned in a sampled response: what risk scoring and
+    /// BOLA detection read. Routes on probation count too (their labels come from the
+    /// application's responses, which a scanner can't make up).
     pub fn sensitivity(&self, route: &str) -> Option<Class> {
         let g = self.lock();
-        Class::most_sensitive(g.routes.get(route).map_or(0, |r| r.data_classes))
+        let bits = g
+            .routes
+            .peek(route)
+            .or_else(|| g.probation.peek(route))
+            .map_or(0, |r| r.data_classes);
+        Class::most_sensitive(bits)
     }
 
     /// [`Inventory::sensitivity`] of the route a request goes to: its method and path (the
     /// query is ignored), templated as discovery does (`/api/cards/7` → `/api/cards/{n}`).
     pub fn sensitivity_of(&self, method: &str, path: &str) -> Option<Class> {
-        let template = crate::observability::discovery::template(path);
-        self.sensitivity(&route_key(method, &template))
+        self.sensitivity(&self.route_of(method, path))
     }
 
-    /// Routes recorded.
+    /// Confirmed routes.
     pub fn len(&self) -> usize {
         self.len.load(Relaxed)
     }
@@ -559,23 +706,37 @@ impl Inventory {
         self.len() == 0
     }
 
+    /// Routes on probation.
+    pub fn probation_len(&self) -> usize {
+        self.probation_len.load(Relaxed)
+    }
+
     /// When the inventory started observing (restored from persistence).
     pub fn observing_since(&self) -> u64 {
         self.lock().observing_since
     }
 
-    /// A copy of every route, taken `SNAPSHOT_CHUNK` routes per hold of the lock, so a
-    /// scrape or a save never holds up requests for long.
+    /// A copy of every route, confirmed ones first ([`Route::confirmed`]), taken
+    /// `SNAPSHOT_CHUNK` routes per hold of the lock, so a scrape or a save never holds up
+    /// requests for long.
     pub fn snapshot(&self) -> Vec<(String, Route)> {
-        let keys: Vec<String> = self.lock().routes.keys().cloned().collect();
+        let keys: Vec<(String, bool)> = {
+            let g = self.lock();
+            (g.routes.iter().map(|(k, _)| (k.clone(), true)))
+                .chain(g.probation.iter().map(|(k, _)| (k.clone(), false)))
+                .collect()
+        };
         let mut out = Vec::with_capacity(keys.len());
         for chunk in keys.chunks(SNAPSHOT_CHUNK) {
             let g = self.lock();
-            out.extend(
-                chunk
-                    .iter()
-                    .filter_map(|k| g.routes.get(k).map(|r| (k.clone(), r.clone()))),
-            );
+            out.extend(chunk.iter().filter_map(|(k, confirmed)| {
+                let r = if *confirmed {
+                    g.routes.peek(k)
+                } else {
+                    g.probation.peek(k)
+                };
+                r.map(|r| (k.clone(), r.clone()))
+            }));
         }
         out
     }
@@ -590,11 +751,12 @@ impl Inventory {
         crate::observability::discovery::inventory_document(self, None).to_string()
     }
 
-    /// What the state file keeps (see `persistence`).
+    /// What the state file keeps (see `persistence`): the confirmed routes.
     pub(crate) fn export(&self) -> Persisted {
         let routes = self
             .snapshot()
             .into_iter()
+            .filter(|(_, r)| r.confirmed)
             .map(|(route, r)| SavedRoute {
                 route,
                 requests: r.stats.requests,
@@ -641,9 +803,10 @@ impl Inventory {
         }
     }
 
-    /// Adds what a state file holds, with every cap re-applied: routes beyond
-    /// `MAX_ROUTES`, parameters beyond the caps, keys that are too long and malformed
-    /// routes are dropped. Returns `(routes, parameters)` restored.
+    /// Adds what a state file holds as confirmed routes, with every cap re-applied: routes
+    /// beyond `MAX_ROUTES`, parameters beyond the caps, keys that are too long and malformed
+    /// routes are dropped. The collapser learns each template again. Returns
+    /// `(routes, parameters)` restored.
     pub(crate) fn restore(&self, saved: Persisted) -> (usize, usize) {
         let now = now_secs();
         let mut g = self.lock();
@@ -654,7 +817,7 @@ impl Inventory {
                 continue;
             };
             let key = route_key(method, template);
-            if t.routes.contains_key(&key) || t.routes.len() >= MAX_ROUTES {
+            if t.routes.contains(&key) || t.routes.len() >= MAX_ROUTES {
                 continue;
             }
             let mut r = Route {
@@ -697,7 +860,7 @@ impl Inventory {
                 t.params += 1;
                 n.1 += 1;
             }
-            t.routes.insert(key, r);
+            t.confirm(key, r);
             n.0 += 1;
         }
         t.observing_since = t.observing_since.min(saved.observing_since.min(now));
@@ -711,8 +874,48 @@ impl Inventory {
                 zombie: op.zombie,
             });
         }
-        self.len.store(t.routes.len(), Relaxed);
+        self.update_len(t);
         n
+    }
+
+    /// Confirms `METHOD template` as evidence from enough clients would (tests).
+    #[cfg(test)]
+    pub(crate) fn confirm_for_test(&self, method: &str, template: &str) {
+        let mut o = evidence_for_test(method, template, 200);
+        o.now = now_secs();
+        for client in 0..MAX_CONFIRM_CLIENTS as u64 {
+            o.client = client;
+            self.observe(&o, None, LEARN_FOR_TEST);
+        }
+    }
+}
+
+/// What tests learn with: 100 requests, 3 clients.
+#[cfg(test)]
+pub(crate) const LEARN_FOR_TEST: Learning = Learning {
+    requests: 100,
+    clients: 3,
+};
+
+/// An evidence request from client 1 (tests).
+#[cfg(test)]
+pub(crate) fn evidence_for_test<'a>(
+    method: &'a str,
+    template: &'a str,
+    status: u16,
+) -> Observation<'a> {
+    Observation {
+        method,
+        template,
+        status,
+        blocked: false,
+        served: true,
+        evidence: true,
+        used: true,
+        client: 1,
+        op: None,
+        params: None,
+        now: 1_000_000,
     }
 }
 
@@ -829,14 +1032,27 @@ mod tests {
     use super::*;
 
     fn obs<'a>(method: &'a str, template: &'a str, status: u16) -> Observation<'a> {
-        Observation {
-            method,
-            template,
-            status,
-            blocked: false,
-            served: true,
-            params: None,
-            now: 1_000_000,
+        evidence_for_test(method, template, status)
+    }
+
+    /// One client is enough in most tests.
+    const ONE: Learning = Learning {
+        requests: 100,
+        clients: 1,
+    };
+
+    fn learn(requests: u64) -> Learning {
+        Learning {
+            requests,
+            clients: 1,
+        }
+    }
+
+    /// `o` from the `n` clients `0..n`.
+    fn from_clients(inv: &Inventory, o: &mut Observation<'_>, n: u64, spec: Option<&ApiSpec>) {
+        for c in 0..n {
+            o.client = c;
+            inv.observe(o, spec, LEARN_FOR_TEST);
         }
     }
 
@@ -875,14 +1091,14 @@ mod tests {
             .collect();
         let mut o = obs("GET", "/a", 200);
         o.params = Some((&params, 0));
-        inv.observe(&o, None, 10);
+        inv.observe(&o, None, learn(10));
         let snap = inv.snapshot();
         assert_eq!(snap[0].1.params.len(), MAX_PARAMS_PER_ROUTE);
         // a key that is too long is not learned
         let long = vec![(format!("query:{}", "k".repeat(200)), ValueType::String)];
         let mut o = obs("GET", "/b", 200);
         o.params = Some((&long, 0));
-        inv.observe(&o, None, 10);
+        inv.observe(&o, None, learn(10));
         let b = inv
             .snapshot()
             .into_iter()
@@ -897,7 +1113,7 @@ mod tests {
             let t = format!("/r{i}");
             let mut o = obs("GET", &t, 200);
             o.params = Some((&params, 0));
-            inv.observe(&o, None, 10);
+            inv.observe(&o, None, learn(10));
         }
         assert_eq!(inv.lock().params, MAX_PARAMS);
         let total: usize = inv.snapshot().iter().map(|(_, r)| r.params.len()).sum();
@@ -914,7 +1130,7 @@ mod tests {
             }
             let mut o = obs("GET", "/items", 200);
             o.params = Some((&p, auth));
-            inv.observe(&o, None, 3)
+            inv.observe(&o, None, learn(3))
         };
         assert!(req(ValueType::Integer, false, auth::BEARER).is_empty());
         assert!(req(ValueType::Integer, false, 0).is_empty());
@@ -940,6 +1156,17 @@ mod tests {
         assert_eq!(page.types[ValueType::String.index()], 1);
     }
 
+    /// `o` against `spec`, matched the way `discovery::record` does it.
+    fn against(
+        inv: &Inventory,
+        o: &mut Observation<'_>,
+        spec: &ApiSpec,
+        learn: Learning,
+    ) -> Vec<Alert> {
+        o.op = spec.find(o.method, o.template);
+        inv.observe(o, Some(spec), learn)
+    }
+
     #[test]
     fn shadow_and_zombie_against_a_spec() {
         let spec = ApiSpec::from_json_str(
@@ -950,33 +1177,37 @@ mod tests {
         .unwrap();
         let inv = Inventory::default();
         let day = 86_400;
-        // documented and served: no alert, the operation is used
-        assert!(
-            inv.observe(&obs("GET", "/orders/{n}", 200), Some(&spec), 100)
-                .is_empty()
-        );
-        // a 404 is no evidence the route exists; a served undocumented route is a shadow API
-        let mut missing = obs("GET", "/admin/export", 404);
-        missing.served = false;
-        assert!(inv.observe(&missing, Some(&spec), 100).is_empty());
-        let a = inv.observe(&obs("GET", "/admin/export", 200), Some(&spec), 100);
+        // documented, evidence: confirmed at once, no alert, the operation is used
+        assert!(against(&inv, &mut obs("GET", "/orders/{n}", 200), &spec, ONE).is_empty());
+        assert_eq!(inv.len(), 1);
+        // no evidence (a 404, a 401, a request that isn't clean) is never a shadow API
+        for (status, evidence) in [(404, false), (401, false), (200, false)] {
+            let mut o = obs("GET", "/admin/export", status);
+            o.evidence = evidence;
+            o.served = status != 404;
+            assert!(against(&inv, &mut o, &spec, ONE).is_empty());
+        }
+        assert_eq!((inv.len(), inv.probation_len()), (1, 1));
+        let a = against(&inv, &mut obs("GET", "/admin/export", 200), &spec, ONE);
         assert_eq!(a.len(), 1);
         assert_eq!(
             (a[0].kind, a[0].route.as_str()),
             (AlertKind::Shadow, "GET /admin/export")
         );
-        assert!(
-            inv.observe(&obs("GET", "/admin/export", 200), Some(&spec), 100)
-                .is_empty()
-        );
-        // CORS preflights are never shadow APIs
-        assert!(
-            inv.observe(&obs("OPTIONS", "/x", 204), Some(&spec), 100)
-                .is_empty()
+        assert!(against(&inv, &mut obs("GET", "/admin/export", 200), &spec, ONE).is_empty());
+        let (_, r) = inv
+            .snapshot()
+            .into_iter()
+            .find(|(k, _)| k == "GET /admin/export")
+            .unwrap();
+        assert_eq!(
+            (r.confirmed, r.stats.requests),
+            (true, 5),
+            "probation counts carried over"
         );
         // without a spec, nothing is a shadow
         assert!(
-            inv.observe(&obs("GET", "/other", 200), None, 100)
+            inv.observe(&obs("GET", "/other", 200), None, ONE)
                 .is_empty()
         );
 
@@ -994,20 +1225,133 @@ mod tests {
             legacy(inv.zombies(&spec, t0 + 60 * day, 30 * day)).is_empty(),
             "once"
         );
+        // traffic that isn't clean (an attack) doesn't count as a use
+        let mut attack = obs("GET", "/legacy", 200);
+        attack.now = t0 + 61 * day;
+        (attack.evidence, attack.used) = (false, false);
+        against(&inv, &mut attack, &spec, ONE);
+        assert!(inv.operations()["GET /legacy"].last_used.is_none());
         // a use clears it; 30 days later it is reported again
         let mut used = obs("GET", "/legacy", 200);
         used.now = t0 + 61 * day;
-        inv.observe(&used, Some(&spec), 100);
+        against(&inv, &mut used, &spec, ONE);
         assert!(legacy(inv.zombies(&spec, t0 + 62 * day, 30 * day)).is_empty());
         let z = legacy(inv.zombies(&spec, t0 + 91 * day, 30 * day));
         assert_eq!(z.len(), 1);
         assert_eq!(z[0].last_used, Some(t0 + 61 * day));
+        // a trusted request (the allow list) marks the operation as used, nothing else
+        let routes = inv.len() + inv.probation_len();
+        let op = spec
+            .operations()
+            .iter()
+            .find(|o| o.path == "/legacy")
+            .unwrap();
+        inv.mark_used(op, t0 + 92 * day);
+        assert_eq!(
+            inv.operations()["GET /legacy"].last_used,
+            Some(t0 + 92 * day)
+        );
+        assert_eq!(inv.len() + inv.probation_len(), routes);
         // operations that left the spec are forgotten
         let other =
             ApiSpec::from_json_str(r#"{"openapi": "3.0.0", "paths": {"/new": {"get": {}}}}"#)
                 .unwrap();
         inv.zombies(&other, t0 + 92 * day, 30 * day);
         assert_eq!(inv.operations().len(), 1);
+    }
+
+    #[test]
+    fn undocumented_routes_need_evidence_from_enough_clients() {
+        let spec = ApiSpec::from_json_str(r#"{"openapi": "3.0.0", "paths": {}}"#).unwrap();
+        let inv = Inventory::default();
+        let p = vec![("query:page".to_string(), ValueType::Integer)];
+        let mut o = obs("GET", "/admin/export", 200);
+        o.params = Some((&p, 0));
+        // one client, however often: on probation, no alert, nothing learned
+        for _ in 0..10 {
+            assert!(against(&inv, &mut o, &spec, LEARN_FOR_TEST).is_empty());
+        }
+        o.client = 2;
+        assert!(against(&inv, &mut o, &spec, LEARN_FOR_TEST).is_empty());
+        let (_, r) = &inv.snapshot()[0];
+        assert!(!r.confirmed && r.params.is_empty() && r.sampled == 0);
+        assert!(
+            inv.export().routes.is_empty(),
+            "probation is never persisted"
+        );
+        assert!(draft(&inv).is_empty(), "nor exported");
+        // the third distinct client confirms it: a shadow API, and it learns
+        o.client = 3;
+        let a = against(&inv, &mut o, &spec, LEARN_FOR_TEST);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, AlertKind::Shadow);
+        let (_, r) = &inv.snapshot()[0];
+        assert!(r.confirmed && r.params.contains_key("query:page"));
+        assert_eq!(r.stats.requests, 12);
+        assert_eq!(inv.export().routes.len(), 1);
+        assert_eq!(draft(&inv), ["/admin/export"]);
+        // one client is enough when it comes back on three different days (an admin)
+        let inv = Inventory::default();
+        let mut o = obs("GET", "/internal/debug", 200);
+        for day in 0..3 {
+            o.now = 1_000_000 + day * 86_400;
+            let a = against(&inv, &mut o, &spec, LEARN_FOR_TEST);
+            assert_eq!(a.len(), (day == 2) as usize, "day {day}");
+        }
+        // but not on one day, however often
+        let inv = Inventory::default();
+        let mut o = obs("GET", "/internal/debug", 200);
+        for i in 0..100 {
+            o.now = 1_000_000 + i * 60;
+            assert!(against(&inv, &mut o, &spec, LEARN_FOR_TEST).is_empty());
+        }
+    }
+
+    fn draft(inv: &Inventory) -> Vec<String> {
+        let d = crate::observability::discovery::draft_document(&inv.snapshot(), None, 0);
+        d["paths"].as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn junk_routes_never_keep_new_routes_out() {
+        let inv = Inventory::default();
+        // a scanner: far more probes than probation holds, none of them evidence
+        for i in 0..(MAX_PROBATION + MAX_ROUTES) {
+            let t = format!("/probe{i}");
+            let mut o = obs("GET", &t, 404);
+            (o.evidence, o.used, o.served) = (false, false, false);
+            inv.observe(&o, None, LEARN_FOR_TEST);
+        }
+        assert_eq!((inv.len(), inv.probation_len()), (0, MAX_PROBATION));
+        // a new real route is still confirmed, learns and gets labels
+        let p = vec![("query:q".to_string(), ValueType::String)];
+        let mut o = obs("GET", "/api/search", 200);
+        o.params = Some((&p, 0));
+        from_clients(&inv, &mut o, 3, None);
+        inv.label("GET /api/search", Class::Email.bit());
+        assert_eq!(inv.len(), 1);
+        assert_eq!(inv.sensitivity("GET /api/search"), Some(Class::Email));
+        let snap = inv.snapshot();
+        let (k, r) = &snap[0];
+        assert_eq!(k, "GET /api/search");
+        assert!(r.confirmed && r.params.contains_key("query:q"));
+        assert!(snap.len() <= MAX_ROUTES + MAX_PROBATION);
+        // confirmed routes are bounded too: the least recently seen one makes room
+        let inv = Inventory::default();
+        let params = vec![("query:a".to_string(), ValueType::Integer)];
+        for i in 0..(MAX_ROUTES + 5) {
+            let t = format!("/r{i}");
+            let mut o = obs("GET", &t, 200);
+            o.params = Some((&params, 0));
+            inv.observe(&o, None, ONE);
+        }
+        assert_eq!(inv.len(), MAX_ROUTES);
+        assert_eq!(
+            inv.lock().params,
+            MAX_ROUTES,
+            "evicted routes give their parameters back"
+        );
+        assert!(!inv.snapshot().iter().any(|(k, _)| k == "GET /r0"));
     }
 
     #[test]
@@ -1024,7 +1368,7 @@ mod tests {
             let p: Vec<_> = p.iter().map(|(k, t)| (k.to_string(), *t)).collect();
             let mut o = obs(method, "/orders", 200);
             o.params = Some((&p, 0));
-            inv.observe(&o, Some(&spec), 1000)
+            against(&inv, &mut o, &spec, learn(1000))
         };
         // the spec is the baseline: an undeclared parameter is reported at once
         assert!(send("GET", &[("query:page", ValueType::Integer)]).is_empty());
@@ -1054,9 +1398,9 @@ mod tests {
     fn labels_and_sensitivity() {
         let inv = Inventory::default();
         assert_eq!(inv.sensitivity_of("GET", "/api/cards/7"), None);
-        // a label may arrive before its request is recorded
+        // a label may arrive before its request is recorded, and on probation it counts
         inv.label("GET /api/cards/{n}", Class::Email.bit());
-        inv.observe(&obs("GET", "/api/cards/{n}", 200), None, 100);
+        inv.observe(&obs("GET", "/api/cards/{n}", 200), None, LEARN_FOR_TEST);
         assert_eq!(inv.sensitivity("GET /api/cards/{n}"), Some(Class::Email));
         inv.label("GET /api/cards/{n}", Class::Card.bit());
         inv.label("GET /api/cards/{n}", 0);
@@ -1072,7 +1416,55 @@ mod tests {
         );
         let (_, r) = &inv.snapshot()[0];
         assert_eq!((r.responses_classified, r.stats.requests), (3, 1));
-        assert_eq!(inv.len(), 1);
+        assert_eq!((inv.len(), inv.probation_len()), (0, 1));
+        // labels move with the route when it is confirmed
+        let mut o = obs("GET", "/api/cards/{n}", 200);
+        from_clients(&inv, &mut o, 3, None);
+        assert_eq!((inv.len(), inv.probation_len()), (1, 0));
+        assert_eq!(inv.sensitivity_of("GET", "/api/cards/8"), Some(Class::Card));
+        // the route of a request uses the same templates as discovery
+        assert_eq!(
+            inv.route_of("GET", "/s/V1StGXR8_Z5jdHi6B-myT?x=1"),
+            "GET /s/{token}"
+        );
+    }
+
+    #[test]
+    fn many_literal_children_share_one_route() {
+        use crate::observability::template::MAX_CHILDREN;
+        let name = |i: usize| -> String {
+            (0..3)
+                .map(|k| (b'a' + ((i / 26usize.pow(k)) % 26) as u8) as char)
+                .collect()
+        };
+        // popular profiles: each confirmed by three clients, until the parent is full
+        let inv = Inventory::default();
+        for i in 0..=MAX_CHILDREN {
+            let (t, _) = inv.prepare("GET", &format!("/users/{}", name(i)), None);
+            assert_eq!(t, format!("/users/{}", name(i)));
+            from_clients(&inv, &mut obs("GET", &t, 200), 3, None);
+        }
+        let (t, _) = inv.prepare("GET", "/users/newcomer", None);
+        assert_eq!(t, "/users/{param}");
+        assert_eq!(
+            inv.prepare("GET", "/users/aaa", None).0,
+            "/users/aaa",
+            "kept"
+        );
+        // a scanner's probes stay on probation and teach nothing
+        let inv = Inventory::default();
+        for i in 0..200 {
+            let (t, _) = inv.prepare("GET", &format!("/p/{}", name(i)), None);
+            inv.observe(&obs("GET", &t, 200), None, LEARN_FOR_TEST);
+        }
+        assert_eq!(inv.prepare("GET", "/p/real", None).0, "/p/real");
+        // a restored inventory keeps the collapsed shape
+        let inv = Inventory::default();
+        inv.confirm_for_test("GET", "/users/{param}");
+        let saved = inv.export();
+        let back = Inventory::default();
+        back.restore(saved);
+        assert_eq!(back.route_of("GET", "/users/bob"), "GET /users/{param}");
     }
 
     #[test]
@@ -1082,14 +1474,14 @@ mod tests {
         let mut logged = 0;
         for i in 0..200 {
             let t = format!("/s{i}");
-            let a = inv.observe(&obs("GET", &t, 200), Some(&spec), 100);
+            let a = against(&inv, &mut obs("GET", &t, 200), &spec, ONE);
             assert_eq!(a.len(), 1);
             logged += a[0].logged as usize;
         }
         assert_eq!(logged, ALERT_LINES_PER_MIN as usize);
         let mut later = obs("GET", "/later", 200);
         later.now += 60;
-        assert!(inv.observe(&later, Some(&spec), 100)[0].logged, "refilled");
+        assert!(against(&inv, &mut later, &spec, ONE)[0].logged, "refilled");
     }
 
     /// The inventory at its caps with the longest keys: 10 000 routes of 512-byte
@@ -1125,10 +1517,10 @@ mod tests {
             let mut o = obs("GET", &t, 200);
             for s in 0..MAX_STATUSES as u16 {
                 o.status = 200 + s;
-                inv.observe(&o, None, 10);
+                inv.observe(&o, None, learn(10));
             }
             o.params = Some((&params, auth::BEARER));
-            inv.observe(&o, None, 10);
+            inv.observe(&o, None, learn(10));
         }
         assert_eq!(inv.len(), MAX_ROUTES);
         assert_eq!(inv.lock().params, MAX_PARAMS);
@@ -1148,7 +1540,7 @@ mod tests {
         let p = vec![("json:user.email".to_string(), ValueType::Email)];
         let mut o = obs("POST", "/users", 201);
         o.params = Some((&p, auth::BASIC));
-        inv.observe(&o, None, 100);
+        inv.observe(&o, None, ONE);
         inv.label("POST /users", Class::Email.bit() | Class::Card.bit());
         let saved = serde_json::to_string(&inv.export()).unwrap();
         let back = Inventory::default();

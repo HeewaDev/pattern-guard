@@ -8,8 +8,10 @@
 //! they point to unknown, and an unknown part never raises an alert.
 //!
 //! Bounded: the file is at most `MAX_FILE_BYTES`, a YAML document at most `MAX_NODES`
-//! values (aliases included, so an alias bomb is refused), at most `MAX_OPERATIONS`
-//! operations.
+//! values (aliases expanded and anchored copies included, so an alias bomb is refused), at
+//! most `MAX_OPERATIONS` operations. Matching a template takes time linear in its length
+//! per operation tried, and templates longer than `MAX_MATCH_BYTES` aren't matched (the
+//! inventory cuts them at the same length).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -24,6 +26,9 @@ const MAX_OPERATIONS: usize = 20_000;
 /// Body schemas are read this deep; deeper fields are accepted unseen.
 const MAX_SCHEMA_DEPTH: usize = 4;
 const MAX_REF_HOPS: usize = 32;
+/// Longest template matched (`inventory::MAX_TEMPLATE`): a longer one is documented by
+/// nothing.
+const MAX_MATCH_BYTES: usize = 512;
 const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
@@ -232,6 +237,9 @@ impl ApiSpec {
     /// specific match wins (most literal segments, then document order). `HEAD` also
     /// matches `GET`; `OPTIONS` (CORS preflight) matches any operation on the path.
     pub fn find(&self, method: &str, template: &str) -> Option<usize> {
+        if template.len() > MAX_MATCH_BYTES {
+            return None;
+        }
         let segs: Vec<&str> = split(template);
         let candidates: Vec<usize> = match method {
             "OPTIONS" => (0..self.ops.len()).collect(),
@@ -570,7 +578,11 @@ fn template_matches_literal(t: &str, l: &str) -> bool {
     match t {
         "{uuid}" => return is_uuid(l),
         "{hex}" => return l.len() >= 16 && l.bytes().all(|b| b.is_ascii_hexdigit()),
-        "{token}" => return l.len() >= 24 && l.bytes().any(|b| b.is_ascii_digit()),
+        "{token}" => {
+            return (l.len() >= 24 && l.bytes().any(|b| b.is_ascii_digit()))
+                || crate::observability::template::generated(l);
+        }
+        "{param}" => return false,
         "{email}" => return crate::observability::discovery::is_email(l),
         _ => {}
     }
@@ -604,17 +616,37 @@ fn sample(t: &str) -> String {
     }
 }
 
-/// `{id}.json` against `12.json`: each parameter takes at least one character.
+/// `{id}.json` against `12.json`: each parameter takes at least one character. Dynamic
+/// programming over (piece, position): O(pieces × length), whatever the segment holds
+/// (`{a}-{b}.json` against 8 000 hyphens used to take O(n²) and more).
 fn mixed_matches(pieces: &[Piece], s: &str) -> bool {
-    match pieces.split_first() {
-        None => s.is_empty(),
-        Some((Piece::Lit(l), rest)) => s
-            .strip_prefix(l.as_str())
-            .is_some_and(|r| mixed_matches(rest, r)),
-        Some((Piece::Param, rest)) => (1..=s.len())
-            .filter(|&i| s.is_char_boundary(i))
-            .any(|i| mixed_matches(rest, &s[i..])),
+    let n = s.len();
+    // ok[j]: s[j..] matches the pieces after the current one; starts as "matches nothing"
+    let mut ok = vec![false; n + 1];
+    ok[n] = true;
+    for piece in pieces.iter().rev() {
+        let mut next = vec![false; n + 1];
+        match piece {
+            Piece::Lit(l) => {
+                for j in 0..=n {
+                    next[j] =
+                        s.is_char_boundary(j) && s[j..].starts_with(l.as_str()) && ok[j + l.len()];
+                }
+            }
+            Piece::Param => {
+                // a parameter takes s[j..k] for some k > j on a char boundary with ok[k]
+                let mut any_after = false;
+                for j in (0..=n).rev() {
+                    next[j] = any_after && s.is_char_boundary(j);
+                    if s.is_char_boundary(j) && ok[j] {
+                        any_after = true;
+                    }
+                }
+            }
+        }
+        ok = next;
     }
+    ok[0]
 }
 
 // ---------------------------------------------------------------------------- YAML
@@ -665,7 +697,7 @@ pub(crate) fn yaml_to_json(text: &str) -> Result<Value, String> {
             Event::Alias(id) => {
                 let v = anchors.get(&id).ok_or("invalid YAML (unknown alias)")?;
                 // counted before it is copied, so a bomb never gets built
-                nodes += count(v, MAX_NODES);
+                nodes += count(v, MAX_NODES + 1 - nodes);
                 if nodes > MAX_NODES {
                     return Err(format!("YAML document larger than {MAX_NODES} values"));
                 }
@@ -678,6 +710,12 @@ pub(crate) fn yaml_to_json(text: &str) -> Result<Value, String> {
             return Err(format!("YAML document larger than {MAX_NODES} values"));
         }
         if anchor > 0 {
+            // the anchored copy is memory too: nested anchors around a large value would
+            // otherwise keep a copy per level
+            nodes += count(&value, MAX_NODES + 1 - nodes);
+            if nodes > MAX_NODES {
+                return Err(format!("YAML document larger than {MAX_NODES} values"));
+            }
             anchors.insert(anchor, value.clone());
         }
         match stack.last_mut() {
@@ -962,6 +1000,16 @@ paths:
         }
         let e = yaml_to_json(&bomb).unwrap_err();
         assert!(e.contains("larger than"), "{e}");
+        // nested anchors around a large value: every anchored copy counts
+        let mut nested = String::from("a: ");
+        for i in 0..250 {
+            nested.push_str(&format!("&a{i} ["));
+        }
+        nested.push_str(&"1, ".repeat(10_000));
+        nested.push('1');
+        nested.push_str(&"]".repeat(250));
+        let e = yaml_to_json(&nested).unwrap_err();
+        assert!(e.contains("larger than"), "{e}");
         // nesting: the scanner refuses deep flow collections, this reader deep block ones
         let deep = format!("{}1{}", "[".repeat(1000), "]".repeat(1000));
         assert!(yaml_to_json(&deep).is_err());
@@ -1003,5 +1051,33 @@ paths:
             &[Piece::Param, Piece::Lit(".json".into())],
             ".json"
         ));
+        let a_b = [
+            Piece::Param,
+            Piece::Lit("-".into()),
+            Piece::Param,
+            Piece::Lit(".json".into()),
+        ];
+        assert!(mixed_matches(&a_b, "1-2.json"));
+        assert!(mixed_matches(&a_b, "a-b-c.json"));
+        assert!(!mixed_matches(&a_b, "-2.json"));
+        assert!(!mixed_matches(&a_b, "12.json"));
+        assert!(mixed_matches(&[Piece::Lit("é".into()), Piece::Param], "éé"));
+        // linear: 8 000 hyphens against three parameters take no time
+        let many = [
+            Piece::Param,
+            Piece::Lit("-".into()),
+            Piece::Param,
+            Piece::Lit("-".into()),
+            Piece::Param,
+            Piece::Lit(".json".into()),
+        ];
+        let t = std::time::Instant::now();
+        assert!(!mixed_matches(&many, &"-".repeat(8000)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        // long templates aren't matched at all
+        let s = ApiSpec::from_json_str(r#"{"openapi": "3.0.0", "paths": {"/{a}": {"get": {}}}}"#)
+            .unwrap();
+        assert!(s.find("GET", "/x").is_some());
+        assert!(s.find("GET", &format!("/{}", "x".repeat(600))).is_none());
     }
 }

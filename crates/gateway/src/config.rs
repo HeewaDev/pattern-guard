@@ -124,6 +124,11 @@ pub struct ApiConfig {
     /// an API change (where the spec doesn't declare the route's parameters).
     #[serde(default = "d_learn_requests")]
     pub learn_requests: u64,
+    /// Distinct clients whose clean requests the application answered (2xx / 304), or
+    /// distinct days such requests came on, that confirm an undocumented route: only then
+    /// is it a shadow API, learns parameters, is exported and persisted. 1 to 16.
+    #[serde(default = "d_confirm_clients")]
+    pub confirm_clients: usize,
     /// Classify the JSON of 1 in N responses for sensitive data (cards, IBANs, secrets,
     /// national ids, phone numbers, e-mail addresses) and label the route with it. 0: never.
     #[serde(default = "d_classify_one_in")]
@@ -141,6 +146,9 @@ fn d_zombie_days() -> u64 {
 }
 fn d_learn_requests() -> u64 {
     100
+}
+fn d_confirm_clients() -> usize {
+    3
 }
 fn d_classify_one_in() -> u64 {
     10
@@ -1167,6 +1175,14 @@ impl GatewayConfig {
                 "api: zombie_after_days must be 1 to 3650 and learn_requests at least 1".into(),
             );
         }
+        if !(1..=crate::observability::inventory::MAX_CONFIRM_CLIENTS)
+            .contains(&self.api.confirm_clients)
+        {
+            return Err(format!(
+                "api.confirm_clients must be 1 to {}",
+                crate::observability::inventory::MAX_CONFIRM_CLIENTS
+            ));
+        }
         if self.api.classify_one_in > 1_000_000 {
             return Err("api.classify_one_in must be 0 (off) to 1000000".into());
         }
@@ -1428,6 +1444,10 @@ mod tests {
         assert!(cfg("spec = \"openapi.yaml\"\nzombie_after_days = 7").is_ok());
         assert!(cfg("zombie_after_days = 0").is_err());
         assert!(cfg("learn_requests = 0").is_err());
+        assert_eq!(cfg("").unwrap().api.confirm_clients, 3);
+        assert!(cfg("confirm_clients = 1").is_ok());
+        assert!(cfg("confirm_clients = 0").is_err());
+        assert!(cfg("confirm_clients = 17").is_err());
         assert_eq!(cfg("").unwrap().api.classify_one_in, 10);
         assert!(cfg("classify_one_in = 0").is_ok());
         assert!(cfg("classify_one_in = 1000001").is_err());

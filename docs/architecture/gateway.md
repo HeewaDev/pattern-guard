@@ -49,9 +49,10 @@ learning layers.
 | `hardening/classify.rs` | Sensitive data: `Class` (email < phone < iban < secret < national_id < card), recognisers by look and field name (Luhn and scheme, IBAN mod 97, secret formats shared with `leaks.rs`, entropy under credential names), `classify_json` for sampled responses, `Classifier` / `Sample` / `Tee` (1 in `classify_one_in` responses copied as they stream, classified on a blocking thread, ≤ 64 at a time), and the decision-log masks (`mask_url`, `mask_evidence`, `mask_text`) |
 | `observability/metrics.rs` | Prometheus text exposition (atomics plus small mutex maps) |
 | `observability/eventlog.rs` | Async JSON-lines writer (bounded channel → file) |
-| `observability/inventory.rs` | API inventory (`Inventory`): per route the request, block, served and status counts, parameters with counts per inferred type, credential kinds, the use of the spec's operations; shadow / change alerts (`observe`), zombie alerts (`zombies`), the alert-line budget, export and capped restore for persistence |
-| `observability/discovery.rs` | API discovery on the request path (`record`): the discovery template, served or not, parameter extraction and type inference (values are never kept), credential kinds; the zombie check (every minute); the `event_type: "api"` log lines; the `/inventory` and draft OpenAPI documents |
-| `observability/apispec.rs` | `[api] spec`: the subset of OpenAPI 3.x / Swagger 2.0 discovery needs (operations, base paths, typed path templates, declared query parameters and body fields, local `$ref`s), from JSON or YAML (`yaml-rust2` events, alias expansion bounded); matching a template to its operation |
+| `observability/inventory.rs` | API inventory (`Inventory`): confirmed routes and routes on probation (both LRU), per route the request, block, served and status counts, parameters with counts per inferred type, credential kinds, labels, the use of the spec's operations; confirmation (documented, or evidence from `confirm_clients` clients or days), shadow / change alerts (`observe`), zombie alerts (`zombies`), trusted uses (`mark_used`), the alert-line budget, export of the confirmed routes and capped restore for persistence; `route_of` / `sensitivity_of` |
+| `observability/template.rs` | When a path segment or a name is a value: generated tokens (`generated`), short ids (`short_id`), and the per-parent collapsing of literal segments into `{param}` (`Collapse`, learned from confirmed routes) |
+| `observability/discovery.rs` | API discovery on the request path (`record`): the discovery template, what counts as evidence of an endpoint (clean, not a scanner probe, 2xx / 304) and as a use, the client key, parameter extraction and type inference (values are never kept), credential kinds; trusted requests (`record_trusted`); the zombie check (every minute); the `event_type: "api"` log lines (masked with `[log] mask`); the `/inventory` and draft OpenAPI documents |
+| `observability/apispec.rs` | `[api] spec`: the subset of OpenAPI 3.x / Swagger 2.0 discovery needs (operations, base paths, typed path templates, declared query parameters and body fields, local `$ref`s), from JSON or YAML (`yaml-rust2` events, alias expansion and anchored copies bounded); matching a template to its operation (linear in the template's length, at most 512 bytes) |
 | `observability/jsonwalk.rs` | A bounded JSON walker that never builds a tree and tolerates a body cut at an inspection cap: each value with its path (`user.email`, `items[].sku`) |
 | `ipnet.rs` | `Cidr` parsing and matching, IPv4-mapped IPv6 normalisation |
 
@@ -160,7 +161,7 @@ The stages below are in code order.
 | 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`). In prevent mode, a Block not caused by `reputation` or `trap` counts towards an escalating ban |
 | 14 | Enforce | Prevent mode only. See [Enforcement](#enforcement) |
 | 15 | Forward | `forward` (see [Forwarding](#forwarding)) |
-| 16 | Settle | `op_ticket.complete(status)`, `guard.observe_response(status)`, `discovery::record` (inventory; parameters only from a clean, served request; shadow / change alert lines), decision log |
+| 16 | Settle | `op_ticket.complete(status)`, `guard.observe_response(status)`, `discovery::record` (inventory; the spec match outside the lock; confirmation, parameters and shadow / change alert lines only from evidence: a clean request that isn't a probe, answered 2xx / 304), decision log. The allow list and `allow` rules forward at step 2 and only mark a documented operation as used (`record_trusted`) |
 
 A request is logged when it was mitigated or would have been, had WAF findings, matched a
 `log` rule, touched a decoy or a trap, leaked data, or when `log.include_allowed` is on.
@@ -348,7 +349,7 @@ A request that reaches the fuse takes these locks:
 | `intel` | `RwLock` | 1 read | single IPs and /64s are map lookups; other ranges a linear scan |
 | `in_flight` | `Mutex<HashMap>` | per request (enter and leave) | requests in flight per resolved client IP |
 | `conns` | `Mutex<HashMap>` | per connection, not per request | |
-| `inventory` | `Mutex<HashMap>` (≤ 10 000 routes, ≤ 100 000 parameters) | 1× | a route's spec match is cached per spec id; `/inventory`, the draft and saves copy 256 routes per hold |
+| `inventory` | `Mutex<{LruCache, LruCache, Collapse}>` (≤ 10 000 confirmed and 10 000 probation routes, ≤ 100 000 parameters, 4 096 collapser parents) | 2× (template and cached match, then the record) | a route's spec match is cached per spec id and computed outside the lock; `/inventory`, the draft and saves copy 256 routes per hold |
 | `metrics` | atomics + 3 small `Mutex<HashMap>` | WAF classes, `blocked_by`, feeds | |
 | decision log | `mpsc` (10 000 lines) + a byte budget (`decision_log_queue_bytes`, 16 MiB) | `try_send`, never blocks | lines are dropped (and counted) if the writer falls behind; client values truncated, ≤ 16 findings per line |
 | `waf` (`Inspector`) | immutable | none | the `RegexSet` lazy DFA cache is per thread |
@@ -386,10 +387,11 @@ layer, feed hits, intel entries, the summed decision time, requests rejected by 
 (`body_timeout`, `body_budget`, `in_flight_per_ip`), buffered body bytes, dropped decision-log
 lines, evicted intel entries, and config reloads by result (`ok`, `error`).
 
-**Inventory** (`/inventory`): one entry per `METHOD /template` (at most 10 000): first and last
-seen, requests, blocked, served, up to 16 status codes, parameters with their type counts,
-credential kinds, and with `[api] spec` the route's spec status. `/inventory/openapi.json`
-is a draft OpenAPI 3.0.3 document of the served routes.
+**Inventory** (`/inventory`): one entry per `METHOD /template` (at most 10 000 confirmed and
+10 000 on probation): confirmed or not, first and last seen, requests, blocked, served, up to
+16 status codes, parameters with their type counts, credential kinds, and with `[api] spec`
+the route's spec status. `/inventory/openapi.json` is a draft OpenAPI 3.0.3 document of the
+confirmed routes the application served.
 
 **API alerts**: shadow, zombie and change alerts are decision-log lines of their own,
 `event_type: "api"` with a `pattern_guard.api` object (no URL, no values, no `action` or
@@ -415,7 +417,7 @@ network.
 | Decision-log disk full or slow | Lines dropped; requests unaffected |
 | A lock poisoned by a panic | Recovered (`PoisonError::into_inner`); the request path keeps working |
 | Memory pressure from many clients | Every table is capped; the oldest entries are evicted first |
-| Restart | Without `[persistence]`: all learned state is lost. With it: engine tables, reputation, decoy marks and a generated clearance key come back as of the last save (the shutdown save after a graceful stop); rate buckets, ban escalation and operation / login caches start empty; the inventory comes back from its own file. A reload (`SIGHUP`) keeps everything |
+| Restart | Without `[persistence]`: all learned state is lost. With it: engine tables, reputation, decoy marks and a generated clearance key come back as of the last save (the shutdown save after a graceful stop); rate buckets, ban escalation and operation / login caches start empty; the inventory's confirmed routes come back from their own file. A reload (`SIGHUP`) keeps everything |
 | Invalid config on reload | Refused as a whole; the running config stays; one stderr line, `pattern_guard_config_reloads_total{result="error"}` |
 | State file corrupt or from an incompatible release | One warning per file, kept as `<file>.bad`; only that file's part starts empty, the gateway starts |
 | State save fails (disk full, permissions) | One line on stderr, `pattern_guard_state_saves_total{result="error"}`; the previous file stays, no temporary file is left |

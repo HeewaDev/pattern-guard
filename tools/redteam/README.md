@@ -109,10 +109,14 @@ Not an attack: it measures how much of the observed API the gateway's draft Open
 mode: the `tools/eval` traffic simulator's requests (shoppers, office NAT, dashboards, API
 clients, scrapers, scanners, credential stuffing) replayed against an upstream that answers
 with each request's recorded status, and benign browsing of the demo shop. Each draft is
-loaded the way `[api] spec` would load it, then the served routes it documents are counted
-(by distinct `METHOD path`, by template, by request), and, out of sample, the routes first
+loaded the way `[api] spec` would load it, then the routes answered with evidence (2xx or
+304, a 3xx after a non-`GET`; the inventory's rule) it documents are counted (by distinct
+`METHOD path`, by template, by request), and, out of sample, the routes first
 seen in the second half that a draft exported halfway already documents. `--draft FILE`
 writes the drafts to `FILE.sim.json` and `FILE.shop.json`.
 
-Seed 1, 1 h: 100 % of 19 569 routes (31 templates), 99.9 % out of sample; seed 7, 6 h:
-100 % of 45 900 routes (52 templates), 99.9 % out of sample; the demo shop: 100 % of 9.
+Seed 1, 1 h: 19 559 of 19 563 routes (21 of 25 templates, 96.6 % of requests), 100 % out of
+sample; seed 7, 6 h: 45 870 of 45 873 routes (22 of 25 templates, 97.9 % of requests), 100 %
+out of sample; the demo shop: 8 of 8. The templates left out are an ops dashboard and a
+partner sync, each one client on one (compressed) day, which the inventory confirms on the
+third day of use, and in seed 1 a flood the behavioural engine flags.

@@ -19,9 +19,12 @@
 //! draft halfway through and counts how many of the routes first seen in the second half
 //! that earlier draft already documents (out of sample: do the templates generalise to
 //! ids and pages the gateway hadn't seen?). An observed route is a
-//! distinct `METHOD path` (query dropped) that the application served: not a 404, 405, 410
-//! or 501, the same rule the inventory uses. The share is also given per route template and
-//! per request.
+//! distinct `METHOD path` (query dropped) that the application answered with evidence that
+//! it exists: a 2xx or 304, or a 3xx for methods other than `GET` and `HEAD`, the rule the
+//! inventory uses (`discovery::evidence`). The inventory also needs the request to be clean
+//! and, for a route the spec doesn't document, evidence from `[api] confirm_clients`
+//! distinct clients, so routes only attackers or one client used are not in the draft. The
+//! share is also given per route template and per request.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -315,7 +318,7 @@ fn coverage(reqs: &[Req], statuses: &[u16], draft: &ApiSpec) -> Coverage {
         operations: draft.operations().len(),
     };
     for (r, &status) in reqs.iter().zip(statuses) {
-        if status == 0 || !discovery::served(status, false) {
+        if status == 0 || !discovery::evidence(&r.method, status) {
             continue;
         }
         c.served_requests += 1;
@@ -345,7 +348,7 @@ fn pct(a: usize, b: usize) -> f64 {
 fn report(name: &str, c: &Coverage, took: f64) {
     println!("## {name}");
     println!(
-        "- {} requests replayed in {took:.1} s, {} served by the application",
+        "- {} requests replayed in {took:.1} s, {} answered with evidence of a route",
         c.requests, c.served_requests
     );
     println!("- draft OpenAPI: {} operations", c.operations);

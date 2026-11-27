@@ -100,23 +100,25 @@ pub async fn handle(
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "/".into());
 
+    // Trusted requests skip inspection; they only mark the documented operation they call
+    // as used, so an operation only a partner calls is no zombie.
     if any_contains(&c.allow, ip) {
-        return Ok(
-            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false)
-                .await
-                .0,
-        );
+        let method = parts.method.clone();
+        let (resp, status, _) =
+            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false).await;
+        discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
+        return Ok(resp);
     }
 
     // ---- custom rules (an `allow` rule bypasses inspection like the allow list) ----
     let country = c.geo_db.as_ref().and_then(|g| g.lookup(ip));
     let rule = c.rules.evaluate(ip, &parts, country);
     if matches!(rule.terminal, Some((RuleAction::Allow, _))) {
-        return Ok(
-            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false)
-                .await
-                .0,
-        );
+        let method = parts.method.clone();
+        let (resp, status, _) =
+            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false).await;
+        discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
+        return Ok(resp);
     }
     let limit = c.rate_limits.check(&state.learned.rate_buckets, ip, &parts);
     // business operations and logins (settled with the upstream status below)

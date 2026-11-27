@@ -800,7 +800,7 @@ mod tests {
         ] {
             a.learned.intel.add(c, e);
         }
-        a.learned.inventory.record("GET", "/item/{n}", 200, false);
+        a.learned.inventory.confirm_for_test("GET", "/item/{n}");
         let saved = save(&a, &path).unwrap();
         let all = [path.clone(), engine_path(&path), inventory_path(&path)]
             .iter()
@@ -1127,7 +1127,7 @@ mod tests {
         let path = d.join("state.json");
         let a = state("");
         learn(&a);
-        a.learned.inventory.record("GET", "/item/{n}", 200, false);
+        a.learned.inventory.confirm_for_test("GET", "/item/{n}");
         let (c, e) = ban("203.0.113.7", Some(600));
         a.learned.intel.add(c, e);
         let file = inventory_path(&path);

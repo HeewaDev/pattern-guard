@@ -1,7 +1,7 @@
 //! API discovery: what the application's API looks like from its traffic, compared with
 //! its description (`[api] spec`).
 //!
-//! Per route (`METHOD /template`, see [`template`]) the inventory keeps the methods,
+//! Per route (`METHOD /template`, see [`template()`]) the inventory keeps the methods,
 //! parameter names with inferred types (never values), whether requests carry
 //! credentials, status codes and first / last seen. With a spec loaded:
 //!
@@ -15,8 +15,19 @@
 //!
 //! Alerts never block. Each is counted in `pattern_guard_api_alerts_total{kind}` and
 //! written to the decision log as an `event_type: "api"` line (at most 60 a minute).
-//! Parameters and types are learned only from clean requests (allowed, no WAF finding)
-//! that the application served, so attacks and scanners don't shape the inventory.
+//!
+//! Only **evidence** of a real endpoint shapes the inventory: a clean request (allowed, no
+//! WAF finding, no behavioural flag) that isn't a well-known scanner probe, answered by the
+//! application with a 2xx or 304 (or, for methods other than `GET` and `HEAD`, any 3xx:
+//! the redirect after a form post). An SPA that answers 200 to every path, or an
+//! application that answers 401 before it routes, therefore can't turn a scanner's probes
+//! into shadow APIs: a route is **confirmed** (kept, persisted, exported, alerted on) once
+//! it is documented or evidence for it came from `[api] confirm_clients` distinct clients
+//! or on as many distinct days; until then it is on probation in a small table that
+//! forgets the least recently seen.
+//! Parameters are learned from evidence on confirmed routes. A documented operation is
+//! **used** (not a zombie) when a clean request gets a 2xx or 3xx, or when an allow-listed
+//! client or an `allow` rule's request gets any answer of the application.
 
 use std::borrow::Cow;
 use std::net::IpAddr;
@@ -31,9 +42,10 @@ use crate::hardening::classify::Class;
 use crate::observability::apispec::ApiSpec;
 use crate::observability::eventlog::rfc3339_now;
 use crate::observability::inventory::{
-    Alert, AlertKind, Inventory, N_TYPES, Observation, ParamStat, Route, ValueType, auth,
+    Alert, AlertKind, Inventory, Learning, N_TYPES, Observation, ParamStat, Route, ValueType, auth,
 };
 use crate::observability::jsonwalk::{self, Limits};
+use crate::observability::template;
 use crate::state::{Compiled, State};
 use crate::util::{form_decode, header_str, now_secs};
 
@@ -55,29 +67,32 @@ const MAX_HOST: usize = 256;
 /// The discovery template of a path: the engine's route template
 /// (`pattern_guard::normalize`: numbers, UUIDs, hex and tokens become `{n}`, `{uuid}`,
 /// `{hex}`, `{token}`), except that API version segments (`v1`, `V2`, `v10`) are kept,
-/// so `/api/v1/…` and `/api/v2/…` stay apart, and e-mail addresses (also with `%40`)
-/// become `{email}`, so a route never names one. The query string is dropped.
+/// so `/api/v1/…` and `/api/v2/…` stay apart, e-mail addresses (also with `%40`) become
+/// `{email}`, and segments that look generated (`V1StGXR8_Z5jdHi6B-myT`, see
+/// [`template::generated`]) become `{token}`, so a route never names one. The query
+/// string is dropped. The inventory also collapses literal segments by their number
+/// ([`template::Collapse`], see `Inventory::route_of`).
 pub fn template(path_and_query: &str) -> String {
     let path = path_and_query.split(['?', '#']).next().unwrap_or("");
     let t = pattern_guard::normalize::normalize_path(path).template;
-    let version = |s: &str| {
-        (2..=4).contains(&s.len())
-            && s.starts_with(['v', 'V'])
-            && s[1..].bytes().all(|b| b.is_ascii_digit())
-    };
     let email = |s: &str| {
         (s.contains('@') && is_email(s)) || (s.contains("%40") && is_email(&s.replace("%40", "@")))
     };
-    if !path.split('/').any(|s| version(s) || email(s)) {
+    if !path
+        .split('/')
+        .any(|s| template::is_version(s) || email(s) || template::generated(s))
+    {
         return t;
     }
     path.split('/')
         .zip(t.split('/'))
         .map(|(raw, tm)| {
-            if version(raw) {
+            if template::is_version(raw) {
                 raw
             } else if email(raw) {
                 "{email}"
+            } else if template::generated(raw) {
+                "{token}"
             } else {
                 tm
             }
@@ -86,9 +101,9 @@ pub fn template(path_and_query: &str) -> String {
         .join("/")
 }
 
-/// A key or name part that is a value (a number, UUID, e-mail address, date, hex string
-/// or token) as its placeholder (`{n}`, `{uuid}`, `{email}`, `{date}`, `{hex}`,
-/// `{token}`), else itself.
+/// A key or name part that is a value (a number, UUID, e-mail address, date, hex string,
+/// generated token or short id) as its placeholder (`{n}`, `{uuid}`, `{email}`, `{date}`,
+/// `{hex}`, `{token}`, `{id}`), else itself.
 fn name_part(k: &str) -> Cow<'_, str> {
     if !k.bytes().any(|b| b.is_ascii_digit() || b == b'@') {
         return k.into();
@@ -103,8 +118,10 @@ fn name_part(k: &str) -> Cow<'_, str> {
         "{date}"
     } else if k.len() >= 16 && k.bytes().all(|b| b.is_ascii_hexdigit()) {
         "{hex}"
-    } else if k.len() >= 24 && k.bytes().any(|b| b.is_ascii_digit()) {
+    } else if (k.len() >= 24 && k.bytes().any(|b| b.is_ascii_digit())) || template::generated(k) {
         "{token}"
+    } else if template::short_id(k) {
+        "{id}"
     } else {
         return k.into();
     };
@@ -142,6 +159,37 @@ fn field_name(name: &str) -> Cow<'_, str> {
 /// the route doesn't exist (404, 405, 410, 501), not an upstream failure (502, 504).
 pub fn served(status: u16, blocked: bool) -> bool {
     !blocked && !matches!(status, 404 | 405 | 410 | 501 | 502 | 504)
+}
+
+/// Whether an answer of the application to a clean request is evidence that the route
+/// exists: a 2xx or 304, or for methods other than `GET` and `HEAD` any 3xx (the redirect
+/// after a form post). A 401 or a redirect to a login page for a `GET` is not: an
+/// application that checks credentials before it routes answers so for any path.
+pub fn evidence(method: &str, status: u16) -> bool {
+    (200..300).contains(&status)
+        || status == 304
+        || ((300..400).contains(&status) && !matches!(method, "GET" | "HEAD"))
+}
+
+/// Whether an answer to a clean request means a documented operation is in use (a 2xx or
+/// 3xx).
+pub fn in_use(status: u16) -> bool {
+    (200..400).contains(&status)
+}
+
+/// The client a request counts for when routes are confirmed: its address, or for IPv6
+/// its /64 (one host usually has a whole /64).
+pub fn client_key(ip: IpAddr) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match ip {
+        IpAddr::V4(v4) => v4.octets().hash(&mut h),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.octets().hash(&mut h),
+            None => v6.octets()[..8].hash(&mut h),
+        },
+    }
+    h.finish()
 }
 
 /// The type of a query or form value (`None` for an empty one).
@@ -429,7 +477,7 @@ pub(crate) struct Seen<'a> {
     pub body: &'a [u8],
     pub ip: IpAddr,
     pub id: &'a str,
-    /// Allowed without WAF findings: its parameters may be learned.
+    /// Allowed without WAF findings or a behavioural flag.
     pub clean: bool,
 }
 
@@ -447,29 +495,69 @@ pub(crate) fn record(
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/");
-    let template = template(path_q);
+    let method = seen.parts.method.as_str();
+    let probe = pattern_guard::normalize::is_probe_path(seen.parts.uri.path(), &[]);
+    let clean = seen.clean && !blocked;
+    let evidence = clean && !probe && method != "OPTIONS" && evidence(method, status);
+    let inv = &state.learned.inventory;
+    let spec = c.api_spec.as_deref();
+    // the template and the spec match, found outside the lock
+    let (template, cached) = inv.prepare(method, path_q, spec.map(|s| s.id));
+    let op = match (spec, cached) {
+        (Some(_), Some(i)) => i,
+        (Some(spec), None) => spec.find(method, &template),
+        (None, _) => None,
+    };
     let served = served(status, blocked);
-    let params = (served && seen.clean)
-        .then(|| request_params(seen.parts, seen.body, c.cfg.waf.inspect_body_bytes));
+    let params =
+        evidence.then(|| request_params(seen.parts, seen.body, c.cfg.waf.inspect_body_bytes));
     let o = Observation {
-        method: seen.parts.method.as_str(),
+        method,
         template: &template,
         status,
         blocked,
         served,
+        evidence,
+        used: clean && in_use(status),
+        client: client_key(seen.ip),
+        op,
         params: params
             .as_deref()
             .map(|p| (p, auth_flags(&seen.parts.headers))),
         now: now_secs(),
     };
-    let inv = &state.learned.inventory;
-    let alerts = inv.observe(&o, c.api_spec.as_deref(), c.cfg.api.learn_requests);
+    let learn = Learning {
+        requests: c.cfg.api.learn_requests,
+        clients: c.cfg.api.confirm_clients,
+    };
+    let alerts = inv.observe(&o, spec, learn);
     state
         .runtime
         .metrics
         .api_routes
         .store(inv.len() as u64, Relaxed);
-    emit(state, &alerts, Some((seen, status)));
+    emit(state, &alerts, Some((seen, status)), c.cfg.log.mask);
+}
+
+/// A request that skipped inspection (the allow list, an `allow` rule): it marks the
+/// documented operation it calls as used when the application answered, and is otherwise
+/// not recorded (it is no evidence about the rest of the inventory).
+pub(crate) fn record_trusted(state: &State, c: &Compiled, method: &str, path_q: &str, status: u16) {
+    let Some(spec) = c.api_spec.as_deref() else {
+        return;
+    };
+    if !served(status, false) {
+        return;
+    }
+    let inv = &state.learned.inventory;
+    let (template, cached) = inv.prepare(method, path_q, Some(spec.id));
+    let op = match cached {
+        Some(i) => i,
+        None => spec.find(method, &template),
+    };
+    if let Some(op) = op.and_then(|i| spec.operation(i)) {
+        inv.mark_used(op, now_secs());
+    }
 }
 
 /// Raises the zombie alerts due at `now` (run every minute, see `start_background`).
@@ -480,14 +568,14 @@ pub(crate) fn check_zombies(state: &State, now: u64) {
     };
     let after = c.cfg.api.zombie_after_days.saturating_mul(86_400);
     let alerts = state.learned.inventory.zombies(spec, now, after);
-    emit(state, &alerts, None);
+    emit(state, &alerts, None, c.cfg.log.mask);
 }
 
-fn emit(state: &State, alerts: &[Alert], req: Option<(&Seen<'_>, u16)>) {
+fn emit(state: &State, alerts: &[Alert], req: Option<(&Seen<'_>, u16)>, mask: bool) {
     for a in alerts {
         state.runtime.metrics.inc_api_alert(a.kind);
         if let (true, Some(log)) = (a.logged, &state.runtime.log) {
-            log.log(alert_line(a, req));
+            log.log(alert_line(a, req, mask));
         }
     }
 }
@@ -498,18 +586,27 @@ fn split_key(key: &str) -> (&str, &str) {
 }
 
 /// The decision-log line of an alert (`event_type: "api"`). It names the route and the
-/// parameter, never a value: no URL, no query.
-fn alert_line(a: &Alert, req: Option<(&Seen<'_>, u16)>) -> String {
+/// parameter, never a value: no URL, no query. With `[log] mask`, whatever of a value might
+/// still be in a template or a parameter name (a card number, an e-mail address, a key of
+/// a known format) is masked like the rest of the log.
+fn alert_line(a: &Alert, req: Option<(&Seen<'_>, u16)>, mask: bool) -> String {
+    let shown = |s: &str| -> String {
+        if mask {
+            crate::hardening::classify::mask_text(s).into_owned()
+        } else {
+            s.to_string()
+        }
+    };
     let (method, template) = a.route.split_once(' ').unwrap_or(("", a.route.as_str()));
     let mut api = json!({
         "kind": a.kind.as_str(),
-        "route": a.route,
+        "route": shown(&a.route),
         "method": method,
-        "template": template,
+        "template": shown(template),
     });
     if let Some((key, t)) = &a.param {
         let (loc, name) = split_key(key);
-        api["param"] = name.into();
+        api["param"] = shown(name).into();
         api["in"] = loc.into();
         api["type"] = t.as_str().into();
     }
@@ -586,12 +683,14 @@ fn data_json(r: &Route) -> Value {
     })
 }
 
-/// The inventory as JSON: `routes` (most requested first) and `count`, and with a spec,
-/// each route's `spec` status and the spec's operations and zombies.
+/// The inventory as JSON: `routes` (confirmed ones first, each tier most requested
+/// first), `count`, `confirmed` and `probation`, and with a spec, each route's `spec`
+/// status and the spec's operations and zombies.
 pub(crate) fn inventory_document(inv: &Inventory, spec: Option<&ApiSpec>) -> Value {
     let mut routes = inv.snapshot();
-    routes.sort_by_key(|(_, r)| std::cmp::Reverse(r.stats.requests));
+    routes.sort_by_key(|(_, r)| (!r.confirmed, std::cmp::Reverse(r.stats.requests)));
     let count = routes.len();
+    let confirmed = routes.iter().filter(|(_, r)| r.confirmed).count();
     let items: Vec<Value> = routes
         .iter()
         .map(|(key, r)| {
@@ -600,6 +699,7 @@ pub(crate) fn inventory_document(inv: &Inventory, spec: Option<&ApiSpec>) -> Val
                 "route": key,
                 "method": method,
                 "template": template,
+                "confirmed": r.confirmed,
                 "stats": r.stats,
                 "auth": {
                     "with": r.auth_with,
@@ -615,8 +715,9 @@ pub(crate) fn inventory_document(inv: &Inventory, spec: Option<&ApiSpec>) -> Val
                     .and_then(|i| spec.operation(i));
                 item["spec"] = match op {
                     Some(op) => json!({"status": "documented", "path": op.path}),
+                    None if r.confirmed => json!({"status": "shadow"}),
                     None if r.stats.served == 0 => json!({"status": "unserved"}),
-                    None => json!({"status": "shadow"}),
+                    None => json!({"status": "unconfirmed"}),
                 };
             }
             item
@@ -625,6 +726,8 @@ pub(crate) fn inventory_document(inv: &Inventory, spec: Option<&ApiSpec>) -> Val
     let mut doc = json!({
         "routes": items,
         "count": count,
+        "confirmed": confirmed,
+        "probation": count - confirmed,
         "observing_since": inv.observing_since(),
     });
     if let Some(spec) = spec {
@@ -651,8 +754,8 @@ pub(crate) fn inventory_document(inv: &Inventory, spec: Option<&ApiSpec>) -> Val
     doc
 }
 
-/// `/inventory/openapi.json`: a draft OpenAPI 3.0 document of the routes the application
-/// served (see [`draft_document`]).
+/// `/inventory/openapi.json`: a draft OpenAPI 3.0 document of the confirmed routes the
+/// application served (see [`draft_document`]).
 pub fn draft_openapi(state: &State) -> String {
     let c = state.compiled();
     let inv = &state.learned.inventory;
@@ -686,6 +789,7 @@ fn openapi_path(template: &str) -> Option<(String, Vec<(String, Value)>)> {
                 json!({"type": "string", "pattern": "^[0-9a-fA-F]+$"}),
             ),
             ("{token}", json!({"type": "string"})),
+            ("{param}", json!({"type": "string"})),
         ]
         .into_iter()
         .find(|(k, _)| tail.starts_with(k))?;
@@ -904,7 +1008,8 @@ fn security_scheme(name: &str) -> Value {
     }
 }
 
-/// A draft OpenAPI 3.0.3 document of the routes in `routes` that the application served:
+/// A draft OpenAPI 3.0.3 document of the confirmed routes in `routes` that the
+/// application served:
 /// paths from the templates, path, query and body parameters with their inferred types
 /// (required when every sampled request had them), the status codes seen, and security
 /// where requests carried credentials. Routes with a cut template, braces in the path or
@@ -917,7 +1022,7 @@ pub fn draft_document(routes: &[(String, Route)], spec: Option<&ApiSpec>, since:
     let mut schemes = std::collections::BTreeSet::new();
     let mut listed = 0usize;
     for (key, r) in routes {
-        if r.stats.served == 0 {
+        if !r.confirmed || r.stats.served == 0 {
             continue;
         }
         let (method, template) = key.split_once(' ').unwrap_or(("", key.as_str()));
@@ -941,9 +1046,9 @@ pub fn draft_document(routes: &[(String, Route)], spec: Option<&ApiSpec>, since:
             "title": "Draft API from observed traffic",
             "version": "draft",
             "description": format!(
-                "Generated by Pattern-Guard from {listed} operations the application served \
-                 (observed since Unix time {since}). Types are inferred from the requests \
-                 seen; review before using it as the API description."
+                "Generated by Pattern-Guard from {listed} confirmed operations the application \
+                 served (observed since Unix time {since}). Types are inferred from the \
+                 requests seen; review before using it as the API description."
             ),
         },
         "paths": paths,
@@ -982,6 +1087,66 @@ mod tests {
             "/img/logo@{n}x.png",
             "not an address"
         );
+        // generated values become `{token}`, names with digits stay
+        assert_eq!(template("/s/V1StGXR8_Z5jdHi6B-myT"), "/s/{token}");
+        assert_eq!(
+            template("/reset/aB3dE5fG7hI9/confirm"),
+            "/reset/{token}/confirm"
+        );
+        assert_eq!(template("/apis/v1beta1/pods"), "/apis/v{n}beta{n}/pods");
+        assert_eq!(template("/oauth2callback"), "/oauth{n}callback");
+    }
+
+    #[test]
+    fn alert_lines_are_masked() {
+        let mut a = Alert {
+            kind: AlertKind::Change,
+            route: "GET /pay/4111111111111111".into(),
+            param: Some(("query:jane@example.com".into(), ValueType::String)),
+            spec_path: None,
+            last_used: None,
+            unused_days: 0,
+            logged: true,
+        };
+        let v: Value = serde_json::from_str(&alert_line(&a, None, true)).unwrap();
+        let api = &v["pattern_guard"]["api"];
+        assert_eq!(api["route"], "GET /pay/4111********1111");
+        assert_eq!(api["template"], "/pay/4111********1111");
+        assert_eq!(api["param"], "j***@example.com");
+        assert_eq!(api["in"], "query");
+        let v: Value = serde_json::from_str(&alert_line(&a, None, false)).unwrap();
+        assert_eq!(
+            v["pattern_guard"]["api"]["template"],
+            "/pay/4111111111111111"
+        );
+        a.param = None;
+        a.route = "GET /api/orders/{n}".into();
+        let v: Value = serde_json::from_str(&alert_line(&a, None, true)).unwrap();
+        assert_eq!(v["pattern_guard"]["api"]["route"], "GET /api/orders/{n}");
+    }
+
+    #[test]
+    fn evidence_of_an_endpoint() {
+        for (m, s, want) in [
+            ("GET", 200, true),
+            ("GET", 204, true),
+            ("GET", 304, true),
+            ("GET", 302, false),
+            ("HEAD", 301, false),
+            ("POST", 303, true),
+            ("GET", 401, false),
+            ("POST", 403, false),
+            ("GET", 404, false),
+            ("GET", 500, false),
+        ] {
+            assert_eq!(evidence(m, s), want, "{m} {s}");
+        }
+        assert!(in_use(302) && in_use(200) && !in_use(401) && !in_use(404));
+        let ip = |s: &str| client_key(s.parse().unwrap());
+        assert_ne!(ip("198.51.100.1"), ip("198.51.100.2"));
+        assert_eq!(ip("2001:db8:1:2::1"), ip("2001:db8:1:2:ffff::9"), "one /64");
+        assert_ne!(ip("2001:db8:1:2::1"), ip("2001:db8:1:3::1"));
+        assert_eq!(ip("::ffff:198.51.100.1"), ip("198.51.100.1"));
     }
 
     #[test]
@@ -996,6 +1161,35 @@ mod tests {
         assert_eq!(name_part("2024-01-31T10:00:00Z"), "{date}");
         assert_eq!(name_part("123e4567-e89b-12d3-a456-426614174000"), "{uuid}");
         assert_eq!(name_part("sku2"), "sku2");
+        // tokens and short ids are values too
+        assert_eq!(name_part("aB3dE5fG7hI9"), "{token}");
+        assert_eq!(name_part("abc123"), "{id}");
+        assert_eq!(name_part("sha256"), "sha256");
+        assert_eq!(
+            field_name("tokens[V1StGXR8_Z5jdHi6B-myT]"),
+            "tokens[{token}]"
+        );
+        let p = parts(
+            "/x?aB3dE5fG7hI9&page=1",
+            &[("content-type", "application/json")],
+        );
+        let got = request_params(
+            &p,
+            br#"{"abc123": {"sha256": "x"}, "by": {"k3j5h2l9m8": 1}}"#,
+            1 << 16,
+        );
+        let keys: Vec<&str> = got.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "query:{token}",
+                "query:page",
+                "json:{id}",
+                "json:{id}.sha256",
+                "json:by",
+                "json:by.{token}"
+            ]
+        );
         let p = parts(
             "/x?ids[0]=1&ids[1]=2",
             &[("content-type", "application/json")],
@@ -1179,6 +1373,7 @@ mod tests {
             let pq = p.uri.path_and_query().unwrap().as_str().to_string();
             let params = request_params(&p, body, 1 << 16);
             let t = template(&pq);
+            let evidence = evidence(m, status);
             inv.observe(
                 &Observation {
                     method: m,
@@ -1186,11 +1381,18 @@ mod tests {
                     status,
                     blocked: false,
                     served: served(status, false),
-                    params: Some((&params, auth_flags(&p.headers))),
+                    evidence,
+                    used: evidence,
+                    client: 1,
+                    op: None,
+                    params: evidence.then_some((&params[..], auth_flags(&p.headers))),
                     now: 1,
                 },
                 None,
-                100,
+                crate::observability::inventory::Learning {
+                    requests: 100,
+                    clients: 1,
+                },
             );
         };
         for i in 0..4 {

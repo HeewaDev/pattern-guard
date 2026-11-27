@@ -42,8 +42,8 @@ use regex::Regex;
 
 use super::leaks::{AWS_ACCESS_KEY, PRIVATE_KEY};
 use crate::config::GatewayConfig;
-use crate::observability::discovery::{is_email, template};
-use crate::observability::inventory::{Inventory, route_key};
+use crate::observability::discovery::is_email;
+use crate::observability::inventory::Inventory;
 use crate::observability::jsonwalk::{self, Limits};
 use crate::observability::metrics::Metrics;
 use crate::state::State;
@@ -1032,7 +1032,7 @@ impl Classifier {
         Some(Sample {
             inventory: state.learned.inventory.clone(),
             metrics: state.runtime.metrics.clone(),
-            route: route_key(method, &template(path_q)),
+            route: state.learned.inventory.route_of(method, path_q),
             max_bytes: self.max_bytes,
             busy: self.busy.clone(),
         })

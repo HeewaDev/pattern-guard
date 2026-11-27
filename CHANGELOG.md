@@ -143,29 +143,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`4111********1111`, `j***@example.com`, `password=********`); field names and the rest
   of each line are unchanged.
 - **API discovery against the OpenAPI spec** (gateway). The inventory now records, per
-  `METHOD /template` (API version segments such as `v1` kept), the parameters (query, form,
-  multipart and JSON body fields) with counts per inferred type (integer, number, boolean,
-  uuid, email, date, date-time, string, null, object, array; values are never kept), the
-  kinds of credentials requests carry, and how often the application itself served it;
-  only requests allowed without WAF findings teach it parameters. New `[api]` section:
-  `spec` (OpenAPI 3.0 / 3.1 or Swagger 2.0, JSON or YAML, read again on reload; local
-  `$ref`s), `zombie_after_days` (30), `learn_requests` (100). Alerts never block: **shadow**
-  (served, not in the spec), **zombie** (documented, unused for `zombie_after_days`) and
-  **change** (a parameter the operation doesn't declare, or a new one after the learning
-  period). Each is counted in the new metric `pattern_guard_api_alerts_total{kind}` and
-  written to the decision log as a line of the new kind `event_type: "api"` with a
-  `pattern_guard.api` object (`kind`, `route`, `method`, `template`, and `param`, `in`,
-  `type`, `spec_path`, `unused_days`, `last_used` where they apply; no URL or values), at
-  most 60 lines a minute. New gauge `pattern_guard_api_routes`. `/inventory` gains
-  `auth`, `params`, `stats.served`, per-route `spec` status and a top-level `spec` summary
-  (existing fields unchanged); new admin endpoint `/inventory/openapi.json` exports a draft
-  OpenAPI 3.0.3 document of the served routes. The inventory is persisted in its own
-  versioned file `<persistence.path>.inventory` (at most ~30 MB), with every cap applied
-  again on load. New dependency `yaml-rust2` (MIT OR Apache-2.0, MSRV 1.85, no `unsafe`
-  needed by us; alias expansion bounded). New simulator
-  `cargo run --release -p pattern-guard-redteam --bin discovery`: the draft covers 100 % of
-  the routes the application served, and a draft exported halfway 99.9 % of the routes
-  first seen afterwards.
+  `METHOD /template` (API version segments such as `v1` kept; generated segments such as
+  `/s/V1StGXR8_Z5jdHi6B-myT` become `{token}`, and once a parent has 64 distinct literal
+  children in confirmed routes its other children become `{param}`), the parameters (query,
+  form, multipart and JSON body fields; names that are values, including generated tokens
+  and short ids such as `abc123`, become placeholders) with counts per inferred type
+  (integer, number, boolean, uuid, email, date, date-time, string, null, object, array;
+  values are never kept), the kinds of credentials requests carry, and how often the
+  application itself served it. Only **evidence** of an endpoint shapes it: a clean request
+  (allowed, no WAF finding, no behavioural flag) that isn't a well-known scanner probe,
+  answered with a 2xx or 304 (a 3xx after a non-`GET`). A route is **confirmed** when the
+  spec documents it or evidence came from `[api] confirm_clients` distinct clients (new key,
+  default 3, 1–16; IPv6 by /64) or on as many days; every other route is on probation (10 000,
+  least recently seen out), so scanners against an application that answers 200 or 401 to
+  every path raise no shadow alerts and can't fill the inventory. Only confirmed routes
+  learn parameters, raise alerts, are exported and persisted (10 000, least recently seen
+  out). New `[api]` section: `spec` (OpenAPI 3.0 / 3.1 or Swagger 2.0, JSON or YAML, read
+  again on reload; local `$ref`s), `zombie_after_days` (30), `learn_requests` (100),
+  `confirm_clients` (3). Alerts never block: **shadow** (confirmed, not in the spec),
+  **zombie** (documented, unused for `zombie_after_days`; a use is a clean request answered
+  2xx / 3xx, or a request of the allow list or an `allow` rule) and **change** (a parameter
+  the operation doesn't declare, or a new one after the learning period). Each is counted
+  in the new metric `pattern_guard_api_alerts_total{kind}` and written to the decision log
+  as a line of the new kind `event_type: "api"` with a `pattern_guard.api` object (`kind`,
+  `route`, `method`, `template`, and `param`, `in`, `type`, `spec_path`, `unused_days`,
+  `last_used` where they apply; no URL or values; masked with `[log] mask`), at most 60
+  lines a minute. New gauge `pattern_guard_api_routes` (confirmed routes). `/inventory`
+  gains `confirmed`, `auth`, `params`, `stats.served`, per-route `spec` status and top-level
+  `confirmed`, `probation` and `spec` (existing fields unchanged); new admin endpoint
+  `/inventory/openapi.json` exports a draft OpenAPI 3.0.3 document of the confirmed routes.
+  The confirmed routes are persisted in their own versioned file
+  `<persistence.path>.inventory` (at most ~30 MB), with every cap applied again on load.
+  Spec matching runs outside the inventory's lock in time linear in the template (at most
+  512 bytes). New dependency `yaml-rust2` (MIT OR Apache-2.0, MSRV 1.85, no `unsafe`
+  needed by us; alias expansion and anchored copies bounded). New simulator
+  `cargo run --release -p pattern-guard-redteam --bin discovery`: the draft documents all
+  but 4 of 19 563 routes answered with evidence (21 of 25 templates; the rest are used by
+  one client on one day, or only by a flood the behavioural engine flags), and a draft
+  exported halfway 100 % of the routes first seen afterwards.
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit
   now sets `ExecReload`), or with `pattern_guard_gateway::reload` / `reload_from_path`.
   The whole config, the engine config and its model are validated and compiled before

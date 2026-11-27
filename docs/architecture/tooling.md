@@ -88,8 +88,8 @@ its payloads are not from the hold-out lists.
 -- [--seed N] [--hours H] [--draft FILE]`): replays the `tools/eval` simulator's traffic
 (through an upstream that answers with each request's recorded status) and benign browsing
 of the demo shop through a gateway in detect mode, exports `/inventory/openapi.json`, loads
-it as a spec and counts the served routes it documents, by distinct `METHOD path`, by
-template and by request; and, out of sample, how many of the routes first seen in the
+it as a spec and counts the routes answered with evidence (2xx / 304, a 3xx after a
+non-`GET`) it documents, by distinct `METHOD path`, by template and by request; and, out of sample, how many of the routes first seen in the
 second half a draft exported halfway already documents. This binary is why the red-team
 crate also depends on `pattern-guard-eval` (the simulator); both are unpublished tools.
 

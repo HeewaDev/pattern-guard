@@ -272,6 +272,7 @@ action = "block"
 # spec = "openapi.yaml"                # OpenAPI 3.x / Swagger 2.0, JSON or YAML; relative: next to this file
 zombie_after_days = 30
 learn_requests = 100                   # clean requests before a route's new parameter is a change (where the spec doesn't say)
+confirm_clients = 3                    # 1-16: distinct clients (or days) whose clean 2xx/304 requests confirm an undocumented route
 classify_one_in = 10                   # label routes by the sensitive data in 1 in N JSON responses; 0 = off
 
 # ---- Country access control. database = CSV of start_ip,end_ip,country_code, e.g.
