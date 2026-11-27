@@ -531,7 +531,8 @@ pub struct GeoConfig {
 /// Decoys only an attacker touches: a hidden link, a fake internal endpoint and API key in
 /// an HTML comment, a honeypot form field and `Disallow:` lines in robots.txt. A touch is
 /// a trap hit: it bans the client IP and its account, and challenges its subnet (and,
-/// optionally, its fingerprint) for as long.
+/// optionally, its fingerprint) for as long. A touch a browser makes for a page (Fetch
+/// Metadata) is only logged (see `policy::deception::made_for_a_page`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeceptionConfig {
@@ -547,9 +548,12 @@ pub struct DeceptionConfig {
     /// unchanged.
     #[serde(default = "d_deception_bytes")]
     pub max_body_bytes: usize,
-    /// Ban the account too: the `header:` and `cookie:` identifiers of `[[operations]]`
-    /// and `[[logins]]` (credentials). Query, form and JSON identifiers are never used,
-    /// because anyone can name another person's account in them.
+    /// Ban the account too: the `header:` identifiers of `[[operations]]` and
+    /// `[[logins]]` (a bearer token, an API key header: credentials a client sends on
+    /// purpose). Cookies and cached Basic / Digest / Negotiate / NTLM credentials are never
+    /// used, because a browser attaches them by itself, also to a request a third party
+    /// makes it send; query, form and JSON identifiers neither, because anyone can name
+    /// another person's account in them.
     #[serde(default = "d_true")]
     pub ban_accounts: bool,
     /// Challenge the client's /24 (IPv4) or /64 (IPv6) for the length of the ban.

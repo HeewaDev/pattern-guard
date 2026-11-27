@@ -57,22 +57,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   HTML comment with a fake internal API endpoint and API key, a honeypot field in
   same-origin POST forms (it names a form that doesn't exist, so browsers never submit it),
   and `Disallow:` lines in every robots.txt group (a minimal robots.txt when the app has
-  none). Values are derived per deployment with HMAC from `deception.secret` or the
-  challenge key. A touch (a decoy route, the key anywhere in the request, a filled field) is
-  a trap hit, layer `trap`, reason `trap:decoy:<kind>`: the IP is banned (also recorded in
-  detect mode), and for as long the account is banned when a `[[operations]]` /
-  `[[logins]]` header or cookie identifier identifies it, the /24 (IPv6 /64) is challenged
-  and, opt-in, the `client_ip.fingerprint_header` value from a trusted proxy too (reasons
+  none). Values, and some of their shape (path layout, key prefix and length, comment
+  wording and place, attribute order), are derived per deployment with HMAC from
+  `deception.secret` or the challenge key; they can't be listed, but a tool that knows the
+  markup they use can still spot them. A touch is a decoy route, the key used as a value of
+  its own (a header such as `X-Api-Key` or `Authorization: Bearer`, Basic credentials, a
+  query, form, multipart text or JSON value, a path segment, the whole body; never inside a
+  longer text such as an uploaded HAR file or an editor's HTML, never in `Cookie`, `Referer`
+  or `Origin`), or a filled field; the key and the field are not looked for on
+  `waf.exclude_paths` and `skip_waf` routes nor in `waf.exclude_params` names. A touch a
+  browser makes for a page (Fetch Metadata: `Sec-Fetch-Site` other than `none`,
+  `Sec-Fetch-User: ?1`, a subresource `Sec-Fetch-Dest`, a prefetch; `Origin` or an image /
+  stylesheet `Accept` from browsers without it), which a third party can cause with an
+  embedded image or a link, is only logged (reason `trap-log:decoy:<kind> (<why>)`, action
+  allow). Any other touch is a trap hit, layer `trap`, reason `trap:decoy:<kind>`: the IP is
+  banned (also recorded in detect mode), and for as long the account is banned when a
+  `[[operations]]` / `[[logins]]` header identifier names it (a bearer token or API key
+  header; never a cookie or cached Basic / Digest / Negotiate / NTLM credentials, which
+  browsers attach by themselves), the /24 (IPv6 /64) is challenged and, opt-in, the
+  `client_ip.fingerprint_header` value from a trusted proxy too (reasons
   `gateway:decoy: …`, layer `reputation`). Injection skips compressed, partial, large
   (`max_body_bytes`, default 512 KiB) or slow (1 s) responses, downloads and
   `Cache-Control: no-transform` responses, non-UTF-8 pages, raw-text elements and
-  comments, client-hydrated apps, and forms posting elsewhere, and leaves the link out of
-  pages with speculation rules (eager prefetching would follow it); it fixes
-  `Content-Length` and weakens a strong `ETag`. With `[persistence]`, the marks are saved
+  comments, client-hydrated apps, and forms posting elsewhere, leaves the link out of
+  pages with speculation rules (eager prefetching would follow it) and marks it
+  `data-astro-prefetch="false"` in Astro pages; it fixes `Content-Length` and weakens a
+  strong `ETag`. robots.txt groups whose `User-agent` lines are separated by blank or
+  comment lines (RFC 9309) are kept whole. With `[persistence]`, the marks are saved
   and restored with the bans (hashes only), and a generated challenge key is saved
   whenever the decoys derive from it (also with challenges off), so they stay the same
   across restarts. New metrics `pattern_guard_decoys_injected_total{response}` and
-  `pattern_guard_decoy_touches_total{decoy}`; new library API `Operations::credential_accounts`,
+  `pattern_guard_decoy_touches_total{decoy,outcome}` (`banned` / `logged`); new library API
+  `Operations::credential_accounts`, `deception::made_for_a_page`,
   `Challenger::derive` and `Marks::export` / `Marks::restore`. Red-team harness: new `agent` and `agent-rotating` scenarios (an
   attacker that reads robots.txt, links, comments and forms like an autonomous agent and
   solves proof-of-work), an orders operation keyed by the customer's token, and decoys on in

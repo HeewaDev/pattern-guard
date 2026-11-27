@@ -32,6 +32,9 @@ grep '"request_id":"6afea734-3"' $L | jq .
 # how blocks were answered, and decoy touches (banned at once)
 jq -r 'select(.pattern_guard.response_mode) | .pattern_guard.response_mode' $L | sort | uniq -c
 jq -c 'select(.pattern_guard.reasons[]? | startswith("trap:decoy:"))' $L | head
+# decoy touches a browser made for a page (an embedded image, a prefetch, a clicked link):
+# logged, not banned; many from one page point at a prefetcher or an embed
+jq -r '.pattern_guard.reasons[]? | select(startswith("trap-log:decoy:"))' $L | sort | uniq -c
 # would-be mitigations while in detect mode
 jq -c 'select(.pattern_guard.enforced == false and .pattern_guard.action != "allow")' $L | head
 ```

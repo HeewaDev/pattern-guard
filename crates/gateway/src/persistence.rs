@@ -963,7 +963,7 @@ mod tests {
         // no deception.secret and challenges off: the decoys come from the generated key
         let with = |deception: &str| {
             format!(
-                "[challenge]\nenabled = false\n[bans]\nmax_ban_secs = 7200\n[[operations]]\nname = \"orders\"\npath = \"/api/orders\"\naccount = \"cookie:session\"\n[deception]\nenabled = true\n{deception}"
+                "[challenge]\nenabled = false\n[bans]\nmax_ban_secs = 7200\n[[operations]]\nname = \"orders\"\npath = \"/api/orders\"\naccount = \"header:x-api-token\"\n[deception]\nenabled = true\n{deception}"
             )
         };
         let on = &with("");
@@ -982,14 +982,15 @@ mod tests {
         };
         let a = state(on);
         let touch = hyper::Request::get(link(&a))
-            .header("cookie", "session=raw-session-token-1234")
+            .header("x-api-token", "raw-session-token-1234")
             .body(())
             .unwrap()
             .into_parts()
             .0;
         let client = ip("203.0.113.7");
         let c = a.compiled();
-        let hit = crate::policy::deception::check(&c, &a.learned, client, client, &touch, b"");
+        let hit =
+            crate::policy::deception::check(&c, &a.learned, client, client, &touch, b"", true);
         assert!(hit.touch.is_some());
         let before = marks(&a);
         assert_eq!(before.len(), 2, "subnet and account: {before:?}");

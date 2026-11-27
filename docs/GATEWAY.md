@@ -332,14 +332,15 @@ get 403 `challenge_required`.
 
 `[deception]` (opt-in) puts decoys into your pages that a person never sees and an attacker
 reading the page source can't resist: an autonomous agent, a scanner, a form-filling bot.
-Touching one is near-certain proof of an attacker.
+Touching one is near-certain proof of an attacker, unless a browser did it for a page
+(see [Who touched it](#who-touched-it)).
 
 ```toml
 [deception]
 enabled = true
 # secret = "…"              # hex, ≥ 32 characters; default: derived from the challenge key
 # max_body_bytes = 524288   # larger HTML pages are streamed unchanged
-# ban_accounts = true       # also ban the account ([[operations]] / [[logins]] header or cookie)
+# ban_accounts = true       # also ban the account ([[operations]] / [[logins]] header token)
 # challenge_subnet = true   # challenge the client's /24 (IPv6 /64) for as long
 # challenge_fingerprint = false
 ```
@@ -347,33 +348,86 @@ enabled = true
 | Decoy | Where | A touch is |
 |---|---|---|
 | Hidden link to an admin-looking route (`/staff/reports/4f1c2a9e`) | before `</body>` of HTML pages | a request to it (any method, encoding or case) |
-| Comment naming an internal API endpoint and an API key (`<!-- internal endpoint /api/private/billing/7e3f01ab, auth: Bearer key_live_… -->`) | next to the link | a request to the endpoint, or the key anywhere in a header (also inside `Authorization: Basic`), the target or the body |
+| Comment naming an internal API endpoint and an API key (`<!-- internal endpoint /api/private/billing/7e3f01ab, auth: Bearer key_live_… -->`) | next to the link, before `</head>` or right after `<body>` (per deployment) | a request to the endpoint, or the key used as a value of its own (see below) |
 | Honeypot field (`<input name="website_2f9c" form="…" hidden …>`) | before `</form>` of same-origin POST forms | the field sent with a non-empty value (form, multipart, JSON or query) |
 | `Disallow:` lines: the two routes above and two more (`/backup-3f9a1c/`) | robots.txt | a request to any of them |
 
-**Per deployment.** Every route, word, key and field name is derived with HMAC-SHA-256
-from `deception.secret`, or from the challenge key when it is empty. They look like an
-ordinary site's routes and keys, differ from site to site (nothing to fingerprint), and
-stay the same across reloads (unless the secret or the challenge key changes). Across
-restarts too when either secret is set, or with [`[persistence]`](#persistence), which
-then saves the generated challenge key (also when challenges are off). With neither, the
-random per-process key gives new decoys on every restart. The markup around them (the
-`hidden` attributes) is the same everywhere, so a tool that knows Pattern-Guard could
-still learn to skip them. When several instances serve one site, set `deception.secret`
-(or `challenge.secret`) to the same value on all of them, or a page from one instance
-would carry decoys the others don't know.
+**The key** counts only where a client that read the comment would put it: as a header's
+whole value (`X-Api-Key: <key>`), after a scheme (`Authorization: Bearer <key>`, `Token
+token="<key>"`), as the user or password of `Authorization: Basic`, as a query, form,
+multipart text or JSON string value, a path segment, or the whole body. Never as part of a
+longer text: a HAR file or a saved page sent to a support form, an editor saving the page's
+HTML, a quote of a post that shows the key. And never in `Cookie`, `Referer` or `Origin`,
+which a browser fills in by itself from what a page or another site chose (an attacker's
+page can send its own URL, key included, as the referrer; attribution scripts copy landing
+URLs and their parameters into cookies, which would then re-ban on every request).
 
-**A touch** is handled as a trap hit: layer `trap`, reason `trap:decoy:<kind>` (`link`,
-`endpoint`, `robots`, `key`, `field`), and the client IP is banned at once for
-`[traps] ban_secs`, escalating like `[bans]` (ban reason `decoy <kind>` in `/bans`). For as
-long as that ban:
+**Payload exemptions.** The key and the field are payload, so they are not looked for where
+the WAF doesn't inspect payloads: paths in `waf.exclude_paths` and requests a `skip_waf` rule
+matches (an upload route, a webhook, an editor), nor in fields named in
+`waf.exclude_params`. The decoy routes still count there, like traps.
+
+**Per deployment.** Every route, word, key and field name is derived with HMAC-SHA-256
+from `deception.secret`, or from the challenge key when it is empty, and so is some of their
+shape: the layout of the link's path, the key's prefix and length, the comment's wording and
+where it goes, the order of the attributes. They look like an ordinary site's routes and
+keys and differ from site to site, so a list of them from one site is no use on another.
+That doesn't make them impossible to spot: the word lists are in this repository, and a
+tool that knows what to look for (a link with `hidden`, `aria-hidden` and `tabindex="-1"`,
+a field that names a form the page doesn't have, a comment with a key in it) can skip them
+on any site. They catch agents and scanners that read the markup without that knowledge.
+They stay the same across reloads (unless the secret or the challenge key changes). Across
+restarts too when either secret is set, or with [`[persistence]`](#persistence), which then
+saves the generated challenge key (also when challenges are off). With neither, the random
+per-process key gives new decoys on every restart. When several instances serve one site,
+set `deception.secret` (or `challenge.secret`) to the same value on all of them, or a page
+from one instance would carry decoys the others don't know.
+
+### Who touched it
+
+A third party can make a victim's browser touch a decoy: an image in a comment
+(`![](/staff/reports/…)`) that every viewer's browser fetches with its cookies, a link or a
+redirect to the hidden link or to `/?q=<key>` on another site, a link sent by email. So a
+touch only bans when nothing says a browser made the request for a page. Browsers say so
+in their [Fetch Metadata](https://developer.mozilla.org/en-US/docs/Glossary/Fetch_metadata_request_header)
+headers, and a touch with any of these is **logged, never banned**:
+
+- `Sec-Fetch-Site` of `same-origin`, `same-site` or `cross-site` (a page, a script or
+  another site caused it);
+- `Sec-Fetch-User: ?1`: a navigation the user started, a link click. Also with
+  `Sec-Fetch-Site: none`, because that is how a browser opens a link clicked in an email or
+  chat application (and a typed address);
+- `Sec-Fetch-Dest` of a subresource (`image`, `script`, `style`, `iframe`, …);
+- `Sec-Purpose`, `Purpose` or `X-Moz` of `prefetch` / `prerender` (speculation rules,
+  `<link rel=prefetch>`, JavaScript prefetchers);
+- for browsers without Fetch Metadata (Safari before 16.4): an `Origin` header (a
+  cross-origin form post or fetch), or an `Accept` that asks for an image, media or a
+  stylesheet first.
+
+What remains are clients that chose the request: curl, scripts, scanners and the HTTP tools
+of most agents (no Fetch Metadata), and `Sec-Fetch-Site: none` without user activation
+(browser automation navigating to a URL, an extension). Their touch is a trap hit.
+
+A logged touch is forwarded like any other request and leaves no ban or mark. It appears in
+the decision log (action `allow`, reason `trap-log:decoy:<kind> (<why>)`, e.g.
+`trap-log:decoy:link (sec-fetch-dest)`) and in
+`pattern_guard_decoy_touches_total{outcome="logged"}`. A client can send these headers to
+walk past the decoys; that is the price of never banning a victim. Decoys are a bonus
+signal, and those touches stay visible.
+
+**A trap hit**: layer `trap`, reason `trap:decoy:<kind>` (`link`, `endpoint`, `robots`,
+`key`, `field`), and the client IP is banned at once for `[traps] ban_secs`, escalating like
+`[bans]` (ban reason `decoy <kind>` in `/bans`). For as long as that ban:
 
 - the **account** is banned too (blocked, layer `reputation`, reason
   `gateway:decoy: account=<hash>`) when the request carried an identity that an
-  `[[operations]]` or `[[logins]]` entry reads from a **header or cookie** (a session or a
-  token the client must hold), hashed as that entry hashes it. Identities from a query,
-  form or JSON field are never used: anyone can type someone else's user name there, and
-  lock them out;
+  `[[operations]]` or `[[logins]]` entry reads from a **header** the client must send on
+  purpose (a bearer token, an API key header), hashed as that entry hashes it. Never from a
+  cookie or from cached Basic, Digest, Negotiate or NTLM credentials: a browser attaches
+  those to every request to the site by itself, also to one a third party makes it send,
+  and a browser without Fetch Metadata can't be told apart from a script. Identities from a
+  query, form or JSON field are never used either: anyone can type someone else's user
+  name there, and lock them out;
 - the client's **subnet** (/24, IPv6 /64) is **challenged**, not blocked (reason
   `gateway:decoy: subnet …`): other people share it, and a person passes the challenge
   once. Not when the client is itself a trusted proxy, and not while `challenge.enabled =
@@ -406,16 +460,17 @@ what is left of them.
   malformed where it matters (an unterminated tag, comment or script), not UTF-8,
   containing NUL bytes, declaring another charset, or carrying a body digest, is left as it
   is. A page without `</body>` gets the link at its end only if it is a whole document;
-  fragments get only form fields.
+  fragments get only form fields. The comment goes next to the link when the page has no
+  `</head>` or `<body>` in markup for it.
 - Pages of client-hydrated apps (React / Next.js, Vue / Nuxt, Svelte, Angular, Remix,
   Gatsby, Qwik, Solid, Inertia; recognised by their markers) are left alone: an extra
   element in hydrated markup makes the framework discard it or report a mismatch.
 - Pages with speculation rules (`<script type="speculationrules">` or a
   `Speculation-Rules` header) get no hidden link, only the comment and the fields: eager
-  rules make the browser prefetch or prerender every matching link, the hidden one too,
-  which would ban every visitor. Rules a CDN adds after the gateway are invisible to it:
-  if yours does, keep their eagerness at `conservative` or `moderate` (hover or press,
-  which a hidden link never gets).
+  rules make the browser prefetch or prerender every matching link, the hidden one too.
+  Those requests carry Fetch Metadata and would only be logged, but every visitor would
+  log one. In Astro pages (recognised by `/_astro/`, `<astro-island` or `data-astro-`) the
+  link also gets `data-astro-prefetch="false"`, which Astro's `prefetchAll` honours.
 - Only `200 text/html` responses that aren't compressed (any `Content-Encoding`), partial
   (`Content-Range`), answers to `HEAD`, downloads (`Content-Disposition: attachment`) or
   marked `Cache-Control: no-transform` (the way to exclude a page). A page is buffered until it ends, at most
@@ -425,11 +480,12 @@ what is left of them.
 - Decoys go in after `[response_inspection]`, so a decoy key never looks like a leak.
 
 **robots.txt.** The gateway asks your application for `/robots.txt` without compression,
-then adds the decoy routes as `Disallow:` lines to every `User-agent` group (a crawler
-follows only the most specific group that names it) and adds a `User-agent: *` group if
-there is none. When your application has none (404 / 410, or the HTML page an app serves
-for every path), the gateway serves a minimal one. Listing the hidden link there keeps
-search engines, which may follow `nofollow` links, away from it.
+then adds the decoy routes as `Disallow:` lines to every group, after its last `User-agent`
+line (blank and comment lines between a group's `User-agent` lines don't end it, as in RFC
+9309; a crawler follows only the most specific group that names it), and adds a
+`User-agent: *` group if there is none. When your application has none (404 / 410, or the
+HTML page an app serves for every path), the gateway serves a minimal one. Listing the
+hidden link there keeps search engines, which may follow `nofollow` links, away from it.
 
 **Compression.** Compressed pages are never changed, so decoys only appear when your
 application sends HTML uncompressed: compress in the TLS terminator in front of the
@@ -437,14 +493,21 @@ gateway instead.
 
 **False positives to know about.**
 - Crawlers that ignore robots.txt (the Internet Archive's, some SEO tools) and link
-  checkers or browser extensions that fetch every link of a page touch the hidden link or a
-  robots.txt route and are banned. Add the ones you want to `access.allow`.
+  checkers or extensions that fetch every link of a page from outside a page (no Fetch
+  Metadata, or `Sec-Fetch-Site: none`) touch the hidden link or a robots.txt route and are
+  banned. Add the ones you want to `access.allow`.
 - Search engines cache robots.txt for up to a day: right after you enable deception, a
   crawler that still has the old file may follow the hidden link. Enable it in detect mode
   first and look at `/bans` before switching to prevent mode.
+- A browser without Fetch Metadata (Safari before 16.4, Firefox before 90, Chrome before
+  76) that a third party makes open a decoy link (a link on another site, a redirect) looks
+  like a script: its IP is banned and its /24 challenged. Its account is not, because only
+  header tokens are. Images and form posts from such browsers are still recognised by
+  `Accept` and `Origin`.
 - A site stylesheet that overrides the `hidden` attribute (`a { display: inline }` beats
-  `[hidden]`) makes the link visible; a person who clicks it is banned. Test your pages.
-- Text browsers that ignore `hidden` (lynx) show the link.
+  `[hidden]`) makes the link visible. A person who clicks it is only logged (a click carries
+  `Sec-Fetch-User`), but test your pages.
+- Text browsers that ignore `hidden` (lynx) show the link, and send no Fetch Metadata.
 - The subnet challenge reaches everyone in the /24 (a campus, an office, a mobile carrier's
   NAT, a cloud provider's range) for the length of the ban. People pass it once each, but
   API clients, apps and scripts can't solve it: they are refused (`challenge_required`)
@@ -452,8 +515,8 @@ gateway instead.
   `access.allow`.
 
 Metrics: `pattern_guard_decoys_injected_total{response="html|robots_txt"}` and
-`pattern_guard_decoy_touches_total{decoy="…"}`; touches also count in
-`pattern_guard_blocked_total{layer="trap"}`.
+`pattern_guard_decoy_touches_total{decoy="…",outcome="banned|logged"}`; trap hits also count
+in `pattern_guard_blocked_total{layer="trap"}`.
 
 ## Protocol enforcement
 

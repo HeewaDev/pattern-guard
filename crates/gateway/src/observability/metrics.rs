@@ -51,7 +51,8 @@ pub struct Metrics {
     /// HTML pages and robots.txt files that got the `[deception]` decoys.
     pub decoys_injected_html: AtomicU64,
     pub decoys_injected_robots: AtomicU64,
-    decoy_touches: Mutex<HashMap<&'static str, u64>>,
+    /// By (decoy, outcome).
+    decoy_touches: Mutex<HashMap<(&'static str, &'static str), u64>>,
     /// Tarpitted block answers being dripped right now (`[block_response]`); also what
     /// `tarpit_max` is enforced on.
     pub tarpit_active: AtomicU64,
@@ -80,13 +81,15 @@ impl Metrics {
             .or_default() += 1;
     }
 
-    /// A request touched a `[deception]` decoy (`link`, `endpoint`, `robots`, `key`, `field`).
-    pub fn inc_decoy_touch(&self, decoy: &'static str) {
+    /// A request touched a `[deception]` decoy (`link`, `endpoint`, `robots`, `key`,
+    /// `field`); `outcome`: `banned` (a trap hit), or `logged` (a browser fetching for a
+    /// page, which bans nothing).
+    pub fn inc_decoy_touch(&self, decoy: &'static str, outcome: &'static str) {
         *self
             .decoy_touches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .entry(decoy)
+            .entry((decoy, outcome))
             .or_default() += 1;
     }
 
@@ -224,13 +227,16 @@ impl Metrics {
         c(
             &mut s,
             "pattern_guard_decoy_touches_total",
-            "Requests that touched a [deception] decoy (and were banned), by decoy.",
+            "Requests that touched a [deception] decoy, by decoy and outcome (banned, or logged: a browser fetching for a page).",
         );
-        for (k, v) in (self.decoy_touches.lock())
+        for ((k, o), v) in (self.decoy_touches.lock())
             .unwrap_or_else(|e| e.into_inner())
             .iter()
         {
-            let _ = writeln!(s, "pattern_guard_decoy_touches_total{{decoy=\"{k}\"}} {v}");
+            let _ = writeln!(
+                s,
+                "pattern_guard_decoy_touches_total{{decoy=\"{k}\",outcome=\"{o}\"}} {v}"
+            );
         }
         c(
             &mut s,

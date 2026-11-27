@@ -42,7 +42,7 @@ client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your app
 | Business-operation protection (checkout, transfers, payment callbacks) | ✅ `[[operations]]`: budgets per account across IPs, allowed sources, replay and race protection on transaction ids |
 | Account takeover: distributed brute force, credential stuffing | ✅ `[[logins]]`: failures per account from any IP, failing accounts per IP |
 | Automatic escalating bans, honeypot traps | ✅ `[bans]`, `[traps]`, `/bans` admin API |
-| Deception: decoys in pages and robots.txt that only attackers touch | 🧪 `[deception]`: hidden link, fake internal endpoint and API key, honeypot field, `Disallow:` lines; a touch bans the IP and the account and challenges the subnet |
+| Deception: decoys in pages and robots.txt that only attackers touch | 🧪 `[deception]`: hidden link, fake internal endpoint and API key, honeypot field, `Disallow:` lines; a touch bans the IP and the account and challenges the subnet (a browser's touch for a page, which a third party can cause, is only logged) |
 | HTTP protocol enforcement | ✅ methods, sizes, NUL bytes, restricted extensions |
 | Security headers, data-leak blocking on responses | ✅ `[response_headers]`, `[response_inspection]` |
 | Country access control | ✅ `[geo]` with an IP-to-country CSV |

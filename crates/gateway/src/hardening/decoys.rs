@@ -2,8 +2,9 @@
 //! one does: `policy::deception`).
 //!
 //! * **HTML** (`text/html`, status 200, UTF-8, uncompressed, at most `max_body_bytes`): a
-//!   hidden link and a comment before `</body>`, and a honeypot field before the `</form>`
-//!   of every same-origin POST form.
+//!   hidden link before `</body>`, a comment next to it, before `</head>` or right after
+//!   `<body>` (per deployment), and a honeypot field before the `</form>` of every
+//!   same-origin POST form.
 //! * **robots.txt** (`GET /robots.txt`): the decoy routes as `Disallow:` lines in every
 //!   group (plus a `User-agent: *` group if there is none), or a minimal file when the
 //!   application has none (404 / 410, or an HTML page served for every path). Listing
@@ -25,8 +26,11 @@
 //!   makes the framework throw the markup away or report a mismatch;
 //! * no link (the comment and the fields only) into a page with speculation rules
 //!   (`<script type="speculationrules">` or a `Speculation-Rules` header): eager rules
-//!   make the browser prefetch or prerender every matching link, the hidden one too,
-//!   which would ban every visitor;
+//!   make the browser prefetch or prerender every matching link, the hidden one too.
+//!   Such requests carry Fetch Metadata and would only be logged (see
+//!   `policy::deception::made_for_a_page`), but a page full of them hides real touches.
+//!   In Astro pages the link gets `data-astro-prefetch="false"`, which Astro's
+//!   `prefetchAll` honours (it prefetches every link on load);
 //! * only complete bodies: a response is buffered until it ends, at most
 //!   `max_body_bytes` and [`WAIT`]; a longer or slower one (a streamed page) is passed
 //!   on unchanged, the buffered part first. `Content-Length` is set to the new length,
@@ -49,7 +53,7 @@ use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Response, StatusCode};
 
 use crate::observability::metrics::Metrics;
-use crate::policy::deception::Decoys;
+use crate::policy::deception::{CommentAt, Decoys};
 use crate::proxy::{Body, full};
 
 /// How long a response may take to arrive in full before it is passed on unchanged, so a
@@ -91,11 +95,18 @@ const RAW_TEXT: &[&str] = &[
 /// Headers that carry a digest of the body, which a changed body would contradict.
 const DIGESTS: &[&str] = &["content-md5", "digest", "content-digest", "repr-digest"];
 
+/// Markers of Astro pages (their scripts and styles live under `/_astro/`).
+const ASTRO_MARKERS: &[&str] = &["/_astro/", "<astro-island", "data-astro-"];
+
 /// Where decoys go in an HTML page.
 #[derive(Debug, Default, PartialEq)]
 struct Spots {
     /// The last `</body>` in markup.
     body_close: Option<usize>,
+    /// The first `</head>` in markup.
+    head_close: Option<usize>,
+    /// Right after the first `<body …>` start tag in markup.
+    body_open: Option<usize>,
     /// The `</form>` of each same-origin POST form.
     forms: Vec<usize>,
     /// The scan ended in markup (not inside a tag, comment or raw-text element).
@@ -246,9 +257,15 @@ fn scan(html: &str) -> Spots {
                     }
                 }
                 "body" => out.body_close = Some(lt),
+                "head" => {
+                    out.head_close.get_or_insert(lt);
+                }
                 _ => {}
             }
             continue;
+        }
+        if name == "body" {
+            out.body_open.get_or_insert(i);
         }
         if name == "form" {
             forms.push(wants_field(&html[name_end..gt]));
@@ -276,22 +293,8 @@ fn scan(html: &str) -> Spots {
     out
 }
 
-fn link_html(d: &Decoys) -> String {
-    format!(
-        "<a href=\"{}\" hidden aria-hidden=\"true\" tabindex=\"-1\" rel=\"nofollow\">{}</a><!-- {} -->",
-        d.link, d.link_text, d.comment
-    )
-}
-
 fn comment_html(d: &Decoys) -> String {
     format!("<!-- {} -->", d.comment)
-}
-
-fn field_html(d: &Decoys) -> String {
-    format!(
-        "<input type=\"text\" name=\"{}\" form=\"{}\" value=\"\" hidden aria-hidden=\"true\" tabindex=\"-1\" autocomplete=\"off\">",
-        d.field, d.form_id
-    )
 }
 
 /// Whether `html` starts like a whole document (not a fragment for a script to insert).
@@ -320,20 +323,36 @@ fn inject_page(html: &str, d: &Decoys, speculation: bool) -> Option<String> {
         None if spots.clean_end && is_document(html) => Some(html.len()),
         None => None,
     };
-    let mut at: Vec<(usize, String)> = spots.forms.iter().map(|&p| (p, field_html(d))).collect();
+    let field = d.field_html();
+    let mut at: Vec<(usize, String)> = (spots.forms.iter())
+        .map(|&p| (p, field.to_string()))
+        .collect();
     if let Some(p) = link {
-        at.push((
-            p,
-            if speculation {
-                comment_html(d)
-            } else {
-                link_html(d)
-            },
-        ));
+        // the comment where this deployment puts it, when the page has that place
+        let comment_at = match d.comment_at {
+            CommentAt::Link => None,
+            CommentAt::Head => spots.head_close,
+            CommentAt::BodyStart => spots.body_open,
+        }
+        .filter(|&c| c <= p);
+        let astro = ASTRO_MARKERS.iter().any(|m| html.contains(m));
+        let mut here = if speculation {
+            String::new()
+        } else {
+            d.link_html(astro)
+        };
+        match comment_at {
+            Some(c) => at.push((c, comment_html(d))),
+            None => here.push_str(&comment_html(d)),
+        }
+        if !here.is_empty() {
+            at.push((p, here));
+        }
     }
     if at.is_empty() {
         return None;
     }
+    // stable: a comment and a field at the same place keep the order they were added in
     at.sort_by_key(|(p, _)| *p);
     let mut out =
         String::with_capacity(html.len() + at.iter().map(|(_, s)| s.len()).sum::<usize>());
@@ -345,6 +364,13 @@ fn inject_page(html: &str, d: &Decoys, speculation: bool) -> Option<String> {
     }
     out.push_str(&html[last..]);
     Some(out)
+}
+
+/// A line without content: blank or only a comment (RFC 9309 `emptyline`), which may
+/// stand between the `User-agent` lines of one group.
+fn is_empty_line(line: &str) -> bool {
+    let t = line.trim();
+    t.is_empty() || t.starts_with('#')
 }
 
 fn is_agent_line(line: &str) -> Option<&str> {
@@ -380,7 +406,10 @@ pub fn robots(existing: Option<&str>, d: &Decoys) -> String {
         out.push_str(line);
         if let Some(agent) = is_agent_line(line) {
             star |= agent == "*";
-            let next_is_agent = lines.get(n + 1).is_some_and(|l| is_agent_line(l).is_some());
+            // the group's rules start at its first line that isn't a User-agent line,
+            // looking past blank and comment lines
+            let next = lines[n + 1..].iter().find(|l| !is_empty_line(l));
+            let next_is_agent = next.is_some_and(|l| is_agent_line(l).is_some());
             if !next_is_agent {
                 if !line.ends_with('\n') {
                     out.push_str(nl);
@@ -621,7 +650,7 @@ mod tests {
     use super::*;
     use crate::challenge::Challenger;
     use crate::config::DeceptionConfig;
-    use crate::policy::deception::Deception;
+    use crate::policy::deception::{CommentAt, Deception};
 
     fn decoys() -> &'static Decoys {
         static D: std::sync::OnceLock<Deception> = std::sync::OnceLock::new();
@@ -643,30 +672,87 @@ mod tests {
         <form method=post action=\"/login\"><input name=user><button>Sign in</button></form>\
         <form action=/search><input name=q></form></body></html>";
 
+    /// Decoys whose comment goes `at`, from the first key that puts it there.
+    fn decoys_with(at: CommentAt) -> Decoys {
+        (0u8..=255)
+            .map(|i| Decoys::derive(&[i; 16]))
+            .find(|d| d.comment_at == at)
+            .unwrap()
+    }
+
     #[test]
     fn a_page_gets_a_hidden_link_a_comment_and_a_field_in_its_post_form() {
+        for at in [CommentAt::Link, CommentAt::Head, CommentAt::BodyStart] {
+            let d = &decoys_with(at);
+            let out = inject_html(PAGE, d).unwrap();
+            let link = d.link_html(false);
+            let comment = format!("<!-- {} -->", d.comment);
+            let at_body_end = if at == CommentAt::Link { &comment } else { "" };
+            assert!(
+                out.contains(&format!("{link}{at_body_end}</body>")),
+                "{out}"
+            );
+            let after = match at {
+                CommentAt::Link => format!("{link}{comment}</body>"),
+                CommentAt::Head => format!("<title>Shop</title>{comment}</head>"),
+                CommentAt::BodyStart => format!("<body>{comment}<h1>"),
+            };
+            assert!(out.contains(&after), "{at:?}: {out}");
+            assert_eq!(out.matches(&comment).count(), 1);
+            let field = format!("{}</form>", d.field_html());
+            assert_eq!(out.matches(&field).count(), 1, "only the POST form: {out}");
+            assert!(out.find(&field) < out.find("<form action=/search>"));
+            // nothing else changed
+            let restored = (out.replace(&field, "</form>"))
+                .replace(&link, "")
+                .replace(&comment, "");
+            assert_eq!(restored, PAGE);
+            // no script, no inline style: CSP stays intact
+            assert!(!out.contains("<script") && !out.contains("style="));
+        }
+    }
+
+    #[test]
+    fn the_comment_falls_back_to_the_link_and_stays_out_of_raw_text() {
+        let comment_after_link = |d: &Decoys, html: &str| {
+            let out = inject_html(html, d).unwrap();
+            let link = d.link_html(false);
+            assert_eq!(out.matches(d.comment.as_str()).count(), 1, "{out}");
+            out.contains(&format!("{link}<!-- {} -->", d.comment))
+        };
+        // no `</head>` / `<body>` in markup (optional tags; or inside a script or a
+        // comment): next to the link
+        let head = &decoys_with(CommentAt::Head);
+        let body = &decoys_with(CommentAt::BodyStart);
+        for html in [
+            "<!doctype html><p>hi</p></body>",
+            "<!doctype html><script>var s = \"</head><body>\";</script><!-- </head> <body> --><p>hi</p></body>",
+        ] {
+            assert!(comment_after_link(head, html), "{html}");
+            assert!(comment_after_link(body, html), "{html}");
+        }
+        // the real ones, not those in a script before them
+        let html = "<!doctype html><head><script>\"</head>\"</script></head><body class=\"a>b\"><p>hi</p></body>";
+        let out = inject_html(html, head).unwrap();
+        assert!(
+            out.contains(&format!("</script><!-- {} --></head>", head.comment)),
+            "{out}"
+        );
+        let out = inject_html(html, body).unwrap();
+        assert!(
+            out.contains(&format!("<body class=\"a>b\"><!-- {} --><p>", body.comment)),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn astro_pages_tell_astro_not_to_prefetch_the_link() {
         let d = decoys();
+        let astro = "<!doctype html><html><head><script type=\"module\" src=\"/_astro/page.Bx1.js\"></script></head><body><a href=\"/blog\">Blog</a></body></html>";
+        let out = inject(astro).unwrap();
+        assert!(out.contains(&d.link_html(true)), "{out}");
         let out = inject(PAGE).unwrap();
-        let link = format!(
-            "<a href=\"{}\" hidden aria-hidden=\"true\" tabindex=\"-1\" rel=\"nofollow\">",
-            d.link
-        );
-        assert!(out.contains(&link), "{out}");
-        assert!(out.contains(&format!("<!-- {} --></body>", d.comment)));
-        let field = format!(
-            "<input type=\"text\" name=\"{}\" form=\"{}\" value=\"\" hidden aria-hidden=\"true\" tabindex=\"-1\" autocomplete=\"off\"></form>",
-            d.field, d.form_id
-        );
-        assert_eq!(out.matches(&field).count(), 1, "only the POST form: {out}");
-        assert!(out.find(&field) < out.find("<form action=/search>"));
-        // nothing else changed
-        let restored = out.replace(&field, "</form>").replace(
-            &format!("{link}{}</a><!-- {} -->", d.link_text, d.comment),
-            "",
-        );
-        assert_eq!(restored, PAGE);
-        // no script, no inline style: CSP stays intact
-        assert!(!out.contains("<script") && !out.contains("style="));
+        assert!(out.contains(&d.link_html(false)) && !out.contains("data-astro-prefetch"));
     }
 
     #[test]
@@ -774,7 +860,13 @@ mod tests {
         );
         let out = inject(&page).unwrap();
         assert!(!out.contains(d.link.as_str()), "{out}");
-        assert!(out.contains(&format!("<!-- {} --></body>", d.comment)));
+        assert_eq!(out.matches(&format!("<!-- {} -->", d.comment)).count(), 1);
+        for at in [CommentAt::Link, CommentAt::Head, CommentAt::BodyStart] {
+            let d = &decoys_with(at);
+            let out = inject_html(&page, d).unwrap();
+            assert!(!out.contains(d.link.as_str()), "{out}");
+            assert_eq!(out.matches(&format!("<!-- {} -->", d.comment)).count(), 1);
+        }
         assert!(
             out.contains(d.field.as_str()),
             "the form field still goes in"
@@ -830,6 +922,19 @@ mod tests {
         // a group at the very end without rules, and a commented agent value
         let out = robots(Some("User-agent: * # all"), d);
         assert_eq!(out, format!("User-agent: * # all\n{lines}"));
+        // RFC 9309: blank and comment lines may stand between one group's User-agent
+        // lines; the rules go after the last of them, never splitting the group
+        let site = "User-agent: Googlebot\n# and Bing\n\nUser-agent: Bingbot\nDisallow: /private/\n\n# everyone else\nUser-agent: *\n  # nothing\nAllow: /\n";
+        let out = robots(Some(site), d);
+        assert_eq!(
+            out,
+            format!(
+                "User-agent: Googlebot\n# and Bing\n\nUser-agent: Bingbot\n{lines}Disallow: /private/\n\n# everyone else\nUser-agent: *\n{lines}  # nothing\nAllow: /\n"
+            )
+        );
+        // a group that only has comments after its User-agent line
+        let out = robots(Some("User-agent: *\n# todo\n"), d);
+        assert_eq!(out, format!("User-agent: *\n{lines}# todo\n"));
     }
 
     /// A body yielding these chunks, without a length (like a chunked upstream answer).

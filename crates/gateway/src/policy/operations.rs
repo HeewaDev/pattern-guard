@@ -287,10 +287,12 @@ impl Operations {
         self.ops.is_empty() && self.logins.is_empty()
     }
 
-    /// The accounts a request presents in a credential: the `header:` and `cookie:`
-    /// identifiers of every operation and login, whatever their route, each hashed as its
-    /// definition hashes it. Query, form and JSON identifiers are left out, because a
-    /// client can put anyone's account name in them.
+    /// The accounts a request presents in a credential it must send on purpose: the
+    /// `header:` identifiers of every operation and login, whatever their route, each
+    /// hashed as its definition hashes it. Cookies and cached HTTP authentication (Basic,
+    /// Digest, Negotiate, NTLM) are left out, because a browser attaches them by itself,
+    /// also to a request a third party makes it send; query, form and JSON identifiers
+    /// too, because a client can put anyone's account name in them.
     pub fn credential_accounts(&self, parts: &Parts) -> Vec<AccountKey> {
         let ops = (self.ops.iter()).filter_map(|op| Some((op.id, &op.name, op.account.as_ref()?)));
         let logins = (self.logins.iter()).map(|l| (l.id, &l.name, &l.account));

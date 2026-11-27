@@ -127,11 +127,21 @@ pub async fn handle(
             format!("honeypot trap {t}"),
         );
     }
-    // `[deception]`: touching a decoy is a trap hit (banned at once, also in detect mode);
-    // an earlier touch marks the account, subnet and fingerprint
-    let decoy = crate::policy::deception::check(&c, &state.learned, ip, peer.ip(), &parts, &body);
+    // Payload inspection (the WAF, the decoy key and field) is off for exempted paths
+    // and `skip_waf` rules.
+    let payload = !rule.skip_waf
+        && !(c.cfg.waf.exclude_paths.iter())
+            .any(|p| PathView::new(parts.uri.path()).exempts_prefix(p));
+    // `[deception]`: touching a decoy is a trap hit (banned at once, also in detect mode),
+    // unless a browser did it for a page (logged only); an earlier touch marks the
+    // account, subnet and fingerprint
+    let decoy =
+        crate::policy::deception::check(&c, &state.learned, ip, peer.ip(), &parts, &body, payload);
     if let Some(k) = decoy.touch {
-        state.runtime.metrics.inc_decoy_touch(k.as_str());
+        state.runtime.metrics.inc_decoy_touch(k.as_str(), "banned");
+    }
+    if let Some((k, _)) = decoy.logged {
+        state.runtime.metrics.inc_decoy_touch(k.as_str(), "logged");
     }
 
     // ---- behavioural ML (always recorded, even if another layer blocks) ----
@@ -157,15 +167,7 @@ pub async fn handle(
     let assessment = state.learned.guard.assess(&event);
 
     // ---- WAF ----
-    let findings: Vec<Finding> = if c.cfg.waf.enabled
-        && !rule.skip_waf
-        && !c
-            .cfg
-            .waf
-            .exclude_paths
-            .iter()
-            .any(|p| PathView::new(parts.uri.path()).exempts_prefix(p))
-    {
+    let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
         let headers: Vec<(String, String)> = parts
             .headers
             .iter()
@@ -233,6 +235,10 @@ pub async fn handle(
     if let Some(k) = decoy.touch {
         let reason = format!("trap:decoy:{}", k.as_str());
         verdict.raise(Signal::new(Action::Block, Layer::Trap, reason));
+    }
+    if let Some((k, why)) = decoy.logged {
+        let reason = format!("trap-log:decoy:{} ({why})", k.as_str());
+        verdict.raise(Signal::new(Action::Allow, Layer::Trap, reason));
     }
     if let Some((a, name)) = &rule.terminal {
         let a = match a {
@@ -535,6 +541,7 @@ pub async fn handle(
     } else if action > Action::Allow
         || !findings.is_empty()
         || !rule.logged.is_empty()
+        || decoy.logged.is_some()
         || c.cfg.log.include_allowed
     {
         log_decision(&state, &parts, &ctx, status);

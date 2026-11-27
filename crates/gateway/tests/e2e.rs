@@ -1666,10 +1666,16 @@ async fn start_site() -> SocketAddr {
     addr
 }
 
+/// The start tag around position `at` of `page` (`at` may be the space after `open`).
+fn tag_around<'a>(page: &'a str, at: usize, open: &str) -> &'a str {
+    let start = page[..=at].rfind(open).unwrap();
+    &page[start..start + page[start..].find('>').unwrap()]
+}
+
 /// The decoys as an attacker reads them from a page: (hidden link, endpoint, key, field).
+/// Their attributes come in an order of the deployment's.
 fn read_decoys(page: &str) -> (String, String, String, String) {
-    let link_at = page.find(" rel=\"nofollow\"").unwrap();
-    let link_tag = &page[page[..link_at].rfind("<a ").unwrap()..link_at];
+    let link_tag = tag_around(page, page.find(" rel=\"nofollow\"").unwrap(), "<a ");
     let link = between(link_tag, "href=\"", "\"").to_string();
     let comment = between(page, "<!-- ", " -->");
     let endpoint = comment
@@ -1682,8 +1688,7 @@ fn read_decoys(page: &str) -> (String, String, String, String) {
         .rfind(|w| w.len() >= 30)
         .unwrap()
         .to_string();
-    let field_at = page.find("form=\"form-").unwrap();
-    let field_tag = &page[page[..field_at].rfind("<input").unwrap()..field_at];
+    let field_tag = tag_around(page, page.find(" autocomplete=\"off\"").unwrap(), "<input ");
     let field = between(field_tag, "name=\"", "\"").to_string();
     (link, endpoint, key, field)
 }
@@ -1702,7 +1707,7 @@ async fn decoy_gateway(extra: &str) -> Gw {
     start_gateway_for(
         start_site().await,
         &format!(
-            "{extra}\n[deception]\nenabled = true\nmax_body_bytes = 4096\n[[operations]]\nname = \"account\"\npath = \"/account\"\naccount = \"cookie:session\"\n"
+            "{extra}\n[deception]\nenabled = true\nmax_body_bytes = 4096\n[[operations]]\nname = \"account\"\npath = \"/account\"\naccount = \"header:authorization\"\n"
         ),
     )
     .await
@@ -1723,8 +1728,22 @@ async fn decoys_are_injected_and_normal_browsing_never_touches_them() {
         home.body.len().to_string().as_str()
     );
     let (link, endpoint, key, field) = read_decoys(&home.body);
-    assert!(home.body.contains("tabindex=\"-1\" rel=\"nofollow\""));
-    assert!(home.body.contains("autocomplete=\"off\""));
+    let link_tag = tag_around(
+        &home.body,
+        home.body.find(" rel=\"nofollow\"").unwrap(),
+        "<a ",
+    );
+    for attr in [" hidden", " aria-hidden=\"true\"", " tabindex=\"-1\""] {
+        assert!(link_tag.contains(attr), "{link_tag}");
+    }
+    let field_tag = tag_around(
+        &home.body,
+        home.body.find(" autocomplete=\"off\"").unwrap(),
+        "<input ",
+    );
+    for attr in [" hidden", " aria-hidden=\"true\"", " form=\""] {
+        assert!(field_tag.contains(attr), "{field_tag}");
+    }
     assert!(!home.body.contains("<script") && !home.body.contains("style="));
     // the field is in the POST form only
     let post_form = between(&home.body, "<form method=\"post\"", "</form>");
@@ -1790,11 +1809,11 @@ async fn touching_a_decoy_bans_the_ip_and_account_and_challenges_the_subnet() {
     let home = send(gw.addr, "GET", "/", &html_from("198.51.100.1"), "").await;
     let (link, endpoint, key, _) = read_decoys(&home.body);
 
-    // an agent following the hidden link with its session
+    // an agent following the hidden link with its token
     let agent = [
         ("accept", "text/html"),
         ("x-forwarded-for", "203.0.113.80"),
-        ("cookie", "session=agent-session"),
+        ("authorization", "Bearer agent-token"),
     ];
     let r = send(gw.addr, "GET", &link, &agent, "").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
@@ -1803,10 +1822,10 @@ async fn touching_a_decoy_bans_the_ip_and_account_and_challenges_the_subnet() {
         send(gw.addr, "GET", "/products", &agent, "").await.status,
         StatusCode::FORBIDDEN
     );
-    // the same session from another address is blocked too
+    // the same token from another address is blocked too
     let moved = [
         ("x-forwarded-for", "198.51.100.80"),
-        ("cookie", "session=agent-session"),
+        ("authorization", "Bearer agent-token"),
     ];
     let r = send(gw.addr, "GET", "/account", &moved, "").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
@@ -1862,7 +1881,7 @@ async fn touching_a_decoy_bans_the_ip_and_account_and_challenges_the_subnet() {
     }
     let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
     assert!(
-        m.contains("pattern_guard_decoy_touches_total{decoy=\"link\"} 1"),
+        m.contains("pattern_guard_decoy_touches_total{decoy=\"link\",outcome=\"banned\"} 1"),
         "{m}"
     );
     assert!(
@@ -1931,7 +1950,7 @@ async fn a_filled_honeypot_field_bans_even_in_detect_mode_but_is_enforced_only_i
     let detect = decoy_gateway("mode = \"detect\"").await;
     let home = send(detect.addr, "GET", "/", &html_from("198.51.100.1"), "").await;
     assert!(
-        home.body.contains(" hidden aria-hidden"),
+        home.body.contains(" rel=\"nofollow\""),
         "injected in detect mode too"
     );
     let (_, _, _, field) = read_decoys(&home.body);
@@ -2015,6 +2034,236 @@ async fn robots_txt_lists_the_decoys_or_is_served() {
 }
 
 #[tokio::test]
+async fn a_decoy_a_browser_fetches_for_a_page_is_logged_and_bans_no_one() {
+    let dir = std::env::temp_dir().join(format!("pg_gw_decoy_page_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("decisions.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let gw = decoy_gateway(&format!("[log]\ndecisions = \"{}\"", log.display())).await;
+    let home = send(gw.addr, "GET", "/", &html_from("198.51.100.1"), "").await;
+    let (link, _, key, _) = read_decoys(&home.body);
+
+    // `![](<hidden link>)` posted in a comment: every viewer's browser fetches the image,
+    // with the viewer's cookies
+    let image = [
+        ("x-forwarded-for", "203.0.113.60"),
+        ("cookie", "session=viewer"),
+        (
+            "accept",
+            "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        ),
+        ("sec-fetch-site", "same-origin"),
+        ("sec-fetch-mode", "no-cors"),
+        ("sec-fetch-dest", "image"),
+    ];
+    let r = send(gw.addr, "GET", &link, &image, "").await;
+    assert_eq!(r.status, StatusCode::OK, "forwarded: {}", r.body);
+    // a link to `/?q=<key>` on another site, clicked; the hidden link sent in an email
+    // and opened from the mail application; an old browser loading the image
+    let clicked = [
+        ("x-forwarded-for", "203.0.113.61"),
+        ("accept", "text/html"),
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-user", "?1"),
+    ];
+    let from_mail = [
+        ("x-forwarded-for", "203.0.113.62"),
+        ("accept", "text/html"),
+        ("sec-fetch-site", "none"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+        ("sec-fetch-user", "?1"),
+    ];
+    let old_browser = [
+        ("x-forwarded-for", "203.0.113.63"),
+        (
+            "accept",
+            "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+        ),
+    ];
+    for (path, h) in [
+        (format!("/?q={key}"), &clicked[..]),
+        (link.clone(), &from_mail[..]),
+        (link.clone(), &old_browser[..]),
+    ] {
+        let r = send(gw.addr, "GET", &path, h, "").await;
+        assert_eq!(r.status, StatusCode::OK, "{path} {h:?}");
+    }
+    // the key in the Referer (`<meta name=referrer content=unsafe-url>` on the attacker's
+    // page) and in a cookie an attribution script filled from the landing URL: nothing
+    let referred = [
+        ("x-forwarded-for", "203.0.113.64"),
+        ("referer", &format!("https://evil.example/{key}?k={key}")),
+        ("cookie", &format!("utm_term={key}; session=viewer")),
+    ];
+    let r = send(gw.addr, "GET", "/products", &referred, "").await;
+    assert_eq!(r.status, StatusCode::OK);
+    // all of them keep browsing: no ban, no account or subnet mark
+    for ip in [
+        "203.0.113.60",
+        "203.0.113.61",
+        "203.0.113.62",
+        "203.0.113.63",
+    ] {
+        let h = [("x-forwarded-for", ip), ("cookie", "session=viewer")];
+        let r = send(gw.addr, "GET", "/products", &h, "").await;
+        assert_eq!(r.status, StatusCode::OK, "{ip}");
+    }
+    let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
+    assert!(!bans.contains("203.0.113.6"), "{bans}");
+    // logged, so they stay visible
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    for line in [
+        "pattern_guard_decoy_touches_total{decoy=\"link\",outcome=\"logged\"} 3",
+        "pattern_guard_decoy_touches_total{decoy=\"key\",outcome=\"logged\"} 1",
+    ] {
+        assert!(m.contains(line), "{line}: {m}");
+    }
+    assert!(!m.contains("outcome=\"banned\""), "{m}");
+    let lines = log_lines(&log, 4).await;
+    let logged: Vec<(String, String)> = (lines.iter())
+        .flat_map(|v| {
+            let action = v["pattern_guard"]["action"].as_str().unwrap().to_string();
+            (v["pattern_guard"]["reasons"].as_array().unwrap().iter())
+                .filter_map(|r| r.as_str())
+                .filter(|r| r.starts_with("trap-log:decoy:"))
+                .map(move |r| (action.clone(), r.to_string()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(logged.len(), 4, "{lines:?}");
+    // not blocked (the behavioural engine may still delay a new client)
+    assert!(logged.iter().all(|(a, _)| a != "block"), "{logged:?}");
+    for want in [
+        "trap-log:decoy:link (sec-fetch-site=same-origin)",
+        "trap-log:decoy:key (sec-fetch-site=cross-site)",
+        "trap-log:decoy:link (sec-fetch-user)",
+        "trap-log:decoy:link (accept)",
+    ] {
+        assert!(logged.iter().any(|(_, r)| r == want), "{want}: {logged:?}");
+    }
+
+    // the same link from curl or a script is a trap hit
+    let curl = [
+        ("x-forwarded-for", "192.0.2.65"),
+        ("accept", "*/*"),
+        ("user-agent", "curl/8.5.0"),
+    ];
+    let r = send(gw.addr, "GET", &link, &curl, "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
+    assert!(
+        bans.contains("192.0.2.65") && bans.contains("decoy link"),
+        "{bans}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_key_in_an_upload_or_on_an_exempted_route_bans_no_one() {
+    // the WAF off, so it doesn't judge the HTML in these uploads; the decoys still look
+    let gw = decoy_gateway(
+        "[waf]\nenabled = false\nexclude_paths = [\"/hooks/\"]\n[[rules]]\nname = \"editor\"\npath = \"/cms/\"\naction = \"skip_waf\"",
+    )
+    .await;
+    let home = send(gw.addr, "GET", "/", &html_from("198.51.100.1"), "").await;
+    let page = home.body.clone();
+    let (_, _, key, field) = read_decoys(&page);
+    assert!(page.contains(&key) && page.contains(&field));
+    let from = |ip: &'static str, ct: &'static str| [("x-forwarded-for", ip), ("content-type", ct)];
+    let quoted = serde_json::to_string(&page).unwrap();
+
+    // a HAR file of the page, sent to a support form
+    let har = format!(
+        "{{\"log\":{{\"version\":\"1.2\",\"entries\":[{{\"request\":{{\"method\":\"GET\",\"url\":\"https://shop.example/\"}},\"response\":{{\"status\":200,\"content\":{{\"mimeType\":\"text/html\",\"text\":{quoted}}}}}}}]}}}}"
+    );
+    let r = send(
+        gw.addr,
+        "POST",
+        "/support/har",
+        &from("203.0.113.71", "application/json"),
+        &har,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // the saved page uploaded as a file and pasted into the message
+    let upload = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"page.html\"\r\nContent-Type: text/html\r\n\r\n{page}\r\n--b\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\n{page}\r\n--b--\r\n"
+    );
+    let mp = from("203.0.113.72", "multipart/form-data; boundary=b");
+    let r = send(gw.addr, "POST", "/support/ticket", &mp, &upload).await;
+    assert_eq!(r.status, StatusCode::OK);
+    // an inline editor saving innerHTML, and a quote-reply of a post that shows the key
+    let enc = |s: &str| -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    let form = "application/x-www-form-urlencoded";
+    let save = format!("title=Home&content={}", enc(&page));
+    let r = send(
+        gw.addr,
+        "POST",
+        "/pages/save",
+        &from("203.0.113.73", form),
+        &save,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let reply = format!("message={}", enc(&format!("> the key was {key}\nThanks!")));
+    let r = send(
+        gw.addr,
+        "POST",
+        "/forum/reply",
+        &from("203.0.113.74", form),
+        &reply,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    // routes the operator exempted from payload inspection: a webhook, the editor
+    let hook = format!("token={key}&{field}=x");
+    let r = send(
+        gw.addr,
+        "POST",
+        "/hooks/billing",
+        &from("203.0.113.75", form),
+        &hook,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let h = [
+        ("x-forwarded-for", "203.0.113.76"),
+        ("x-api-key", key.as_str()),
+    ];
+    let r = send(gw.addr, "GET", "/cms/edit", &h, "").await;
+    assert_eq!(r.status, StatusCode::OK);
+    let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
+    assert!(!bans.contains("203.0.113.7"), "{bans}");
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    assert!(!m.contains("pattern_guard_decoy_touches_total{"), "{m}");
+
+    // the key as a value of its own elsewhere: a client that read the comment
+    let r = send(
+        gw.addr,
+        "POST",
+        "/login",
+        &from("192.0.2.77", form),
+        &format!("user=admin&password={key}"),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
+    assert!(
+        bans.contains("192.0.2.77") && bans.contains("decoy key"),
+        "{bans}"
+    );
+}
+
+#[tokio::test]
 async fn compressed_large_streamed_and_api_responses_are_untouched() {
     let gw = decoy_gateway("").await;
     let html = [("accept", "text/html")];
@@ -2038,7 +2287,7 @@ async fn compressed_large_streamed_and_api_responses_are_untouched() {
     assert_eq!(r.body, "{\"items\":[\"</body>\"]}");
     // a short streamed page is complete within the cap: it gets the decoys and a length
     let r = send(gw.addr, "GET", "/stream-small", &html, "").await;
-    assert!(r.body.contains(" hidden aria-hidden"), "{}", r.body);
+    assert!(r.body.contains(" rel=\"nofollow\""), "{}", r.body);
     assert_eq!(
         r.headers["content-length"],
         r.body.len().to_string().as_str()

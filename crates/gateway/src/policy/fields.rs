@@ -57,15 +57,24 @@ impl Field {
         }
     }
 
-    /// The value of a credential identifier (`header:` or `cookie:`: a token or session
-    /// the client has to hold). `None` for query, form and JSON identifiers, in which a
-    /// client can name anyone's account.
+    /// The value of a credential the client must present on purpose: a `header:`
+    /// identifier (a bearer token, an API key header). `None` for what a browser attaches
+    /// by itself to any request to the site, also to one a third party makes it send: a
+    /// cookie, and `Authorization` with cached Basic, Digest, Negotiate or NTLM
+    /// credentials. `None` too for query, form and JSON identifiers, in which a client can
+    /// name anyone's account.
     pub(super) fn credential(&self, parts: &Parts) -> Option<String> {
         match self {
-            Field::Header(_) | Field::Cookie(_) => {
-                self.extract(parts, &Body::new(&[], parts, Vec::new()))
+            Field::Header(h) if h != "cookie" => {
+                let v = self.extract(parts, &Body::new(&[], parts, Vec::new()))?;
+                let scheme = v.split_ascii_whitespace().next().unwrap_or("");
+                let ambient = (h == "authorization" || h == "proxy-authorization")
+                    && ["basic", "digest", "negotiate", "ntlm"]
+                        .iter()
+                        .any(|s| scheme.eq_ignore_ascii_case(s));
+                (!ambient).then_some(v)
             }
-            Field::Query(_) | Field::Form(_) | Field::Json(_) => None,
+            _ => None,
         }
     }
 
