@@ -98,7 +98,7 @@ re-verified line by line.
 | 2b.19 | Session fixation (session-id parameters without a same-site Referer) | 🧪 CRS 943: 4.7 % → 95.3 % | CRS 943 |
 | 2b.20 | SQL tokenizer: string / numeric breakout (also into a column comparison: `1 or username='admin'`), whole-value SQL expressions, database functions, casts, JSON operators | 🧪 CRS 942: 20.1 % → 42.8 % (PL1 27.5 % → 68.8 %); fuzzdb SQLi hold-out 50 % → 59 % (`crates/waf/src/sql.rs`) | libinjection idea, CRS 942 |
 | 2b.21 | XSS evasions: look-alike brackets, HTML5 entities, split schemes, JS globals, JSFuck, namespaced tags | 🧪 CRS 941: 36.8 % → 60.8 % | CRS 941 |
-| 2b.22 | Multipart per part, upload checks, multipart evasions | 🧪 CRS 922: 14.8 % → 100 % (`crates/waf/src/multipart.rs`) | CRS 922 / 920120 / 933110 |
+| 2b.22 | Multipart per part, upload checks, multipart evasions | 🧪 CRS 922: 14.8 % → 100 % (`crates/waf/src/multipart.rs`); delimiters matched per RFC 2046 (line start, then `--` or padding and a line break), parts after the closing delimiter inspected as PHP parses them (`multipart_delimiters_are_matched_as_parsers_match_them`) | CRS 922 / 920120 / 933110 |
 | 2b.11 | Protocol enforcement (null/non-printable bytes, double encoding, CL+TE, CRLF, parameter pollution, restricted extensions) | 🧪 `[protocol]`: methods, URL / header / argument limits, NUL bytes, Host, restricted extensions · ⬜ double encoding, CRLF, parameter pollution | CRS 920 / 921 |
 | 2b.12 | Reputation-weighted WAF score (behavioural bot score scales payload score) | ⬜ | open-appsec `D2Main.cc` |
 | 2b.13 | Quantitative false-positive gate in CI (100k English sentences) | ⬜ | CRS `quantitative.yaml` |

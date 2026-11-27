@@ -927,3 +927,51 @@ fn part_names_are_bounded() {
     )]);
     assert!(request_score(&w, &[], Some(&ct), &body) < BLOCK, "a CV");
 }
+
+/// RFC 2046: a delimiter is `--boundary` at the start of a line, followed by `--` or by
+/// transport padding and a line break. The WAF used to take `--boundary` anywhere, so it
+/// disagreed with the application's parser (Go, PHP, Werkzeug, busboy) about where parts
+/// begin and end, and each of these scored 0.
+#[test]
+fn multipart_delimiters_are_matched_as_parsers_match_them() {
+    let w = Inspector::new();
+    let ct = Some("multipart/form-data; boundary=B");
+    let part = |name: &str, value: &str| {
+        format!("--B\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+    };
+    // `--B--` in the middle of a value: parsers keep going and see the next part
+    let body = format!("{}{}--B--\r\n", part("a", "x--B--"), part("q", SQLI));
+    assert!(
+        request_score(&w, &[], ct, body.as_bytes()) >= BLOCK,
+        "mid-line close"
+    );
+    // `--Bx` is no delimiter: the payload is in the value, not in a header block
+    let body = format!(
+        "{}--B--\r\n",
+        part("q", &format!("hello\r\n--Bx\r\nx: {SQLI}"))
+    );
+    assert!(request_score(&w, &[], ct, body.as_bytes()) >= BLOCK, "--Bx");
+    // PHP parses a part after the closing delimiter
+    let body = format!("{}--B--\r\n{}--B--\r\n", part("a", "x"), part("q", SQLI));
+    assert!(
+        request_score(&w, &[], ct, body.as_bytes()) >= BLOCK,
+        "after close"
+    );
+    // benign: dashes, signatures and the boundary inside lines
+    let body = format!(
+        "{}{}{}--B--\r\n",
+        part(
+            "comment",
+            "Thanks O'Brien!\r\n-- \r\nBob\r\n----------\r\nsee --B in the docs"
+        ),
+        part("code", "x--; // decrement, then --B-- is just text"),
+        part(
+            "md",
+            "Title\r\n-----\r\n- item\r\n--B is not at the start here: a--B"
+        )
+    );
+    assert!(
+        request_score(&w, &[], ct, body.as_bytes()) < BLOCK,
+        "benign"
+    );
+}

@@ -415,6 +415,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Multipart delimiters** (medium, since multipart parsing was added): `--boundary` was
+  taken as a delimiter anywhere, so the WAF and the application's parser disagreed on
+  where parts begin and end. `x--boundary--` in a value made the WAF stop while Go, PHP,
+  Werkzeug and busboy read the next part; `\r\n--boundaryx\r\nx: <payload>` in a value
+  read as a header block (headers are not inspected as values); and a part after the
+  closing delimiter, which PHP parses, was ignored. Each scored 0. A delimiter is now
+  matched as RFC 2046 defines it: at the start of the body or of a line, followed by
+  `--` or by transport padding and a line break. Parts after the closing delimiter are
+  inspected and add the anomaly `multipart_part_after_close` (5).
 - **WAF padding bypass** (high): each value was cut at 8 KiB and the gateway inspected only
   the first `inspect_body_bytes` (64 KiB) of a body, but forwarded all of it, and nothing
   recorded that part went unread. A payload behind 9 000 junk characters in a form or

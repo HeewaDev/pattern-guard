@@ -108,7 +108,11 @@ Scoring rules:
 
 `multipart::parse` takes the whole body and yields its parts one at a time (the delimiter is found
 with a substring searcher, so a multi-megabyte upload is cheap, and nothing is kept from a part once
-it has been inspected). It reads at most 256 fields and 1 024 parts in all (more → `inspection_limit`;
+it has been inspected). A delimiter is matched as RFC 2046 defines it: `--boundary` at the start of
+the body or of a line, then `--` (closing) or transport padding and a line break; `--boundary` in
+the middle of a line or followed by anything else is content, as Go, Werkzeug and busboy read it.
+Parts after the closing delimiter are parsed too, because PHP parses them (it only looks for the
+next `--boundary` line), and add `multipart_part_after_close` (5). It reads at most 256 fields and 1 024 parts in all (more → `inspection_limit`;
 files don't count against the 256, so an upload of a few hundred photos parses whole) and each part's
 header block up to 8 KiB (longer → `inspection_limit` and `multipart_header_too_large`; the content
 after the real end of the headers is still found), so field and file names are bounded. It records

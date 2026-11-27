@@ -97,27 +97,71 @@ pub(crate) fn parse<'a>(body: &'a [u8], boundary: &str) -> Option<Parts<'a>> {
         truncated: false,
         headers_cut: false,
     };
-    let first = parts.find_delim(0)?;
-    parts.next = parts.part_start(first);
+    parts.next = match parts.find_delim(0)? {
+        (_, Delim::Part(start)) => Some(start),
+        (at, Delim::Close) => parts.after_close(at),
+    };
     Some(parts)
 }
 
+/// A delimiter line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delim {
+    /// `--boundary`, transport padding and a line break: a part starts at this offset.
+    Part(usize),
+    /// `--boundary--`, or `--boundary` at the very end of the body.
+    Close,
+}
+
 impl Parts<'_> {
-    fn find_delim(&self, from: usize) -> Option<usize> {
-        self.delims
-            .find(&self.body[from..])
-            .map(|m| m.start() + from)
+    /// The first delimiter line at or after `from` (its offset and kind), per RFC 2046:
+    /// `--boundary` at the start of the body or of a line, followed by `--` (the closing
+    /// delimiter) or by transport padding (spaces, tabs) and a line break. `--boundary`
+    /// in the middle of a line, or followed by anything else (`--boundaryx`), is content:
+    /// Go, Werkzeug and busboy read it so, and PHP starts no part there either. (It used
+    /// to end the part, so `x--boundary--` in a value hid the parts after it, and
+    /// `\r\n--boundaryx\r\nx: <payload>` in a value read as a header block.)
+    fn find_delim(&self, mut from: usize) -> Option<(usize, Delim)> {
+        let b = self.body;
+        loop {
+            let at = self.delims.find(&b[from..])?.start() + from;
+            from = at + 1;
+            if at > 0 && b[at - 1] != b'\n' {
+                continue;
+            }
+            let after = &b[at + self.delim_len..];
+            if after.starts_with(b"--") || after.is_empty() {
+                return Some((at, Delim::Close));
+            }
+            let pad = after
+                .iter()
+                .take_while(|&&c| c == b' ' || c == b'\t')
+                .count();
+            let start = at + self.delim_len + pad;
+            match &after[pad..] {
+                [] => return Some((at, Delim::Close)),
+                [b'\r', b'\n', ..] => return Some((at, Delim::Part(start + 2))),
+                [b'\n', ..] => return Some((at, Delim::Part(start + 1))),
+                _ => {}
+            }
+        }
     }
 
-    /// Where the part after the delimiter at `at` starts, or `None` for the closing
-    /// delimiter (or a delimiter line that never ends).
-    fn part_start(&self, at: usize) -> Option<usize> {
-        let after = at + self.delim_len;
-        if self.body[after..].starts_with(b"--") {
-            return None; // closing delimiter
+    /// Where a part after the closing delimiter at `at` starts, if one does. RFC 2046
+    /// calls what follows the closing delimiter an epilogue, and Go, Werkzeug and busboy
+    /// ignore it, but PHP only looks for the next `--boundary` line and parses the parts
+    /// after it: they are inspected too, and flagged as an anomaly.
+    fn after_close(&mut self, at: usize) -> Option<usize> {
+        let mut from = (at + self.delim_len + 2).min(self.body.len());
+        loop {
+            match self.find_delim(from)? {
+                (_, Delim::Part(start)) => {
+                    self.anomaly("multipart_part_after_close", 5.0);
+                    return Some(start);
+                }
+                (at, Delim::Close) => from = (at + self.delim_len + 2).min(self.body.len()),
+            }
         }
-        // rest of the delimiter line
-        find(self.body, b"\n", after).map(|nl| nl + 1)
     }
 
     fn anomaly(&mut self, name: &'static str, w: f64) {
@@ -138,7 +182,7 @@ impl<'a> Iterator for Parts<'a> {
             return None;
         }
         let end = self.find_delim(start);
-        let raw = &self.body[start..end.unwrap_or(self.body.len())];
+        let raw = &self.body[start..end.map_or(self.body.len(), |(at, _)| at)];
         // strip the line break that belongs to the next delimiter
         let raw = raw
             .strip_suffix(b"\r\n")
@@ -230,7 +274,11 @@ impl<'a> Iterator for Parts<'a> {
             self.fields += 1;
         }
         self.parsed += 1;
-        self.next = end.and_then(|at| self.part_start(at));
+        self.next = match end {
+            Some((_, Delim::Part(next))) => Some(next),
+            Some((at, Delim::Close)) => self.after_close(at),
+            None => None,
+        };
         Some(part)
     }
 }
@@ -263,16 +311,6 @@ fn split_head(raw: &[u8]) -> (&[u8], &[u8], bool) {
     } else {
         (head, content, false)
     }
-}
-
-fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if from > hay.len() || needle.is_empty() {
-        return None;
-    }
-    hay[from..]
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|i| i + from)
 }
 
 fn is_token_byte(b: u8) -> bool {
@@ -666,6 +704,53 @@ mod tests {
             .flat_map(u16::to_le_bytes)
             .collect();
         assert!(is_binary(&utf16));
+    }
+
+    #[test]
+    fn delimiters_only_at_the_start_of_a_line() {
+        let field = |name: &str, value: &str| {
+            format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+        };
+        // `--b--` in the middle of a line is content: the part after it is still parsed
+        let body = format!("{}{}--b--\r\n", field("a", "x--b--"), field("q", "payload"));
+        let (parts, anomalies) = parse_all(body.as_bytes(), "b");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].body, b"x--b--");
+        assert_eq!(
+            (parts[1].name.as_str(), parts[1].body),
+            ("q", &b"payload"[..])
+        );
+        assert!(anomalies.is_empty(), "{anomalies:?}");
+        // `--bx` at the start of a line is not a delimiter: no header block starts there
+        let body = format!("{}--b--\r\n", field("q", "hello\r\n--bx\r\nx: payload"));
+        let (parts, _) = parse_all(body.as_bytes(), "b");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].body, b"hello\r\n--bx\r\nx: payload");
+        // transport padding after the boundary is allowed (RFC 2046), and LF line ends too
+        let body = b"preamble --b\r\n--b \t\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--b\nContent-Disposition: form-data; name=\"c\"\n\ny\n--b--\n";
+        let (parts, _) = parse_all(body, "b");
+        let got: Vec<(&str, &[u8])> = parts.iter().map(|p| (p.name.as_str(), p.body)).collect();
+        assert_eq!(got, [("a", &b"x"[..]), ("c", &b"y"[..])]);
+        // a part after the closing delimiter: PHP parses it, so it is inspected
+        let body = format!(
+            "{}--b--\r\n{}--b--\r\n",
+            field("a", "x"),
+            field("q", "payload")
+        );
+        let (parts, anomalies) = parse_all(body.as_bytes(), "b");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1].body, b"payload");
+        assert!(anomalies.contains(&"multipart_part_after_close"));
+        // an epilogue without a delimiter line is ignored, and is no anomaly
+        let body = format!("{}--b--\r\nthe end --b\r\n", field("a", "x"));
+        let (parts, anomalies) = parse_all(body.as_bytes(), "b");
+        assert_eq!(parts.len(), 1);
+        assert!(anomalies.is_empty(), "{anomalies:?}");
+        // a delimiter at the very end, and a body with no delimiter line at all
+        let body = format!("{}--b", field("a", "x"));
+        let (parts, _) = parse_all(body.as_bytes(), "b");
+        assert_eq!(parts[0].body, b"x");
+        assert!(parse(b"text with --b in it", "b").is_none());
     }
 
     #[test]
