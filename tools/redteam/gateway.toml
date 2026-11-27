@@ -1,6 +1,7 @@
 # Gateway config for the red-team harness (tools/redteam): what a shop like the demo app
-# would deploy. Prevent mode, the default WAF and behavioural engine, bans, traps, response
-# inspection, rate limits on the login and the API, and login protection. The harness
+# would deploy. Prevent mode, the default WAF and behavioural engine, bans, traps, decoys,
+# response inspection, rate limits on the login and the API, a budget per customer on the
+# orders API, and login protection. The harness
 # fills in the upstream ({{UPSTREAM}}) and binds its own listeners on 127.0.0.1.
 # Use another file with `redteam --config FILE` (same placeholder).
 
@@ -35,6 +36,11 @@ ban_secs = 3600
 [protocol]
 restricted_extensions = [".bak", ".sql", ".swp", ".old"]
 
+# Decoys in the shop's pages and robots.txt: touching one bans the IP and the customer's
+# token (the orders operation below reads it), and challenges the /24.
+[deception]
+enabled = true
+
 [response_inspection]
 enabled = true
 action = "block"
@@ -51,6 +57,12 @@ name = "api per ip"
 path = "/api/"
 requests = 60
 per_secs = 60
+
+[[operations]]
+name = "orders"
+path = "/api/orders/"
+account = "header:authorization"
+limit = { requests = 120, per_secs = 60 }
 
 [[logins]]
 name = "login"

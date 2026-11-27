@@ -48,6 +48,10 @@ pub struct Metrics {
     pub reloads_failed: AtomicU64,
     pub duration_us_sum: AtomicU64,
     pub requests: AtomicU64,
+    /// HTML pages and robots.txt files that got the `[deception]` decoys.
+    pub decoys_injected_html: AtomicU64,
+    pub decoys_injected_robots: AtomicU64,
+    decoy_touches: Mutex<HashMap<&'static str, u64>>,
     waf: Mutex<HashMap<&'static str, u64>>,
     blocked_by: Mutex<HashMap<String, u64>>,
     feeds: Mutex<HashMap<&'static str, u64>>,
@@ -69,6 +73,16 @@ impl Metrics {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(layer.to_string())
+            .or_default() += 1;
+    }
+
+    /// A request touched a `[deception]` decoy (`link`, `endpoint`, `robots`, `key`, `field`).
+    pub fn inc_decoy_touch(&self, decoy: &'static str) {
+        *self
+            .decoy_touches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(decoy)
             .or_default() += 1;
     }
 
@@ -177,6 +191,32 @@ impl Metrics {
         );
         for (k, v) in self.feeds.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             let _ = writeln!(s, "pattern_guard_feed_alerts_total{{source=\"{k}\"}} {v}");
+        }
+        c(
+            &mut s,
+            "pattern_guard_decoys_injected_total",
+            "Responses that got the [deception] decoys, by response.",
+        );
+        for (r, v) in [
+            ("html", &self.decoys_injected_html),
+            ("robots_txt", &self.decoys_injected_robots),
+        ] {
+            let _ = writeln!(
+                s,
+                "pattern_guard_decoys_injected_total{{response=\"{r}\"}} {}",
+                v.load(Relaxed)
+            );
+        }
+        c(
+            &mut s,
+            "pattern_guard_decoy_touches_total",
+            "Requests that touched a [deception] decoy (and were banned), by decoy.",
+        );
+        for (k, v) in (self.decoy_touches.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(s, "pattern_guard_decoy_touches_total{{decoy=\"{k}\"}} {v}");
         }
         c(
             &mut s,

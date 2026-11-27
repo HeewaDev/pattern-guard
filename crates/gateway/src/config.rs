@@ -97,6 +97,10 @@ pub struct GatewayConfig {
     /// restarts (see docs/GATEWAY.md#persistence).
     #[serde(default)]
     pub persistence: PersistenceConfig,
+    /// Decoys in HTML pages and robots.txt; touching one bans the client (see
+    /// docs/GATEWAY.md#deception).
+    #[serde(default)]
+    pub deception: DeceptionConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -519,6 +523,50 @@ pub struct GeoConfig {
     /// If non-empty, only these countries are allowed (unknown/private IPs are not blocked).
     #[serde(default)]
     pub allow_countries: Vec<String>,
+}
+
+/// Decoys only an attacker touches: a hidden link, a fake internal endpoint and API key in
+/// an HTML comment, a honeypot form field and `Disallow:` lines in robots.txt. A touch is
+/// a trap hit: it bans the client IP and its account, and challenges its subnet (and,
+/// optionally, its fingerprint) for as long.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeceptionConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Hex key (≥ 32 hex characters) the decoys are derived from. Empty = derived from the
+    /// challenge key (`challenge.secret`, or the random per-process key, which
+    /// `[persistence]` then saves). Set it (or `challenge.secret`) when several instances
+    /// serve one site.
+    #[serde(default)]
+    pub secret: String,
+    /// Largest uncompressed HTML page or robots.txt rewritten; larger ones are streamed
+    /// unchanged.
+    #[serde(default = "d_deception_bytes")]
+    pub max_body_bytes: usize,
+    /// Ban the account too: the `header:` and `cookie:` identifiers of `[[operations]]`
+    /// and `[[logins]]` (credentials). Query, form and JSON identifiers are never used,
+    /// because anyone can name another person's account in them.
+    #[serde(default = "d_true")]
+    pub ban_accounts: bool,
+    /// Challenge the client's /24 (IPv4) or /64 (IPv6) for the length of the ban.
+    #[serde(default = "d_true")]
+    pub challenge_subnet: bool,
+    /// Challenge every client with the same `client_ip.fingerprint_header` value for the
+    /// length of the ban (only when that header came through a trusted proxy). Off by
+    /// default: a TLS fingerprint is shared by everyone on the same browser or app build.
+    #[serde(default)]
+    pub challenge_fingerprint: bool,
+}
+
+impl Default for DeceptionConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_deception_bytes() -> usize {
+    512 * 1024
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -957,6 +1005,20 @@ impl GatewayConfig {
         if !self.challenge.secret.is_empty() && self.challenge.secret.len() < 32 {
             return Err("challenge.secret must be at least 32 hex characters".into());
         }
+        let d = &self.deception;
+        // an odd length would not decode, and the decoys would quietly use the challenge key
+        if !d.secret.is_empty()
+            && (d.secret.len() < 32
+                || d.secret.len() % 2 != 0
+                || !d.secret.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(
+                "deception.secret must be at least 32 hex characters (an even number)".into(),
+            );
+        }
+        if d.max_body_bytes < 1024 {
+            return Err("deception.max_body_bytes must be at least 1024".into());
+        }
         if self.crowdsec.enabled {
             if !self.crowdsec.url.starts_with("http://") {
                 return Err("crowdsec.url must be http:// (local API)".into());
@@ -996,6 +1058,29 @@ mod tests {
             GatewayConfig::from_toml_str("upstream = \"http://x\"\n[crowdsec]\nenabled = true\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn deception_keys() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        let d = &c.deception;
+        assert!(!d.enabled && d.ban_accounts && d.challenge_subnet && !d.challenge_fingerprint);
+        assert_eq!(d.max_body_bytes, 512 * 1024);
+        let bad = |t: &str| {
+            GatewayConfig::from_toml_str(&format!("upstream = \"http://x\"\n{t}\n")).is_err()
+        };
+        assert!(bad("[deception]\nsecret = \"abc\""));
+        assert!(bad(
+            "[deception]\nsecret = \"00112233445566778899aabbccddeeff0\""
+        ));
+        assert!(bad(
+            "[deception]\nsecret = \"zz112233445566778899aabbccddeeff\""
+        ));
+        assert!(!bad(
+            "[deception]\nsecret = \"00112233445566778899aabbccddeeff\""
+        ));
+        assert!(bad("[deception]\nmax_body_bytes = 10"));
+        assert!(bad("[deception]\nban_secs = 10"), "unknown key");
     }
 
     #[test]

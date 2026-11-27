@@ -10,7 +10,7 @@ The detection engine is also a Rust library you can embed directly.
 client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your app
                            │
   allow/deny/challenge lists · custom rules · country policy · protocol checks
-  → honeypot traps · rate limits · business operations (per-account budgets, replay
+  → honeypot traps and decoys · rate limits · business operations (per-account budgets, replay
     protection, allowed sources) · login protection
   → IP reputation (bans · CrowdSec · Suricata · Wazuh)
   → WAF (SQLi, XSS, traversal, RFI, RCE, SSRF, PHP/Java/Node code, Log4Shell, XXE,
@@ -42,6 +42,7 @@ client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your app
 | Business-operation protection (checkout, transfers, payment callbacks) | ✅ `[[operations]]`: budgets per account across IPs, allowed sources, replay and race protection on transaction ids |
 | Account takeover: distributed brute force, credential stuffing | ✅ `[[logins]]`: failures per account from any IP, failing accounts per IP |
 | Automatic escalating bans, honeypot traps | ✅ `[bans]`, `[traps]`, `/bans` admin API |
+| Deception: decoys in pages and robots.txt that only attackers touch | 🧪 `[deception]`: hidden link, fake internal endpoint and API key, honeypot field, `Disallow:` lines; a touch bans the IP and the account and challenges the subnet |
 | HTTP protocol enforcement | ✅ methods, sizes, NUL bytes, restricted extensions |
 | Security headers, data-leak blocking on responses | ✅ `[response_headers]`, `[response_inspection]` |
 | Country access control | ✅ `[geo]` with an IP-to-country CSV |

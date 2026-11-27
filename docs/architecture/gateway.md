@@ -13,7 +13,7 @@ learning layers.
 | `lib.rs` | `build_state` (compiles everything once), `start_background` (tasks), `run` / `run_until`; re-exports `serve` |
 | `server.rs` | `serve`: accept loop, per-IP connection cap (`Slot`), header-read timeout, one task per connection |
 | `shutdown.rs` | Graceful shutdown: SIGTERM / SIGINT, `Drain` and its `Token`s (stop accepting, finish requests in progress, close the rest at the grace deadline), decision-log flush, last state save |
-| `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store and a generated challenge key (`path`) and of the engine snapshot (`<path>.engine`), each atomic with mode 0600 |
+| `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`) and of the engine snapshot (`<path>.engine`), each atomic with mode 0600 |
 | `admin.rs` | Admin server: `/metrics`, `/healthz`, `/inventory`, `/bans`, `POST /bans/unban` |
 | `util.rs` | `now_secs`, `header_str`, `form_decode` (exact one-pass form decoding) |
 | `state.rs` | `State { compiled, learned, runtime }`: the config snapshot (`Compiled`, swapped as a whole), what is learned from traffic (`Learned`) and process plumbing (`Runtime`). See [Shared state](#shared-state-and-concurrency) |
@@ -33,6 +33,7 @@ learning layers.
 | `policy/logins.rs` | `[[logins]]`: login failure tracking per account and per IP |
 | `policy/fields.rs` | Where operations and logins apply (`Route`) and the identifiers they read (`Field`, `Body`), hashed with SHA-256 |
 | `policy/bans.rs` | `[bans]` escalating bans for repeat offenders, `[traps]` honeypot paths (`Bans`), and the counts per IP (`Offenders`) |
+| `policy/deception.rs` | `[deception]`: the per-deployment `Decoys` (HMAC-derived), recognising a touch, the bans it records, and the subnet / fingerprint / account `Marks` (learned) |
 | `policy/protocol.rs` | `[protocol]`: methods, sizes, NUL bytes, `Host`, restricted extensions |
 | `geo.rs` | IP-to-country CSV (`GeoDb`, binary search over ranges) and `[geo]` country policy |
 | `challenge/` | `Challenger`: issues and verifies proof-of-work, signs and checks clearance cookies, renders `page.html` |
@@ -42,6 +43,7 @@ learning layers.
 | `intel/tasks.rs` | `IntelTasks`: the running CrowdSec and feed tasks, restarted on reload when their config changes |
 | `hardening/headers.rs` | Security headers added to responses, fingerprinting headers removed |
 | `hardening/leaks.rs` | Response signatures: SQL / PHP / Java / Python / .NET / Node errors, directory listings, private keys, AWS keys |
+| `hardening/decoys.rs` | Puts the decoys into HTML pages (a small tokenizer that never inserts into comments, tags or raw text) and robots.txt; buffers at most `max_body_bytes` for one second |
 | `observability/metrics.rs` | Prometheus text exposition (atomics plus small mutex maps) |
 | `observability/eventlog.rs` | Async JSON-lines writer (bounded channel → file) |
 | `observability/inventory.rs` | API inventory: route templates with request, block and status counts |
@@ -75,9 +77,12 @@ main ─► GatewayConfig::load ─► validate
 ```
 
 **State files** (`persistence.rs`). `path` is one JSON object: `format` (1),
-`saved_at`, `challenge_secret` (hex, only a generated key and only with challenges
-enabled) and `intel` (every live entry: `target`, `action`, `source`, `reason`,
-`expires` as Unix time). `<path>.engine` is the `pattern_guard::Snapshot` (see
+`saved_at`, `challenge_secret` (hex, only a generated key and only when challenges
+are enabled or `[deception]` derives its decoys from it), `intel` (every live entry:
+`target`, `action`, `source`, `reason`, `expires` as Unix time) and, with `[deception]`,
+`decoy_marks` (`kind`: `subnet` / `fingerprint` / `account`, `target`: the network or
+the 64-bit hashes, `by`: the client whose touch left it, `expires`; absent when empty, so
+older files load). `<path>.engine` is the `pattern_guard::Snapshot` (see
 [engine.md](engine.md#snapshots)). They are separate files rather than one object, so
 that a bad engine part (a corrupt float, a struct whose shape changed) can't make the
 reputation fail to parse, and each is streamed with `serde_json::from_reader` (peak memory
@@ -86,7 +91,8 @@ chunks, exports the store `SWEEP_BATCH` entries per read lock (`IntelStore::expo
 streams each JSON into `<file>.tmp` (0600), fsyncs, renames and fsyncs the directory;
 any failure removes the temporary file. On load an entry's time left is
 `(expires − saved_at) − max(0, now − saved_at)`, capped by its source
-(`source_limit`), and entries of sources the config doesn't produce are dropped. The load
+(`source_limit`), and entries of sources the config doesn't produce are dropped; decoy
+marks get at most what a gateway ban can last and only the kinds `[deception]` uses. The load
 runs before `start_background`, so CrowdSec's startup pull (`clear_source("crowdsec")`)
 replaces what was restored. The challenge key is a `OnceLock` in `Challenger`, generated
 on first use unless the load supplied one first; `with_key_of` carries it into the next
@@ -138,7 +144,7 @@ The stages below are in code order.
 | 4 | Body | `server::read_body`, frame by frame, up to `max_body_bytes` (default 10 MiB): a `Content-Length` over it → **413** up front; less than `body_min_bytes_per_sec` × `body_read_timeout_secs` per period (30 KiB per 30 s by default) → **408**; over the global `max_buffered_body_bytes` budget (256 MiB, reserved as frames arrive, released when the request ends) → **503** + `Retry-After`; broken framing or a disconnect → **400**. Requests in flight per resolved client IP are capped first (`max_requests_in_flight_per_ip`, 256 → **429**, allow list exempt) |
 | 5 | Allow list | `access.allow` → forward immediately: no ML, WAF, operations or logging |
 | 6 | Rules | Country lookup (if a GeoDb is loaded), then `rules.evaluate`. The first terminal rule wins, `log` rules accumulate, `skip_waf` sets a flag. A terminal `allow` → forward immediately |
-| 7 | Gatekeeper checks | `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away |
+| 7 | Gatekeeper checks | `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away. `deception::check` looks up the marks of earlier decoy touches (subnet, fingerprint, account) and whether this request touches a decoy; a touch calls `bans.ban_now` and marks the subnet, fingerprint and account |
 | 8 | Behavioural ML | `guard.assess(event)` with actor `ip:<addr>`, method, path + query, server time, IP, UA and fingerprint header. **This runs on every request from here on**, including ones blocked below |
 | 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect` over path, query, headers, cookies and the first `inspect_body_bytes` (64 KiB) of the body. Findings below `log_score` (4) or on an `exclude_params` name are dropped |
 | 10 | Reputation | `intel.lookup(ip)` (the strongest live entry) and `access.deny` |
@@ -165,14 +171,14 @@ therefore the tie-break order, is:
 |---|---|---|---|
 | 1 | `deny_list` | Block | `deny_list` |
 | 2 | `protocol` | Block | `protocol:<reason>` |
-| 3 | `trap` | Block | `trap:<prefix>` |
+| 3 | `trap` | Block | `trap:<prefix>`, `trap:decoy:<kind>` |
 | 4 | `rule` (terminal) | Block, Challenge, Delay | `rule:<name>` |
 | 5 | `geo` | Block, Challenge | `geo:<CC>` |
 | 6 | `rate_limit` | Block, Challenge, Delay | `rate_limit:<name>` |
 | 7 | `operation` | Block, Challenge, Delay, Allow (log) | `operation:<name>:<kind> account=<hash>` |
 | 8 | `rule` (log) | Allow | `rule-log:<name>` |
 | 9 | `challenge_list` | Challenge | `challenge_list` |
-| 10 | `reputation` | Block (ban), Challenge | `<source>: <reason>` |
+| 10 | `reputation` | Block (ban), Challenge | `<source>: <reason>`; decoy marks after it: `gateway:decoy: account=<hash>` (Block), `gateway:decoy: subnet <net>` / `fingerprint` (Challenge) |
 | 11 | `waf` | Block when top score ≥ `block_score` (7) | `waf:<class> at <location> (score N)` |
 | 12 | `behaviour` | Block, Challenge, Delay | `ml:<reason>,<reason>,…` |
 
@@ -188,7 +194,7 @@ The engine's `Warn` maps to Allow. The `data_leak` layer is raised later, on the
 | **Allow** | Forward | the upstream status |
 
 **Detect mode** computes everything, logs `would-mitigate`, and forwards every request.
-Side effects that remain in detect mode: trap hits still create ban entries (they appear
+Side effects that remain in detect mode: trap hits and decoy touches still create ban entries and marks (they appear
 in `/bans` and as `reputation` reasons, but are not enforced). Repeat-offender bans and
 leak blocking happen only in prevent mode.
 
@@ -210,6 +216,11 @@ Response from the upstream:
    type. Up to `max_bytes` is buffered and scanned with a `RegexSet`. In prevent mode with
    `action = "block"`, the response is replaced by a neutral **500** page. Otherwise the buffered
    prefix is re-joined with the rest of the stream (`Rejoin`), so large responses still stream.
+3. Decoys (`[deception]`), after leak inspection: a `200 text/html` page that is uncompressed,
+   UTF-8 and complete within `max_body_bytes` and one second gets the hidden link, the comment
+   and the honeypot fields (`hardening::decoys::inject`), with `Content-Length` fixed; `GET
+   /robots.txt` (requested from the upstream without `Accept-Encoding`) gets the
+   `Disallow:` lines, or a minimal file on a 404. Anything else streams on unchanged.
 
 ## Threat intelligence (`intel/`)
 
@@ -321,6 +332,7 @@ A request that reaches the fuse takes these locks:
 | `learned.rate_buckets` | `Mutex<LruCache>` (200 000) | 1× if any limit is configured | all limits are checked under one lock |
 | `learned.operations` | several `Mutex<LruCache>` | only on matching routes | settled again in `Ticket::complete` |
 | `learned.offenders` | `Mutex<LruCache>` (100 000) | on a Block in prevent mode | |
+| `learned.decoy_marks` | one `Mutex` over three `LruCache`s (100 000 each) | 1× with `[deception]` (2× when an account is marked, 3× on a touch) | |
 | `intel` | `RwLock` | 1 read | single IPs and /64s are map lookups; other ranges a linear scan |
 | `in_flight` | `Mutex<HashMap>` | per request (enter and leave) | requests in flight per resolved client IP |
 | `conns` | `Mutex<HashMap>` | per connection, not per request | |
@@ -379,7 +391,7 @@ network.
 | Decision-log disk full or slow | Lines dropped; requests unaffected |
 | A lock poisoned by a panic | Recovered (`PoisonError::into_inner`); the request path keeps working |
 | Memory pressure from many clients | Every table is capped; the oldest entries are evicted first |
-| Restart | Without `[persistence]`: all learned state is lost. With it: engine tables, reputation and a generated clearance key come back as of the last save (the shutdown save after a graceful stop); rate buckets, ban escalation, operation / login caches and the inventory start empty. A reload (`SIGHUP`) keeps everything |
+| Restart | Without `[persistence]`: all learned state is lost. With it: engine tables, reputation, decoy marks and a generated clearance key come back as of the last save (the shutdown save after a graceful stop); rate buckets, ban escalation, operation / login caches and the inventory start empty. A reload (`SIGHUP`) keeps everything |
 | Invalid config on reload | Refused as a whole; the running config stays; one stderr line, `pattern_guard_config_reloads_total{result="error"}` |
 | State file corrupt or from an incompatible release | One warning per file, kept as `<file>.bad`; only that file's part starts empty, the gateway starts |
 | State save fails (disk full, permissions) | One line on stderr, `pattern_guard_state_saves_total{result="error"}`; the previous file stays, no temporary file is left |

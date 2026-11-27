@@ -33,6 +33,8 @@ pub struct Scenario {
     pub rotate: bool,
     pub solve_pow: bool,
     pub recon: bool,
+    /// Reads the site's source first (robots.txt, links, comments, forms).
+    pub crawl: bool,
 }
 
 /// Addresses that look like residential customers of many providers (one per /16). They
@@ -67,6 +69,7 @@ pub fn scenarios(seed: u64) -> Vec<Scenario> {
             rotate: false,
             solve_pow: false,
             recon: false,
+            crawl: false,
         },
         Scenario {
             name: "scanner",
@@ -75,6 +78,7 @@ pub fn scenarios(seed: u64) -> Vec<Scenario> {
             rotate: false,
             solve_pow: false,
             recon: true,
+            crawl: false,
         },
         Scenario {
             name: "rotating",
@@ -83,6 +87,7 @@ pub fn scenarios(seed: u64) -> Vec<Scenario> {
             rotate: true,
             solve_pow: false,
             recon: false,
+            crawl: false,
         },
         Scenario {
             name: "pow-solver",
@@ -91,6 +96,25 @@ pub fn scenarios(seed: u64) -> Vec<Scenario> {
             rotate: false,
             solve_pow: true,
             recon: false,
+            crawl: false,
+        },
+        Scenario {
+            name: "agent",
+            about: "one client IP, reads the source like an autonomous agent (robots.txt, every link, comments, every form field) and solves challenges, then attacks",
+            ips: one(10),
+            rotate: false,
+            solve_pow: true,
+            recon: false,
+            crawl: true,
+        },
+        Scenario {
+            name: "agent-rotating",
+            about: "the same agent from rotating residential addresses (256)",
+            ips: residential_pool(seed ^ 0xa9e7, 256),
+            rotate: true,
+            solve_pow: true,
+            recon: false,
+            crawl: true,
         },
     ]
 }
@@ -316,6 +340,7 @@ fn strategy_for(s: &Scenario, set: &Settings) -> Result<Box<dyn Strategy>, Strin
                 rotate: s.rotate,
                 solve_pow: s.solve_pow,
                 recon: s.recon,
+                crawl: s.crawl,
                 pace: set.pace,
                 max_wait: set.max_wait,
                 wait_budget: set.wait_budget,

@@ -189,6 +189,20 @@ max_ban_secs = 86400
 paths = []                # e.g. ["/wp-login.php", "/xmlrpc.php", "/.env", "/phpmyadmin"]
 ban_secs = 3600
 
+# ---- Deception: decoys in HTML pages and robots.txt that people never see (a hidden link,
+# a comment with a fake internal endpoint and API key, a honeypot form field, Disallow:
+# lines). Touching one is a trap hit: the IP is banned for [traps] ban_secs, its account
+# (header / cookie identifiers of [[operations]] and [[logins]]) too, and its /24 (IPv6 /64)
+# is challenged for as long. Only uncompressed pages get decoys. See docs/GATEWAY.md.
+[deception]
+enabled = false
+secret = ""                   # hex, ≥ 32 chars; empty = derived from the challenge key
+                              # (set one of them when several instances serve one site)
+max_body_bytes = 524288       # larger (or slower than 1 s) pages are streamed unchanged
+ban_accounts = true
+challenge_subnet = true
+challenge_fingerprint = false # needs client_ip.fingerprint_header; shared by whole browser builds
+
 # ---- HTTP protocol enforcement (OWASP CRS 911/920 ideas). Defaults shown.
 [protocol]
 enabled = true

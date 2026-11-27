@@ -60,6 +60,21 @@ enum Seen {
     Used(Instant),
 }
 
+/// An account as one operation or login identifies it: its definition and the hash of
+/// the identifier ([`Operations::credential_accounts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AccountKey {
+    pub definition: u64,
+    pub hash: u64,
+}
+
+impl AccountKey {
+    /// The short hash the decision log shows (`account=<8 hex digits>`).
+    pub fn short(&self) -> String {
+        format!("{:08x}", self.hash >> 32)
+    }
+}
+
 /// A failed check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpHit {
@@ -270,6 +285,28 @@ impl Operations {
 
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty() && self.logins.is_empty()
+    }
+
+    /// The accounts a request presents in a credential: the `header:` and `cookie:`
+    /// identifiers of every operation and login, whatever their route, each hashed as its
+    /// definition hashes it. Query, form and JSON identifiers are left out, because a
+    /// client can put anyone's account name in them.
+    pub fn credential_accounts(&self, parts: &Parts) -> Vec<AccountKey> {
+        let ops = (self.ops.iter()).filter_map(|op| Some((op.id, &op.name, op.account.as_ref()?)));
+        let logins = (self.logins.iter()).map(|l| (l.id, &l.name, &l.account));
+        let mut out: Vec<AccountKey> = Vec::new();
+        for (definition, name, field) in ops.chain(logins) {
+            if let Some(v) = field.credential(parts) {
+                let key = AccountKey {
+                    definition,
+                    hash: hash(name, &v),
+                };
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+        }
+        out
     }
 
     /// Checks a request. The returned ticket must be completed with the upstream

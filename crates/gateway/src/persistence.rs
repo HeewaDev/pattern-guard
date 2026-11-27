@@ -3,10 +3,13 @@
 //! Two files, so that one can't cost the other:
 //!
 //! - `path`: every live reputation entry of the sources the config produces (gateway
-//!   bans, CrowdSec, the configured feeds) with its expiry as Unix time, and the
-//!   challenge HMAC key, only when it was generated (no usable `challenge.secret`) and
-//!   challenges are enabled, so clearance cookies stay valid. A configured key is never
-//!   written. Small: about 80 bytes per entry.
+//!   bans, CrowdSec, the configured feeds) with its expiry as Unix time, the
+//!   `[deception]` marks (subnets and fingerprints challenged, accounts banned: hashes
+//!   only, as the gateway holds them), and the challenge HMAC key, only when it was
+//!   generated (no usable `challenge.secret`) and something uses it: challenges, so
+//!   clearance cookies stay valid, or `[deception]` without its own secret, so the
+//!   decoys stay the same. A configured key is never written. Small: about 80 bytes per
+//!   entry.
 //! - `<path>.engine`: the behavioural engine's snapshot (`pattern_guard::Snapshot`:
 //!   actor / client / subnet / route tables, route baselines, rule windows, cooldowns,
 //!   the clock). Large at full caps, and versioned on its own.
@@ -17,9 +20,10 @@
 //! can't be read or used: one warning line, the file is kept as `<file>.bad`, and only its
 //! part starts empty. A restored entry never gets more time than it had left at the save,
 //! and at most what its source can give (`bans.max_ban_secs`, a feed's `block_secs`,
-//! CrowdSec's year). Entries of sources the config doesn't produce are dropped (they
-//! would keep blocking with nothing to lift them), and so are malformed ones; every cap
-//! is re-applied.
+//! CrowdSec's year; a decoy mark, what a gateway ban can). Entries of sources the config
+//! doesn't produce are dropped (they would keep blocking with nothing to lift them), and
+//! so are decoy marks of a kind `[deception]` doesn't use now, and malformed ones; every
+//! cap is re-applied.
 //!
 //! **Save** every `interval_secs` (read again on every tick, so it follows reloads) and
 //! after the graceful shutdown, in `spawn_blocking`. The engine copies its tables a chunk
@@ -35,6 +39,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -47,9 +52,10 @@ use tokio::task::JoinHandle;
 use crate::challenge::{hex, unhex};
 use crate::config::{FeedKind, GatewayConfig};
 use crate::intel::{IntelAction, IntelEntry, IntelStore};
-use crate::ipnet::Cidr;
+use crate::ipnet::{Cidr, any_contains};
 use crate::policy::bans;
-use crate::state::State;
+use crate::policy::deception::{MarkKind, Marks, SavedMark};
+use crate::state::{Compiled, State};
 use crate::util::now_secs;
 
 /// Format of the `path` file (the engine file carries the engine's own version).
@@ -73,6 +79,21 @@ struct Persisted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     challenge_secret: Option<String>,
     intel: Vec<Reputation>,
+    /// Absent from files of builds without `[deception]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decoy_marks: Vec<DecoyMark>,
+}
+
+/// A `[deception]` mark (see `policy::deception::SavedMark`).
+#[derive(Serialize, Deserialize)]
+struct DecoyMark {
+    kind: MarkKind,
+    /// The subnet, or the hashes that identify a fingerprint or an account.
+    target: String,
+    /// The client whose touch left it (`/bans/unban` of it lifts the mark).
+    by: String,
+    /// Unix time.
+    expires: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -217,12 +238,16 @@ pub(crate) fn save(state: &State, path: &Path) -> Result<Saved, String> {
     let file = Persisted {
         format: FORMAT,
         saved_at: now_secs(),
-        challenge_secret: if c.cfg.challenge.enabled {
+        challenge_secret: if uses_challenge_key(&c) {
             c.challenger.generated_secret().map(hex)
         } else {
             None
         },
         intel: export_intel(&state.learned.intel),
+        decoy_marks: match &c.deception {
+            Some(_) => export_marks(&state.learned.decoy_marks),
+            None => Vec::new(),
+        },
     };
     // The small file (bans, reputation, the generated challenge key) first and on its own:
     // a disk too full or too slow for the large engine file must not cost it.
@@ -258,6 +283,19 @@ pub(crate) fn save(state: &State, path: &Path) -> Result<Saved, String> {
     }
 }
 
+/// Whether anything uses the challenge key: challenges, or the decoys of `[deception]`
+/// without a `deception.secret` (derived from it).
+fn uses_challenge_key(c: &Compiled) -> bool {
+    let decoys = (c.deception.as_ref()).is_some_and(|d| d.cfg.secret.is_empty());
+    c.cfg.challenge.enabled || decoys
+}
+
+/// `x` as Unix time, rounded up, so a restored entry never ends early.
+fn unix_expiry(x: Instant, now: Instant, now_unix: u64) -> u64 {
+    let left = x.saturating_duration_since(now);
+    now_unix + left.as_secs() + u64::from(left.subsec_nanos() > 0)
+}
+
 fn export_intel(store: &IntelStore) -> Vec<Reputation> {
     let (now, now_unix) = (Instant::now(), now_secs());
     store
@@ -271,11 +309,19 @@ fn export_intel(store: &IntelStore) -> Vec<Reputation> {
             },
             source: e.source,
             reason: e.reason,
-            // rounded up, so a restored entry never ends early
-            expires: e.expires.map(|x| {
-                let left = x.saturating_duration_since(now);
-                now_unix + left.as_secs() + u64::from(left.subsec_nanos() > 0)
-            }),
+            expires: e.expires.map(|x| unix_expiry(x, now, now_unix)),
+        })
+        .collect()
+}
+
+fn export_marks(marks: &Marks) -> Vec<DecoyMark> {
+    let (now, now_unix) = (Instant::now(), now_secs());
+    (marks.export(now).into_iter())
+        .map(|m| DecoyMark {
+            kind: m.kind,
+            target: m.target,
+            by: m.by.to_string(),
+            expires: unix_expiry(m.until, now, now_unix),
         })
         .collect()
 }
@@ -421,10 +467,9 @@ fn restore_intel(
             continue;
         }
         let left = match r.expires {
-            // what was left at the save, minus the time since: never more
-            Some(t) => match t.saturating_sub(saved_at).checked_sub(since) {
-                Some(left) if left > 0 => Some(left.min(max_secs)),
-                _ => {
+            Some(t) => match remaining(t, saved_at, since) {
+                Some(left) => Some(left.min(max_secs)),
+                None => {
                     n.expired += 1;
                     continue;
                 }
@@ -449,6 +494,65 @@ fn restore_intel(
             },
         );
         n.restored += 1;
+    }
+    n
+}
+
+/// What was left of an entry that ends at `expires` (Unix time) at the save, minus the
+/// time `since` the save: never more. `None` when that is nothing.
+fn remaining(expires: u64, saved_at: u64, since: u64) -> Option<u64> {
+    (expires.saturating_sub(saved_at).checked_sub(since)).filter(|&left| left > 0)
+}
+
+/// What restoring the decoy marks did.
+#[derive(Default)]
+struct MarkCounts {
+    restored: usize,
+    /// Expired, or of a kind `[deception]` doesn't use now.
+    dropped: usize,
+    /// Unparsable target or client.
+    invalid: usize,
+}
+
+/// Puts the `[deception]` marks of `saved` back: only of the kinds `[deception]` uses
+/// now, for at most what a gateway ban can last, and never a subnet mark left by a
+/// client that is now a trusted proxy (the touch would not have left it).
+fn restore_marks(c: &Compiled, marks: &Marks, saved: Vec<DecoyMark>, saved_at: u64) -> MarkCounts {
+    let mut n = MarkCounts::default();
+    let Some(d) = &c.deception else {
+        n.dropped = saved.len();
+        return n;
+    };
+    let (now, now_unix) = (Instant::now(), now_secs());
+    let since = now_unix.saturating_sub(saved_at);
+    let max_secs = source_limit(&c.cfg, bans::SOURCE).map_or(0, |(secs, _)| secs);
+    for m in saved {
+        let Ok(by) = m.by.parse::<IpAddr>() else {
+            n.invalid += 1;
+            continue;
+        };
+        let used = match m.kind {
+            MarkKind::Subnet => d.cfg.challenge_subnet && !any_contains(&c.trusted, by),
+            MarkKind::Fingerprint => d.cfg.challenge_fingerprint,
+            MarkKind::Account => d.cfg.ban_accounts,
+        };
+        let left = remaining(m.expires, saved_at, since).filter(|_| used);
+        let Some(left) = left else {
+            n.dropped += 1;
+            continue;
+        };
+        let until = now + Duration::from_secs(left.min(max_secs));
+        let (kind, target) = (m.kind, m.target);
+        if marks.restore(SavedMark {
+            kind,
+            target,
+            by,
+            until,
+        }) {
+            n.restored += 1;
+        } else {
+            n.invalid += 1;
+        }
     }
     n
 }
@@ -478,6 +582,11 @@ pub(crate) fn restore(state: &State, path: &Path) {
                     n.invalid
                 ));
             }
+            let marks = &state.learned.decoy_marks;
+            let m = restore_marks(&c, marks, saved.decoy_marks, saved.saved_at);
+            if m.invalid > 0 {
+                problems.push(format!("{} malformed decoy marks dropped", m.invalid));
+            }
             let key = match saved.challenge_secret.as_deref().map(unhex) {
                 None => "not saved",
                 Some(Some(k)) if k.len() >= 16 => {
@@ -492,8 +601,12 @@ pub(crate) fn restore(state: &State, path: &Path) {
                     "new"
                 }
             };
+            let marks = match c.deception {
+                Some(_) => format!(", {} decoy marks", m.restored),
+                None => String::new(),
+            };
             let what = format!(
-                "{} reputation entries ({} expired, {} of sources not configured dropped), clearance key {key}",
+                "{} reputation entries ({} expired, {} of sources not configured dropped){marks}, clearance key {key}",
                 n.restored, n.expired, n.unconfigured
             );
             if problems.is_empty() {
@@ -829,6 +942,97 @@ mod tests {
         let off = state("[challenge]\nenabled = false\n");
         save(&off, &path).unwrap();
         assert!(json(&path).get("challenge_secret").is_none());
+        // unless the decoys are derived from it
+        let own = format!("[deception]\nenabled = true\nsecret = \"{secret}\"\n");
+        save(
+            &state(&format!("[challenge]\nenabled = false\n{own}")),
+            &path,
+        )
+        .unwrap();
+        assert!(json(&path).get("challenge_secret").is_none());
+        let derived = "[challenge]\nenabled = false\n[deception]\nenabled = true\n";
+        save(&state(derived), &path).unwrap();
+        assert!(json(&path).get("challenge_secret").is_some());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn decoys_and_their_marks_survive_a_restart() {
+        let d = dir("deception");
+        let path = d.join("state.json");
+        // no deception.secret and challenges off: the decoys come from the generated key
+        let with = |deception: &str| {
+            format!(
+                "[challenge]\nenabled = false\n[bans]\nmax_ban_secs = 7200\n[[operations]]\nname = \"orders\"\npath = \"/api/orders\"\naccount = \"cookie:session\"\n[deception]\nenabled = true\n{deception}"
+            )
+        };
+        let on = &with("");
+        let link = |s: &State| {
+            let c = s.compiled();
+            (c.deception.as_ref().unwrap().decoys(&c.challenger).link).clone()
+        };
+        let marks = |s: &State| {
+            let mut m: Vec<(MarkKind, String, IpAddr)> = (s.learned.decoy_marks)
+                .export(Instant::now())
+                .into_iter()
+                .map(|m| (m.kind, m.target, m.by))
+                .collect();
+            m.sort_by(|a, b| a.1.cmp(&b.1));
+            m
+        };
+        let a = state(on);
+        let touch = hyper::Request::get(link(&a))
+            .header("cookie", "session=raw-session-token-1234")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let client = ip("203.0.113.7");
+        let c = a.compiled();
+        let hit = crate::policy::deception::check(&c, &a.learned, client, client, &touch, b"");
+        assert!(hit.touch.is_some());
+        let before = marks(&a);
+        assert_eq!(before.len(), 2, "subnet and account: {before:?}");
+        save(&a, &path).unwrap();
+        let file = String::from_utf8(fs::read(&path).unwrap()).unwrap();
+        assert!(!file.contains("raw-session-token"), "hashes only");
+
+        let b = state(on);
+        restore(&b, &path);
+        assert_eq!(link(&b), link(&a), "the same decoys after the restart");
+        assert_eq!(marks(&b), before);
+        assert!(b.learned.intel.lookup(client).is_some(), "and the IP ban");
+        // a mark lasts no longer than a gateway ban can
+        let until = (b.learned.decoy_marks.export(Instant::now()).iter())
+            .map(|m| m.until)
+            .max()
+            .unwrap();
+        assert!(until <= Instant::now() + Duration::from_secs(3600));
+
+        // only the kinds [deception] uses now
+        let b = state(&with("challenge_subnet = false\n"));
+        restore(&b, &path);
+        assert_eq!(marks(&b).len(), 1);
+        assert_eq!(marks(&b)[0].0, MarkKind::Account);
+        let b = state("[challenge]\nenabled = false\n");
+        restore(&b, &path);
+        assert!(b.learned.decoy_marks.is_empty());
+
+        // crafted entries: dropped, or cut to what a ban can last
+        let mut v = json(&path);
+        let far = now_secs() + 10 * 365 * 86_400;
+        v["decoy_marks"][0]["expires"] = Value::from(far);
+        v["decoy_marks"][1]["target"] = Value::from("10.0.0.0/8");
+        let mut bad = v["decoy_marks"][1].clone();
+        bad["by"] = Value::from("not an address");
+        v["decoy_marks"].as_array_mut().unwrap().push(bad);
+        fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+        let b = state(on);
+        restore(&b, &path);
+        let left = b.learned.decoy_marks.export(Instant::now());
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].until <= Instant::now() + Duration::from_secs(7200));
+        assert!(sibling(&path, ".bad").exists());
         let _ = fs::remove_dir_all(&d);
     }
 

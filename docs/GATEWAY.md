@@ -6,7 +6,7 @@ A reverse proxy that sits in front of any HTTP application and enforces its deci
 client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► your app
                                         │
    every request:  allow / deny / challenge lists · custom rules · country policy
-                   → protocol enforcement · honeypot traps · rate limits
+                   → protocol enforcement · honeypot traps and decoys · rate limits
                    → business operations (per-account budgets, allowed sources, replay protection)
                      · login protection (distributed brute force, credential stuffing)
                    → IP reputation (automatic bans, CrowdSec community blocklist, Suricata & Wazuh alerts)
@@ -15,7 +15,8 @@ client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► your ap
                      malicious uploads)
                    → behavioural ML (bots, scraping, credential stuffing, L7 floods)
                    → one decision: allow · delay · proof-of-work challenge · block (403 / 429 / 4xx)
-   every response: security headers · data-leak blocking
+   every response: security headers · data-leak blocking · decoys (hidden link, comment,
+                   honeypot field, robots.txt)
 ```
 
 ## Quick start
@@ -265,6 +266,133 @@ get 403 `challenge_required`.
 - Bans live in the reputation store as source `gateway:ban`, so they are enforced, expire
   on their own, and are logged like CrowdSec decisions.
 - On the admin port: `GET /bans` lists bans and `POST /bans/unban?ip=…` lifts one.
+
+## Deception
+
+`[deception]` (opt-in) puts decoys into your pages that a person never sees and an attacker
+reading the page source can't resist: an autonomous agent, a scanner, a form-filling bot.
+Touching one is near-certain proof of an attacker.
+
+```toml
+[deception]
+enabled = true
+# secret = "…"              # hex, ≥ 32 characters; default: derived from the challenge key
+# max_body_bytes = 524288   # larger HTML pages are streamed unchanged
+# ban_accounts = true       # also ban the account ([[operations]] / [[logins]] header or cookie)
+# challenge_subnet = true   # challenge the client's /24 (IPv6 /64) for as long
+# challenge_fingerprint = false
+```
+
+| Decoy | Where | A touch is |
+|---|---|---|
+| Hidden link to an admin-looking route (`/staff/reports/4f1c2a9e`) | before `</body>` of HTML pages | a request to it (any method, encoding or case) |
+| Comment naming an internal API endpoint and an API key (`<!-- internal endpoint /api/private/billing/7e3f01ab, auth: Bearer key_live_… -->`) | next to the link | a request to the endpoint, or the key anywhere in a header (also inside `Authorization: Basic`), the target or the body |
+| Honeypot field (`<input name="website_2f9c" form="…" hidden …>`) | before `</form>` of same-origin POST forms | the field sent with a non-empty value (form, multipart, JSON or query) |
+| `Disallow:` lines: the two routes above and two more (`/backup-3f9a1c/`) | robots.txt | a request to any of them |
+
+**Per deployment.** Every route, word, key and field name is derived with HMAC-SHA-256
+from `deception.secret`, or from the challenge key when it is empty. They look like an
+ordinary site's routes and keys, differ from site to site (nothing to fingerprint), and
+stay the same across reloads (unless the secret or the challenge key changes). Across
+restarts too when either secret is set, or with [`[persistence]`](#persistence), which
+then saves the generated challenge key (also when challenges are off). With neither, the
+random per-process key gives new decoys on every restart. The markup around them (the
+`hidden` attributes) is the same everywhere, so a tool that knows Pattern-Guard could
+still learn to skip them. When several instances serve one site, set `deception.secret`
+(or `challenge.secret`) to the same value on all of them, or a page from one instance
+would carry decoys the others don't know.
+
+**A touch** is handled as a trap hit: layer `trap`, reason `trap:decoy:<kind>` (`link`,
+`endpoint`, `robots`, `key`, `field`), and the client IP is banned at once for
+`[traps] ban_secs`, escalating like `[bans]` (ban reason `decoy <kind>` in `/bans`). For as
+long as that ban:
+
+- the **account** is banned too (blocked, layer `reputation`, reason
+  `gateway:decoy: account=<hash>`) when the request carried an identity that an
+  `[[operations]]` or `[[logins]]` entry reads from a **header or cookie** (a session or a
+  token the client must hold), hashed as that entry hashes it. Identities from a query,
+  form or JSON field are never used: anyone can type someone else's user name there, and
+  lock them out;
+- the client's **subnet** (/24, IPv6 /64) is **challenged**, not blocked (reason
+  `gateway:decoy: subnet …`): other people share it, and a person passes the challenge
+  once. Not when the client is itself a trusted proxy, and not while `challenge.enabled =
+  false` (it would block the neighbours);
+- with `challenge_fingerprint = true`, every client with the same
+  `client_ip.fingerprint_header` value is challenged, but only when that header came from
+  a trusted proxy (the TLS terminator that computes it). Off by default: a JA3/JA4 value
+  is shared by everyone on the same browser or app build, so one agent would challenge all
+  of them, and an API or mobile client can't solve a challenge.
+
+Like traps, a touch records the bans in detect mode too (they show up in `/bans` and are
+enforced once you switch to prevent mode). Decoys are injected in both modes.
+`POST /bans/unban?ip=…` also lifts the subnet, fingerprint and account marks that this
+client's touches left. The marks are bounded (100 000 per kind) and, with
+`[persistence]`, saved with the bans (hashes only, as held in memory) and restored for
+what is left of them.
+
+**Injection never breaks a page.**
+- No script and no inline style: a Content-Security-Policy stays intact. The elements are
+  hidden with the `hidden` attribute plus `aria-hidden="true"` and `tabindex="-1"` (so screen
+  readers and keyboards skip them); the link has `rel="nofollow"`, the field
+  `autocomplete="off"`.
+- The field names a form id that doesn't exist, so browsers never submit it (and an
+  application that rejects unknown fields never sees it); only a client that builds the
+  request from the markup does.
+- Forms get a field only when they POST to this site (no `action`, or a relative one):
+  a form posting to a payment provider is left alone.
+- Only real markup is changed: never inside a comment, a tag or attribute value,
+  `<script>`, `<style>`, `<textarea>`, `<title>` or another raw-text element. A page that is
+  malformed where it matters (an unterminated tag, comment or script), not UTF-8,
+  containing NUL bytes, declaring another charset, or carrying a body digest, is left as it
+  is. A page without `</body>` gets the link at its end only if it is a whole document;
+  fragments get only form fields.
+- Pages of client-hydrated apps (React / Next.js, Vue / Nuxt, Svelte, Angular, Remix,
+  Gatsby, Qwik, Solid, Inertia; recognised by their markers) are left alone: an extra
+  element in hydrated markup makes the framework discard it or report a mismatch.
+- Pages with speculation rules (`<script type="speculationrules">` or a
+  `Speculation-Rules` header) get no hidden link, only the comment and the fields: eager
+  rules make the browser prefetch or prerender every matching link, the hidden one too,
+  which would ban every visitor. Rules a CDN adds after the gateway are invisible to it:
+  if yours does, keep their eagerness at `conservative` or `moderate` (hover or press,
+  which a hidden link never gets).
+- Only `200 text/html` responses that aren't compressed (any `Content-Encoding`), partial
+  (`Content-Range`), answers to `HEAD`, downloads (`Content-Disposition: attachment`) or
+  marked `Cache-Control: no-transform` (the way to exclude a page). A page is buffered until it ends, at most
+  `max_body_bytes` and one second; a longer or slower one (a streamed page) is passed on
+  unchanged, the buffered part first. `Content-Length` is set to the new length, and a
+  strong `ETag` becomes weak. JSON, images and every other type are never touched.
+- Decoys go in after `[response_inspection]`, so a decoy key never looks like a leak.
+
+**robots.txt.** The gateway asks your application for `/robots.txt` without compression,
+then adds the decoy routes as `Disallow:` lines to every `User-agent` group (a crawler
+follows only the most specific group that names it) and adds a `User-agent: *` group if
+there is none. When your application has none (404 / 410, or the HTML page an app serves
+for every path), the gateway serves a minimal one. Listing the hidden link there keeps
+search engines, which may follow `nofollow` links, away from it.
+
+**Compression.** Compressed pages are never changed, so decoys only appear when your
+application sends HTML uncompressed: compress in the TLS terminator in front of the
+gateway instead.
+
+**False positives to know about.**
+- Crawlers that ignore robots.txt (the Internet Archive's, some SEO tools) and link
+  checkers or browser extensions that fetch every link of a page touch the hidden link or a
+  robots.txt route and are banned. Add the ones you want to `access.allow`.
+- Search engines cache robots.txt for up to a day: right after you enable deception, a
+  crawler that still has the old file may follow the hidden link. Enable it in detect mode
+  first and look at `/bans` before switching to prevent mode.
+- A site stylesheet that overrides the `hidden` attribute (`a { display: inline }` beats
+  `[hidden]`) makes the link visible; a person who clicks it is banned. Test your pages.
+- Text browsers that ignore `hidden` (lynx) show the link.
+- The subnet challenge reaches everyone in the /24 (a campus, an office, a mobile carrier's
+  NAT, a cloud provider's range) for the length of the ban. People pass it once each, but
+  API clients, apps and scripts can't solve it: they are refused (`challenge_required`)
+  until the ban ends. On API-heavy sites set `challenge_subnet = false`, or put partners in
+  `access.allow`.
+
+Metrics: `pattern_guard_decoys_injected_total{response="html|robots_txt"}` and
+`pattern_guard_decoy_touches_total{decoy="…"}`; touches also count in
+`pattern_guard_blocked_total{layer="trap"}`.
 
 ## Protocol enforcement
 
@@ -541,8 +669,9 @@ interval_secs = 300                          # 0 = only at a graceful shutdown; 
 | Kept | Not kept (starts empty) |
 |---|---|
 | Behavioural engine: actor, client, subnet and route tables (baselines), rule windows, cooldowns | Rate-limit buckets |
-| Reputation: gateway bans (traps, repeat offenders), CrowdSec, Suricata and Wazuh entries, with their expiry | The escalation history of `[bans]` (the next ban of a repeat offender is a first one) |
-| The challenge key, **only** when it was generated (no `challenge.secret`): clearance cookies stay valid, also across later reloads | Operation and login caches, the API inventory |
+| Reputation: gateway bans (traps, repeat offenders, decoys), CrowdSec, Suricata and Wazuh entries, with their expiry | The escalation history of `[bans]` (the next ban of a repeat offender is a first one) |
+| `[deception]` marks: subnets and fingerprints challenged, accounts banned (hashes only) | Operation and login caches, the API inventory |
+| The challenge key, **only** when it was generated (no `challenge.secret`): clearance cookies stay valid, also across later reloads. Also with challenges off when `[deception]` derives its decoys from it (no `deception.secret`), so they stay the same | |
 
 - **Two files.** `path` holds the reputation and the challenge key (about 80 bytes per
   entry); `<path>.engine` holds the behavioural engine. Each is read on its own, so a
@@ -572,6 +701,8 @@ interval_secs = 300                          # 0 = only at a graceful shutdown; 
   and `/bans/unban` can't lift them, so they are dropped (counted in the log line). A
   gateway ban must name one host (an address, or the `/64` of merged IPv6 bans) and must
   expire; reasons are cut at 512 bytes; malformed entries are dropped with a warning.
+  Decoy marks come back only for the kinds `[deception]` uses now (`challenge_subnet`,
+  `challenge_fingerprint`, `ban_accounts`), for at most `bans.max_ban_secs`.
 - **Time.** An entry never gets more time than it had left at the save, minus the time
   since (a clock that is now behind gives none back), and at most what its source can give:
   `bans.max_ban_secs` (or `ban_secs` / `traps.ban_secs` if longer), the feed's
@@ -597,10 +728,10 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
 
 | Path | |
 |---|---|
-| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`) |
+| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), decoys injected and touched |
 | `/healthz` | `ok` |
 | `/inventory` | API discovery: every route template seen (`GET /api/items/{n}`), with volume, block count, status codes, first/last seen. At most 10 000 routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |
-| `/bans` | Active automatic and trap bans: IP (or `/64`, see below), reason, seconds left; soonest-expiring first |
+| `/bans` | Active automatic, trap and decoy bans: IP (or `/64`, see below), reason, seconds left; soonest-expiring first |
 | `POST /bans/unban?ip=…` | Lift a ban. A merged IPv6 ban is lifted as its `/64` (`?ip=2001:db8:1:2::/64`) |
 
 Gateway bans are capped by `limits.max_bans` (default 100 000; the ban closest to expiry
@@ -629,7 +760,9 @@ attacker-sized value:
 |---|---|---|
 | Request bodies being buffered | `limits.max_buffered_body_bytes` in total (default 256 MiB), `max_body_bytes` each | the body bytes received so far |
 | Rate-limit buckets | 200 000 (least recently used evicted) | fixed: keyed by a keyed 64-bit hash of the IP, route or header value, never the value itself |
-| Reputation store: gateway bans (traps, repeat offenders) | `limits.max_bans` (default 100 000); the ban closest to expiry is dropped; IPv6 bans of one `/64` merged after 16 | ~350 bytes; 100 000 bans plus the offender history ≈ 50 MiB |
+| Reputation store: gateway bans (traps, decoys, repeat offenders) | `limits.max_bans` (default 100 000); the ban closest to expiry is dropped; IPv6 bans of one `/64` merged after 16 | ~350 bytes; 100 000 bans plus the offender history ≈ 50 MiB |
+| Decoy marks: subnets, fingerprints and accounts touched (`[deception]`) | 100 000 per table (least recently used evicted; expired marks dropped when met) | fixed: a /24 or /64 prefix, or a 64-bit hash, and an expiry |
+| HTML pages and robots.txt being rewritten (`[deception]`) | `deception.max_body_bytes` each (default 512 KiB), for at most one second | the response body |
 | Reputation store: each external source (every CrowdSec origin, Suricata, Wazuh) | `limits.max_intel_entries_per_source` (default 500 000); the source's entry closest to expiry is dropped, entries without expiry last | ~350 bytes (≈ 170 MiB for a full source) |
 | API inventory | 10 000 routes (new routes are ignored once full) | method + template, cut at 512 bytes; `[protocol]` rejects are not recorded; `/inventory` copies the table under its lock and serialises it afterwards |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |

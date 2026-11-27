@@ -7,6 +7,7 @@
 //! lines (an LLM agent, a browser automation script).
 
 pub mod adaptive;
+pub mod crawl;
 pub mod encode;
 pub mod external;
 pub mod mutate;

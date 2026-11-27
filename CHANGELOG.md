@@ -39,6 +39,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Deception** (`[deception]`, opt-in): decoys in HTML pages and robots.txt that people never
+  see and attackers reading the page source do: a hidden link to an admin-looking route, an
+  HTML comment with a fake internal API endpoint and API key, a honeypot field in
+  same-origin POST forms (it names a form that doesn't exist, so browsers never submit it),
+  and `Disallow:` lines in every robots.txt group (a minimal robots.txt when the app has
+  none). Values are derived per deployment with HMAC from `deception.secret` or the
+  challenge key. A touch (a decoy route, the key anywhere in the request, a filled field) is
+  a trap hit, layer `trap`, reason `trap:decoy:<kind>`: the IP is banned (also recorded in
+  detect mode), and for as long the account is banned when a `[[operations]]` /
+  `[[logins]]` header or cookie identifier identifies it, the /24 (IPv6 /64) is challenged
+  and, opt-in, the `client_ip.fingerprint_header` value from a trusted proxy too (reasons
+  `gateway:decoy: …`, layer `reputation`). Injection skips compressed, partial, large
+  (`max_body_bytes`, default 512 KiB) or slow (1 s) responses, downloads and
+  `Cache-Control: no-transform` responses, non-UTF-8 pages, raw-text elements and
+  comments, client-hydrated apps, and forms posting elsewhere, and leaves the link out of
+  pages with speculation rules (eager prefetching would follow it); it fixes
+  `Content-Length` and weakens a strong `ETag`. With `[persistence]`, the marks are saved
+  and restored with the bans (hashes only), and a generated challenge key is saved
+  whenever the decoys derive from it (also with challenges off), so they stay the same
+  across restarts. New metrics `pattern_guard_decoys_injected_total{response}` and
+  `pattern_guard_decoy_touches_total{decoy}`; new library API `Operations::credential_accounts`,
+  `Challenger::derive` and `Marks::export` / `Marks::restore`. Red-team harness: new `agent` and `agent-rotating` scenarios (an
+  attacker that reads robots.txt, links, comments and forms like an autonomous agent and
+  solves proof-of-work), an orders operation keyed by the customer's token, and decoys on in
+  its `gateway.toml`.
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit
   now sets `ExecReload`), or with `pattern_guard_gateway::reload` / `reload_from_path`.
   The whole config, the engine config and its model are validated and compiled before

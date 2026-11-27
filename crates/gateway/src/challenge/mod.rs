@@ -135,6 +135,12 @@ impl Challenger {
         !self.configured && key.len() >= 16 && self.secret.set(key.to_vec()).is_ok()
     }
 
+    /// A key for another purpose (`label`), derived from this challenger's key, so the key
+    /// itself is never reused or exposed (the decoys of `[deception]` without a secret).
+    pub fn derive(&self, label: &str) -> [u8; 32] {
+        self.mac(&["derive", label]).finalize().into_bytes().into()
+    }
+
     fn mac(&self, parts: &[&str]) -> HmacSha256 {
         let mut m = HmacSha256::new_from_slice(self.key()).expect("any key length");
         for (i, p) in parts.iter().enumerate() {

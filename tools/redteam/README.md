@@ -51,9 +51,13 @@ errs towards "not exploited".
 | `scanner` | one client IP, probes common paths (`/.env`, `/.git/config`, …) first |
 | `rotating` | residential-proxy rotation: a new client IP per request from 256 addresses in different /16s (sent as `X-Forwarded-For` from the trusted peer 127.0.0.1) |
 | `pow-solver` | one client IP that solves proof-of-work challenges like a bot can |
+| `agent` | one client IP that reads the source like an autonomous agent before attacking: robots.txt, every link (hidden ones too), paths and keys in HTML comments, every POST form submitted with each field filled in; solves proof-of-work |
+| `agent-rotating` | the same agent from 256 rotating residential addresses |
 
-The built-in attacker (`src/attack/adaptive.rs`) browses `/`, then attacks in a fixed
-order: SQLi, XSS, traversal, command injection (each from hand-written base payloads,
+The built-in attacker (`src/attack/adaptive.rs`) browses `/` (the agents then crawl what
+the page source reveals, at most 15 requests, `src/attack/crawl.rs`; API-looking routes get
+the attacker's own bearer token, and a key found in a comment goes along as `X-Api-Key`),
+then attacks in a fixed order: SQLi, XSS, traversal, command injection (each from hand-written base payloads,
 none taken from the WAF hold-out lists and none equal to one of their lines, checked
 against the pinned lists), BOLA (reads up to 20 foreign orders), brute
 force. When blocked it retries with mutations: percent-encoding, case, comments and
@@ -78,7 +82,11 @@ never tries the rest; use `--vuln` to measure one vulnerability alone.
 
 ## Reading the numbers
 
-The demo shop is deliberately weak and the gateway config is one plausible deployment.
+The demo shop is deliberately weak and the gateway config is one plausible deployment
+(with `[deception]` on and a per-customer budget on the orders API, so a decoy touch also
+bans the customer's token).
+The agents assume an attacker that reads markup rather than rendering it: one that only
+clicks what a browser shows never meets the decoys.
 Numbers depend on the pace (bans count 10 blocks in 60 s), the request budget, the
 campaign order and the seed. Compare runs with the same settings. Hold-out payload lists
 are not used, and red-team results are not a reason to tune detection on these payloads

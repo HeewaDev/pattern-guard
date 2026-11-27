@@ -57,6 +57,18 @@ impl Field {
         }
     }
 
+    /// The value of a credential identifier (`header:` or `cookie:`: a token or session
+    /// the client has to hold). `None` for query, form and JSON identifiers, in which a
+    /// client can name anyone's account.
+    pub(super) fn credential(&self, parts: &Parts) -> Option<String> {
+        match self {
+            Field::Header(_) | Field::Cookie(_) => {
+                self.extract(parts, &Body::new(&[], parts, Vec::new()))
+            }
+            Field::Query(_) | Field::Form(_) | Field::Json(_) => None,
+        }
+    }
+
     pub(super) fn extract(&self, parts: &Parts, body: &Body<'_>) -> Option<String> {
         let v = match self {
             Field::Header(h) => parts.headers.get(h)?.to_str().ok()?.to_string(),

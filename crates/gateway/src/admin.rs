@@ -42,6 +42,8 @@ fn unban(state: &State, query: &str) -> (&'static str, String, StatusCode) {
     match ip {
         Some(c) => {
             state.learned.intel.remove(c, policy::bans::SOURCE);
+            // and the subnet, fingerprint and account marks its decoy touches left
+            state.learned.decoy_marks.forget(&c);
             (
                 "application/json",
                 serde_json::json!({ "unbanned": c.to_string() }).to_string(),

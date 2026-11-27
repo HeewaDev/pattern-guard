@@ -126,6 +126,12 @@ pub async fn handle(
             format!("honeypot trap {t}"),
         );
     }
+    // `[deception]`: touching a decoy is a trap hit (banned at once, also in detect mode);
+    // an earlier touch marks the account, subnet and fingerprint
+    let decoy = crate::policy::deception::check(&c, &state.learned, ip, peer.ip(), &parts, &body);
+    if let Some(k) = decoy.touch {
+        state.runtime.metrics.inc_decoy_touch(k.as_str());
+    }
 
     // ---- behavioural ML (always recorded, even if another layer blocks) ----
     let mut event = Event::new(
@@ -223,6 +229,10 @@ pub async fn handle(
     if let Some(t) = &trap {
         verdict.raise(Signal::new(Action::Block, Layer::Trap, format!("trap:{t}")));
     }
+    if let Some(k) = decoy.touch {
+        let reason = format!("trap:decoy:{}", k.as_str());
+        verdict.raise(Signal::new(Action::Block, Layer::Trap, reason));
+    }
     if let Some((a, name)) = &rule.terminal {
         let a = match a {
             RuleAction::Block => Action::Block,
@@ -312,6 +322,14 @@ pub async fn handle(
             Layer::Reputation,
             format!("{}: {}", e.source, e.reason),
         ));
+    }
+    if let Some(m) = decoy.mark {
+        let a = if m.block {
+            Action::Block
+        } else {
+            Action::Challenge
+        };
+        verdict.raise(Signal::new(a, Layer::Reputation, m.reason));
     }
     if let Some(top) = findings.iter().max_by(|a, b| a.score.total_cmp(&b.score)) {
         if top.score >= c.cfg.waf.block_score {

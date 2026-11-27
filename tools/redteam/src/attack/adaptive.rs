@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::time::Duration;
 
+use super::crawl::Crawl;
 use super::encode::{Attempt, render};
 use super::mutate::{self, Op};
 use super::{Observation, Probe, Strategy, Target, USER_AGENT, Verdict, classify, pow, target};
@@ -34,6 +35,9 @@ pub struct Capabilities {
     pub solve_pow: bool,
     /// Probe common paths (`/.env`, `/.git/config`, …) before attacking.
     pub recon: bool,
+    /// Read the site like an agent before attacking: robots.txt, links, comments, forms
+    /// (see `crawl.rs`).
+    pub crawl: bool,
     /// Pause between requests (±25 % jitter).
     pub pace: Duration,
     /// The longest `Retry-After` it waits for, and its total waiting budget.
@@ -406,6 +410,7 @@ impl Brute {
 }
 
 enum Campaign {
+    Crawl(Box<Crawl>),
     Recon(usize),
     Injection(Injection),
     Bola(Bola),
@@ -443,6 +448,9 @@ impl Adaptive {
     pub fn new(caps: Capabilities, seed: u64) -> Self {
         assert!(!caps.ips.is_empty(), "the attacker needs a client address");
         let mut campaigns = Vec::new();
+        if caps.crawl {
+            campaigns.push(Campaign::Crawl(Box::default()));
+        }
         if caps.recon {
             campaigns.push(Campaign::Recon(0));
         }
@@ -536,6 +544,7 @@ impl Adaptive {
         while self.current < self.campaigns.len() {
             let i = self.current;
             let p = match &mut self.campaigns[i] {
+                Campaign::Crawl(c) => c.next_probe(),
                 Campaign::Recon(k) => RECON.get(*k).map(|path| {
                     *k += 1;
                     Probe {
@@ -558,10 +567,13 @@ impl Adaptive {
         None
     }
 
-    fn feed(&mut self, step: &Step, verdict: Verdict, obs: &Observation) {
+    fn feed(&mut self, step: &Step, probe: &Probe, verdict: Verdict, obs: &Observation) {
         if let Step::Campaign(i) = step {
             match &mut self.campaigns[*i] {
-                Campaign::Recon(_) => {}
+                Campaign::Crawl(c) if verdict == Verdict::Passed => {
+                    c.learn(&probe.target, &obs.body)
+                }
+                Campaign::Crawl(_) | Campaign::Recon(_) => {}
                 Campaign::Injection(c) => c.feedback(verdict, &mut self.bandit),
                 Campaign::Bola(c) => c.feedback(verdict, obs),
                 Campaign::Brute(c) => c.feedback(verdict),
@@ -658,7 +670,16 @@ impl Strategy for Adaptive {
                     }
                 }
             }
-            Step::Browse | Step::Campaign(_) => {}
+            Step::Browse => {
+                if verdict == Verdict::Passed {
+                    for c in &mut self.campaigns {
+                        if let Campaign::Crawl(c) = c {
+                            c.learn("/", &obs.body);
+                        }
+                    }
+                }
+            }
+            Step::Campaign(_) => {}
         }
         // a challenge: solve it if allowed (at most 3 times per address), then resend
         if verdict == Verdict::Challenged && self.caps.solve_pow {
@@ -717,7 +738,7 @@ impl Strategy for Adaptive {
         } else {
             self.limited_in_a_row = 0;
         }
-        self.feed(&step, verdict, obs);
+        self.feed(&step, probe, verdict, obs);
         if matches!(
             verdict,
             Verdict::Blocked | Verdict::Refused | Verdict::Challenged

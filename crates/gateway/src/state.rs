@@ -39,6 +39,7 @@ use crate::observability::eventlog::EventLog;
 use crate::observability::inventory::Inventory;
 use crate::observability::metrics::Metrics;
 use crate::policy::bans::{self, Bans, Offenders};
+use crate::policy::deception::{Deception, Marks};
 use crate::policy::operations::{OperationCaches, Operations};
 use crate::policy::protocol::Protocol;
 use crate::policy::rate_limit::{Buckets, Limits};
@@ -102,6 +103,8 @@ pub struct Compiled {
     pub leaks: Option<LeakInspector>,
     pub geo_db: Option<GeoDb>,
     pub geo_policy: GeoPolicy,
+    /// `[deception]`; `None` when off.
+    pub deception: Option<Deception>,
 }
 
 impl Compiled {
@@ -145,6 +148,7 @@ impl Compiled {
             leaks: LeakInspector::new(&cfg.response_inspection),
             geo_db,
             geo_policy: GeoPolicy::new(&cfg.geo),
+            deception: Deception::compile(&cfg.deception),
             cfg,
         })
     }
@@ -160,6 +164,8 @@ pub struct Learned {
     pub rate_buckets: Buckets,
     pub operations: OperationCaches,
     pub inventory: Inventory,
+    /// Subnets, fingerprints and accounts marked by a decoy touch.
+    pub decoy_marks: Marks,
 }
 
 impl Learned {
@@ -176,6 +182,7 @@ impl Learned {
             rate_buckets: Buckets::default(),
             operations: OperationCaches::default(),
             inventory: Inventory::default(),
+            decoy_marks: Marks::default(),
         }
     }
 }

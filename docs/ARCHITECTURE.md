@@ -69,7 +69,7 @@ buffer body (≤ max_body_bytes, else 413)
    │
    ▼
 0. gatekeeper policy: custom rules · country policy · protocol enforcement ·
-   honeypot traps (→ immediate ban) · rate limits (→ 429) ·
+   honeypot traps and decoy touches (→ immediate ban) · rate limits (→ 429) ·
    business operations: account budget (→ 429), source (→ 403), replay (→ 409) ·
    logins: account locked / credential stuffing (→ 429)
 1. behavioural ML    guard.assess(event)          → risk, bot score, Allow/Warn/Delay/Challenge/Block

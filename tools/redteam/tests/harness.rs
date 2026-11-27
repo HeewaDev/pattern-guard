@@ -78,3 +78,17 @@ async fn an_external_attacker_speaks_json_lines() {
     assert_eq!(r.stop, "done: one shot");
     assert!(r.strategy.starts_with("external"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_reading_the_page_source_meets_the_decoys() {
+    let r = harness::run(&scenario("agent"), &fast(), true)
+        .await
+        .unwrap();
+    let ban = r.first_ban.as_ref().expect("a decoy bans the agent");
+    assert!(ban.reason.starts_with("decoy "), "{}", ban.reason);
+    assert!(
+        r.blocked_by_layer.contains_key("trap"),
+        "{:?}",
+        r.blocked_by_layer
+    );
+}

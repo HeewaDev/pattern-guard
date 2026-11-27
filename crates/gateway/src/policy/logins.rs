@@ -23,7 +23,7 @@ const MAX_ACCOUNTS_TRACKED: usize = 256;
 pub(super) struct Login {
     /// Which counters are this login's (stable across reloads).
     pub(super) id: u64,
-    name: String,
+    pub(super) name: String,
     pub(super) route: Route,
     pub(super) account: Field,
     failure_statuses: Vec<u16>,

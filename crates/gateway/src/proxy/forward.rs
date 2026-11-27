@@ -18,6 +18,7 @@ use super::Body;
 use super::client_ip::forwarding_chain;
 use super::responses::{full, respond};
 use crate::config::{LeakAction, Mode};
+use crate::hardening::decoys::inject;
 use crate::hardening::leaks::LeakInspector;
 use crate::state::{Compiled, State};
 use crate::util::header_str;
@@ -84,10 +85,17 @@ pub(super) async fn forward(
         }
     };
     let html = header_str(&parts.headers, "accept").is_some_and(|a| a.contains("text/html"));
+    // `[deception]` rewrites some responses: it needs to know which request they answer
+    let decoys =
+        (c.deception.as_ref()).map(|d| (d, parts.method.clone(), parts.uri.path().to_string()));
     // From the headers as received: `Connection` may name the client-IP header.
     let chain = forwarding_chain(c, peer, &parts.headers);
     let mut headers = parts.headers;
     strip_hop_by_hop(&mut headers);
+    if decoys.as_ref().is_some_and(|(_, _, p)| p == "/robots.txt") {
+        // uncompressed, so the decoy lines can be added (robots.txt is small)
+        headers.remove(header::ACCEPT_ENCODING);
+    }
     // Never trust client-supplied copies of our own headers.
     let ours: Vec<HeaderName> = headers
         .keys()
@@ -147,9 +155,23 @@ pub(super) async fn forward(
             let (mut rp, b) = resp.into_parts();
             strip_hop_by_hop(&mut rp.headers);
             c.security_headers.apply(&mut rp.headers);
-            match c.leaks.as_ref().filter(|l| l.should_inspect(&rp.headers)) {
-                None => (Response::from_parts(rp, b.boxed()), status, None),
-                Some(insp) => inspect_response(state, c, insp, rp, b, status, html, id).await,
+            let (resp, status, leak) =
+                match c.leaks.as_ref().filter(|l| l.should_inspect(&rp.headers)) {
+                    None => (Response::from_parts(rp, b.boxed()), status, None),
+                    Some(insp) => inspect_response(state, c, insp, rp, b, status, html, id).await,
+                };
+            match decoys {
+                // after leak inspection, so a decoy can't look like a leak
+                Some((d, method, path)) if !leak.is_some_and(|(_, blocked)| blocked) => {
+                    let decoys = d.decoys(&c.challenger);
+                    let max = d.cfg.max_body_bytes;
+                    let metrics = &state.runtime.metrics;
+                    let resp = inject(decoys, max, &method, &path, resp, metrics).await;
+                    // a robots.txt the app doesn't have is served (200)
+                    let status = resp.status().as_u16();
+                    (resp, status, leak)
+                }
+                _ => (resp, status, leak),
             }
         }
         Ok(Err(e)) => {
