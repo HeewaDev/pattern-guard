@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 pattern-guard-gateway = { path = "../../crates/gateway" }
+# the traffic simulator, for the `discovery` coverage run
+pattern-guard-eval = { path = "../eval" }
 tokio.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

@@ -104,6 +104,39 @@ pub struct GatewayConfig {
     /// How an enforced block is answered (see docs/GATEWAY.md#block-responses).
     #[serde(default)]
     pub block_response: BlockResponseConfig,
+    /// API discovery against the application's OpenAPI description (see
+    /// docs/GATEWAY.md#api-discovery).
+    #[serde(default)]
+    pub api: ApiConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiConfig {
+    /// OpenAPI 3.x or Swagger 2.0 document (JSON or YAML) of the upstream API. Relative
+    /// to this file; read again on reload. Unset: no shadow or zombie APIs.
+    #[serde(default)]
+    pub spec: Option<PathBuf>,
+    /// Days a documented operation may go unused before it is reported as a zombie API.
+    #[serde(default = "d_zombie_days")]
+    pub zombie_after_days: u64,
+    /// Clean requests a route needs before a parameter it hasn't carried is reported as
+    /// an API change (where the spec doesn't declare the route's parameters).
+    #[serde(default = "d_learn_requests")]
+    pub learn_requests: u64,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_zombie_days() -> u64 {
+    30
+}
+fn d_learn_requests() -> u64 {
+    100
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1038,6 +1071,11 @@ impl GatewayConfig {
                 c.persistence.path = Some(dir.join(p));
             }
         }
+        if let (Some(p), Some(dir)) = (&c.api.spec, path.parent()) {
+            if p.is_relative() {
+                c.api.spec = Some(dir.join(p));
+            }
+        }
         Ok(c)
     }
 
@@ -1106,6 +1144,11 @@ impl GatewayConfig {
             return Err(format!(
                 "persistence.interval_secs must be 0 (save at shutdown only) or at least {MIN_PERSIST_INTERVAL_SECS}"
             ));
+        }
+        if !(1..=3650).contains(&self.api.zombie_after_days) || self.api.learn_requests == 0 {
+            return Err(
+                "api: zombie_after_days must be 1 to 3650 and learn_requests at least 1".into(),
+            );
         }
         if self.challenge.difficulty > 28 {
             return Err(
@@ -1349,6 +1392,33 @@ mod tests {
         .unwrap();
         let c = GatewayConfig::load(&file).unwrap();
         assert_eq!(c.persistence.path, Some(dir.join("state.json")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn api() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        assert_eq!(
+            (c.api.spec, c.api.zombie_after_days, c.api.learn_requests),
+            (None, 30, 100)
+        );
+        let cfg = |s: &str| {
+            GatewayConfig::from_toml_str(&format!("upstream = \"http://x\"\n[api]\n{s}\n"))
+        };
+        assert!(cfg("spec = \"openapi.yaml\"\nzombie_after_days = 7").is_ok());
+        assert!(cfg("zombie_after_days = 0").is_err());
+        assert!(cfg("learn_requests = 0").is_err());
+        assert!(cfg("specs = \"x\"").is_err(), "unknown keys are refused");
+        let dir = std::env::temp_dir().join(format!("pg-cfg-api-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("gateway.toml");
+        std::fs::write(
+            &file,
+            "upstream = \"http://x\"\n[api]\nspec = \"openapi.json\"\n",
+        )
+        .unwrap();
+        let c = GatewayConfig::load(&file).unwrap();
+        assert_eq!(c.api.spec, Some(dir.join("openapi.json")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

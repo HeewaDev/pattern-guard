@@ -13,8 +13,8 @@ learning layers.
 | `lib.rs` | `build_state` (compiles everything once), `start_background` (tasks), `run` / `run_until`; re-exports `serve` |
 | `server.rs` | `serve`: accept loop, per-IP connection cap (`Slot`), header-read timeout, one task per connection |
 | `shutdown.rs` | Graceful shutdown: SIGTERM / SIGINT, `Drain` and its `Token`s (stop accepting, finish requests in progress, close the rest at the grace deadline), decision-log flush, last state save |
-| `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`) and of the engine snapshot (`<path>.engine`), each atomic with mode 0600 |
-| `admin.rs` | Admin server: `/metrics`, `/healthz`, `/inventory`, `/bans`, `POST /bans/unban` |
+| `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`), of the engine snapshot (`<path>.engine`) and of the API inventory (`<path>.inventory`), each atomic with mode 0600 and versioned on its own |
+| `admin.rs` | Admin server: `/metrics`, `/healthz`, `/inventory`, `/inventory/openapi.json`, `/bans`, `POST /bans/unban` |
 | `util.rs` | `now_secs`, `header_str`, `form_decode` (exact one-pass form decoding) |
 | `state.rs` | `State { compiled, learned, runtime }`: the config snapshot (`Compiled`, swapped as a whole), what is learned from traffic (`Learned`) and process plumbing (`Runtime`). See [Shared state](#shared-state-and-concurrency) |
 | `config.rs` | `GatewayConfig` and every section (serde, `deny_unknown_fields`), defaults, `validate()` |
@@ -48,7 +48,10 @@ learning layers.
 | `hardening/decoys.rs` | Puts the decoys into HTML pages (a small tokenizer that never inserts into comments, tags or raw text) and robots.txt; buffers at most `max_body_bytes` for one second |
 | `observability/metrics.rs` | Prometheus text exposition (atomics plus small mutex maps) |
 | `observability/eventlog.rs` | Async JSON-lines writer (bounded channel → file) |
-| `observability/inventory.rs` | API inventory: route templates with request, block and status counts |
+| `observability/inventory.rs` | API inventory (`Inventory`): per route the request, block, served and status counts, parameters with counts per inferred type, credential kinds, the use of the spec's operations; shadow / change alerts (`observe`), zombie alerts (`zombies`), the alert-line budget, export and capped restore for persistence |
+| `observability/discovery.rs` | API discovery on the request path (`record`): the discovery template, served or not, parameter extraction and type inference (values are never kept), credential kinds; the zombie check (every minute); the `event_type: "api"` log lines; the `/inventory` and draft OpenAPI documents |
+| `observability/apispec.rs` | `[api] spec`: the subset of OpenAPI 3.x / Swagger 2.0 discovery needs (operations, base paths, typed path templates, declared query parameters and body fields, local `$ref`s), from JSON or YAML (`yaml-rust2` events, alias expansion bounded); matching a template to its operation |
+| `observability/jsonwalk.rs` | A bounded JSON walker that never builds a tree and tolerates a body cut at an inspection cap: each value with its path (`user.email`, `items[].sku`) |
 | `ipnet.rs` | `Cidr` parsing and matching, IPv4-mapped IPv6 normalisation |
 
 ## Process and tasks
@@ -63,8 +66,9 @@ main ─► GatewayConfig::load ─► validate
             ├► start_background
             │    ├─ crowdsec::run       every poll_secs: GET /v1/decisions/stream (startup=true first)
             │    ├─ feeds::run ×N       every 1 s: read new lines of each alert file (≤ 8 MiB per read)
-            │    └─ intel sweeper       every 30 s: drop expired entries
-            ├► serve_admin            /metrics /healthz /inventory /bans /bans/unban
+            │    ├─ intel sweeper       every 30 s: drop expired entries
+            │    └─ zombie check        every 60 s: documented operations unused for api.zombie_after_days
+            ├► serve_admin            /metrics /healthz /inventory(/openapi.json) /bans /bans/unban
             ├► EventLog writer        (spawned by build_state when log.decisions is set)
             ├► watch_sighup           (Unix) SIGHUP → spawn_blocking(reload_from_path)
             └► serve_until (accept loop) ──► one task per connection ──► hyper http1 ──► proxy::handle
@@ -155,7 +159,7 @@ The stages below are in code order.
 | 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`). In prevent mode, a Block not caused by `reputation` or `trap` counts towards an escalating ban |
 | 14 | Enforce | Prevent mode only. See [Enforcement](#enforcement) |
 | 15 | Forward | `forward` (see [Forwarding](#forwarding)) |
-| 16 | Settle | `op_ticket.complete(status)`, `guard.observe_response(status)`, `inventory.record`, decision log |
+| 16 | Settle | `op_ticket.complete(status)`, `guard.observe_response(status)`, `discovery::record` (inventory; parameters only from a clean, served request; shadow / change alert lines), decision log |
 
 A request is logged when it was mitigated or would have been, had WAF findings, matched a
 `log` rule, touched a decoy or a trap, leaked data, or when `log.include_allowed` is on.
@@ -338,7 +342,7 @@ A request that reaches the fuse takes these locks:
 | `intel` | `RwLock` | 1 read | single IPs and /64s are map lookups; other ranges a linear scan |
 | `in_flight` | `Mutex<HashMap>` | per request (enter and leave) | requests in flight per resolved client IP |
 | `conns` | `Mutex<HashMap>` | per connection, not per request | |
-| `inventory` | `Mutex<HashMap>` (≤ 10 000 routes) | 1× | |
+| `inventory` | `Mutex<HashMap>` (≤ 10 000 routes, ≤ 100 000 parameters) | 1× | a route's spec match is cached per spec id; `/inventory`, the draft and saves copy 256 routes per hold |
 | `metrics` | atomics + 3 small `Mutex<HashMap>` | WAF classes, `blocked_by`, feeds | |
 | decision log | `mpsc` (10 000 lines) + a byte budget (`decision_log_queue_bytes`, 16 MiB) | `try_send`, never blocks | lines are dropped (and counted) if the writer falls behind; client values truncated, ≤ 16 findings per line |
 | `waf` (`Inspector`) | immutable | none | the `RegexSet` lazy DFA cache is per thread |
@@ -374,14 +378,20 @@ layer, feed hits, intel entries, the summed decision time, requests rejected by 
 lines, evicted intel entries, and config reloads by result (`ok`, `error`).
 
 **Inventory** (`/inventory`): one entry per `METHOD /template` (at most 10 000): first and last
-seen, requests, blocked, up to 16 status codes.
+seen, requests, blocked, served, up to 16 status codes, parameters with their type counts,
+credential kinds, and with `[api] spec` the route's spec status. `/inventory/openapi.json`
+is a draft OpenAPI 3.0.3 document of the served routes.
+
+**API alerts**: shadow, zombie and change alerts are decision-log lines of their own,
+`event_type: "api"` with a `pattern_guard.api` object (no URL, no values, no `action` or
+`layer`), at most 60 a minute, and `pattern_guard_api_alerts_total{kind}`.
 
 **Console**: at most one mitigation line per second, followed by a count of suppressed lines.
 
 ## Admin server
 
-`admin_listen` (default `127.0.0.1:9901`) serves `/metrics`, `/healthz`, `/inventory`, `/bans`
-and `POST /bans/unban?ip=`. It has **no authentication**, so bind it to loopback or a private
+`admin_listen` (default `127.0.0.1:9901`) serves `/metrics`, `/healthz`, `/inventory`,
+`/inventory/openapi.json`, `/bans` and `POST /bans/unban?ip=`. It has **no authentication**, so bind it to loopback or a private
 network.
 
 ## Failure modes
@@ -396,7 +406,7 @@ network.
 | Decision-log disk full or slow | Lines dropped; requests unaffected |
 | A lock poisoned by a panic | Recovered (`PoisonError::into_inner`); the request path keeps working |
 | Memory pressure from many clients | Every table is capped; the oldest entries are evicted first |
-| Restart | Without `[persistence]`: all learned state is lost. With it: engine tables, reputation, decoy marks and a generated clearance key come back as of the last save (the shutdown save after a graceful stop); rate buckets, ban escalation, operation / login caches and the inventory start empty. A reload (`SIGHUP`) keeps everything |
+| Restart | Without `[persistence]`: all learned state is lost. With it: engine tables, reputation, decoy marks and a generated clearance key come back as of the last save (the shutdown save after a graceful stop); rate buckets, ban escalation and operation / login caches start empty; the inventory comes back from its own file. A reload (`SIGHUP`) keeps everything |
 | Invalid config on reload | Refused as a whole; the running config stays; one stderr line, `pattern_guard_config_reloads_total{result="error"}` |
 | State file corrupt or from an incompatible release | One warning per file, kept as `<file>.bad`; only that file's part starts empty, the gateway starts |
 | State save fails (disk full, permissions) | One line on stderr, `pattern_guard_state_saves_total{result="error"}`; the previous file stays, no temporary file is left |

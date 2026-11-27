@@ -35,6 +35,7 @@ use crate::challenge::VERIFY_PATH;
 use crate::config::{LimitAction, Mode, OperationAction, RuleAction};
 use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
+use crate::observability::discovery;
 use crate::policy::browser::made_for_a_page;
 use crate::policy::path::PathView;
 use crate::state::{Compiled, State};
@@ -425,9 +426,19 @@ pub async fn handle(
 
     // Requests refused by `[protocol]` (oversized, malformed) aren't API routes: they stay
     // out of the inventory, so they can't fill it with attacker-sized templates.
-    let template = violation
-        .is_none()
-        .then(|| pattern_guard::normalize::normalize_path(&path_q).template);
+    let discover = |status: u16, blocked: bool| {
+        if violation.is_none() {
+            let clean = action == Action::Allow && findings.is_empty();
+            let seen = discovery::Seen {
+                parts: &parts,
+                body: &body,
+                ip,
+                id: &id,
+                clean,
+            };
+            discovery::record(&state, &c, &seen, status, blocked);
+        }
+    };
     let ctx = LogCtx {
         id: &id,
         ip,
@@ -452,12 +463,7 @@ pub async fn handle(
                 let respond = verdict.respond();
                 let status = respond.status().as_u16();
                 state.learned.guard.observe_response(&event, status);
-                if let Some(t) = &template {
-                    state
-                        .learned
-                        .inventory
-                        .record(parts.method.as_str(), t, status, true);
-                }
+                discover(status, true);
                 let to = blocking::Blocked {
                     layer,
                     respond,
@@ -478,12 +484,7 @@ pub async fn handle(
             Action::Challenge => {
                 // Neutral for the behavioural engine: a human who meets a challenge must
                 // not look like a client collecting failures.
-                if let Some(t) = &template {
-                    state
-                        .learned
-                        .inventory
-                        .record(parts.method.as_str(), t, 403, true);
-                }
+                discover(403, true);
                 log_decision(&state, &parts, &ctx, 403);
                 let resp = if wants_html(&parts.headers) {
                     // A browser: the proof-of-work page. A challenged form POST is sent again
@@ -525,7 +526,7 @@ pub async fn handle(
         &state,
         &c,
         parts.clone_head(),
-        body,
+        body.clone(),
         peer.ip(),
         ip,
         &id,
@@ -534,12 +535,7 @@ pub async fn handle(
     .await;
     op_ticket.complete(status);
     state.learned.guard.observe_response(&event, status);
-    if let Some(t) = &template {
-        state
-            .learned
-            .inventory
-            .record(parts.method.as_str(), t, status, false);
-    }
+    discover(status, false);
     if let Some((signature, blocked)) = leak {
         let mut leak_reasons = verdict.reasons().to_vec();
         leak_reasons.push(format!("data_leak:{signature}"));

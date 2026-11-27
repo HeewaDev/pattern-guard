@@ -35,6 +35,7 @@ use crate::hardening::leaks::LeakInspector;
 use crate::intel::IntelStore;
 use crate::intel::tasks::IntelTasks;
 use crate::ipnet::Cidr;
+use crate::observability::apispec::ApiSpec;
 use crate::observability::eventlog::EventLog;
 use crate::observability::inventory::Inventory;
 use crate::observability::metrics::Metrics;
@@ -105,6 +106,8 @@ pub struct Compiled {
     pub geo_policy: GeoPolicy,
     /// `[deception]`; `None` when off.
     pub deception: Option<Deception>,
+    /// `[api] spec`, read again by every reload.
+    pub api_spec: Option<Arc<ApiSpec>>,
 }
 
 impl Compiled {
@@ -149,6 +152,9 @@ impl Compiled {
             geo_db,
             geo_policy: GeoPolicy::new(&cfg.geo),
             deception: Deception::compile(&cfg.deception),
+            api_spec: (cfg.api.spec.as_deref().map(ApiSpec::load))
+                .transpose()?
+                .map(Arc::new),
             cfg,
         })
     }

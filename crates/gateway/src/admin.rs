@@ -1,5 +1,5 @@
-//! Admin server on `admin_listen`: `/metrics`, `/healthz`, `/inventory`, `/bans`,
-//! `POST /bans/unban`. It has no authentication: bind it to loopback or a private
+//! Admin server on `admin_listen`: `/metrics`, `/healthz`, `/inventory`,
+//! `/inventory/openapi.json`, `/bans`, `POST /bans/unban`. It has no authentication: bind it to loopback or a private
 //! network. It stops with the gateway's graceful shutdown.
 
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
 use crate::ipnet::Cidr;
+use crate::observability::discovery;
 use crate::policy;
 use crate::proxy;
 use crate::shutdown::{self, Token};
@@ -91,7 +92,12 @@ pub(crate) async fn serve_admin(state: Arc<State>, listener: TcpListener, mut to
                         "/healthz" => ("text/plain", "ok".to_string(), StatusCode::OK),
                         "/inventory" => (
                             "application/json",
-                            st.learned.inventory.to_json(),
+                            discovery::inventory_json(&st),
+                            StatusCode::OK,
+                        ),
+                        "/inventory/openapi.json" => (
+                            "application/json",
+                            discovery::draft_openapi(&st),
                             StatusCode::OK,
                         ),
                         _ => ("text/plain", "not found".to_string(), StatusCode::NOT_FOUND),

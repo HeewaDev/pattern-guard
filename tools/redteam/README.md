@@ -97,3 +97,22 @@ Numbers depend on the pace (bans count 10 blocks in 60 s), the request budget, t
 campaign order and the seed. Compare runs with the same settings. Hold-out payload lists
 are not used, and red-team results are not a reason to tune detection on these payloads
 without the usual before/after measurements (`waf_eval`, `crs_eval`, benign corpus).
+
+## API discovery coverage (`--bin discovery`)
+
+```bash
+cargo run --release -p pattern-guard-redteam --bin discovery -- [--seed N] [--hours H] [--workers N] [--draft FILE]
+```
+
+Not an attack: it measures how much of the observed API the gateway's draft OpenAPI
+(`/inventory/openapi.json`) documents. Two runs, each through its own gateway in detect
+mode: the `tools/eval` traffic simulator's requests (shoppers, office NAT, dashboards, API
+clients, scrapers, scanners, credential stuffing) replayed against an upstream that answers
+with each request's recorded status, and benign browsing of the demo shop. Each draft is
+loaded the way `[api] spec` would load it, then the served routes it documents are counted
+(by distinct `METHOD path`, by template, by request), and, out of sample, the routes first
+seen in the second half that a draft exported halfway already documents. `--draft FILE`
+writes the drafts to `FILE.sim.json` and `FILE.shop.json`.
+
+Seed 1, 1 h: 100 % of 19 569 routes (31 templates), 99.9 % out of sample; seed 7, 6 h:
+100 % of 45 900 routes (52 templates), 99.9 % out of sample; the demo shop: 100 % of 9.

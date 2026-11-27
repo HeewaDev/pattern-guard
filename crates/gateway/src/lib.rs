@@ -58,7 +58,8 @@ pub fn build_state(cfg: GatewayConfig) -> Result<Arc<State>, String> {
     Ok(Arc::new(State::new(compiled, learned, runtime)))
 }
 
-/// Starts background tasks (CrowdSec, feeds, sweeper) and the admin server.
+/// Starts background tasks (CrowdSec, feeds, sweeper, API zombie check) and the admin
+/// server.
 pub fn start_background(state: &Arc<State>, admin: Option<TcpListener>) -> Result<(), String> {
     let c = state.compiled();
     let key = intel::tasks::crowdsec_key(&c.cfg)?;
@@ -71,6 +72,14 @@ pub fn start_background(state: &Arc<State>, admin: Option<TcpListener>) -> Resul
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             intel.sweep();
+        }
+    });
+    // API discovery: zombie operations of `[api] spec` (the spec as reloaded)
+    let st = state.clone();
+    tokio::spawn(async move {
+        loop {
+            observability::discovery::check_zombies(&st, util::now_secs());
+            tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
     if let Some(l) = admin {

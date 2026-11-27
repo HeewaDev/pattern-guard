@@ -36,7 +36,7 @@ re-verified line by line.
 | 1.6 | IPS engine (Snort 3.0 signatures) | Community | 🔌✅ Suricata alongside; gateway tails `eve.json` and blocks alerting IPs (`crates/gateway/src/intel/feeds.rs`, e2e-tested) | |
 | 1.7 | Automatic IPS signature updates | Premium | 🔌 via Suricata-update / ET Open | Document |
 | 1.8 | Behavioural anti-bot | Premium | 🧪 behaviour ML + bot score 1–99 · ✅ proof-of-work challenge with IP-bound HMAC cookie (verified in real headless Chromium: solved in 142 ms; curl stays blocked) | Verified good bots (2.4) |
-| 1.9 | API schema enforcement (OpenAPI) | Premium | ⬜ | Load OpenAPI spec; validate method/path/params/body types per route template |
+| 1.9 | API schema enforcement (OpenAPI) | Premium | 🚧 the spec is loaded and compared with traffic (`[api] spec`, 2.8) · ⬜ enforcement | Validate method/path/params/body types per route template |
 | 1.10 | Block malicious IPs (ThreatCloud reputation) | Enterprise | 🔌✅ CrowdSec bouncer: community blocklist + local decisions, ban → block, captcha → challenge (`crates/gateway/src/intel/crowdsec.rs`, tested against a mock LAPI) | Test against a live CrowdSec |
 | 1.11 | Block anonymizers & Tor | Enterprise | ⬜ | Load Tor exit list + VPN/hosting ASN lists as features/blocks |
 | 1.12 | IP-level access control on every request | Community | ✅ allow / deny / challenge CIDR lists, custom rules on IP / not-IP, country policy, trusted-proxy client-IP resolution | |
@@ -66,7 +66,7 @@ re-verified line by line.
 | 2.5 | Account takeover protection | 🧪 credential stuffing detection (failure ratios, route failure surge) · ✅ `[[logins]]`: failures per account from any IP, failing accounts per IP · ⬜ breached-password check (k-anonymity) |
 | 2.6 | Application-layer DDoS protection | 🧪 surge detection + blocking · ✅ rate limits, escalating bans, per-IP connection cap, header-read timeout (slowloris), body size limit | |
 | 2.7 | Network-layer (L3/L4) volumetric DDoS scrubbing | ❌ | Needs upstream bandwidth/scrubbing centres. Self-hosted: put behind a CDN/ISP scrubbing service |
-| 2.8 | API discovery & inventory | ✅ `/inventory` on the admin port: route templates, volume, blocks, status codes | |
+| 2.8 | API discovery & inventory | ✅ `/inventory` on the admin port: route templates, volume, blocks, status codes, parameters with inferred types (never values), credential kinds; persisted · ✅ `[api] spec` (OpenAPI 3.x / Swagger 2.0, JSON or YAML): shadow, zombie and changed APIs as `event_type: "api"` log lines and `pattern_guard_api_alerts_total` · ✅ draft OpenAPI export (`/inventory/openapi.json`, 100 % of served routes in the simulator) | |
 | 2.9 | API schema protection | ⬜ | Same as 1.9 |
 | 2.10 | Sensitive data exposure detection (responses) | ✅ `[response_inspection]`: SQL/stack-trace/error pages, directory listings, private keys, AWS keys → generic 500 or log | Card numbers / PII masking |
 | 2.11 | Client-side protection (third-party JS, CSP) | 🧪 CSP and other security headers injected (`[response_headers]`) · ⬜ CSP report collection, script inventory | |

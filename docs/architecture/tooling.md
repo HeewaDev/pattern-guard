@@ -84,6 +84,15 @@ It uses only the gateway's public API (`GatewayConfig::from_toml_str`, `build_st
 `start_background`, `serve`) and the admin endpoints. It measures; it is not a gate, and
 its payloads are not from the hold-out lists.
 
+**API discovery coverage** (`cargo run --release -p pattern-guard-redteam --bin discovery
+-- [--seed N] [--hours H] [--draft FILE]`): replays the `tools/eval` simulator's traffic
+(through an upstream that answers with each request's recorded status) and benign browsing
+of the demo shop through a gateway in detect mode, exports `/inventory/openapi.json`, loads
+it as a spec and counts the served routes it documents, by distinct `METHOD path`, by
+template and by request; and, out of sample, how many of the routes first seen in the
+second half a draft exported halfway already documents. This binary is why the red-team
+crate also depends on `pattern-guard-eval` (the simulator); both are unpublished tools.
+
 ## Tests
 
 | Level | Where | Notes |
@@ -92,7 +101,7 @@ its payloads are not from the hold-out lists.
 | WAF corpus | `crates/waf/tests/corpus.rs` | Real-world attacks and tricky benign values; the benign side must stay at 0 blocks |
 | Engine behaviour | `crates/engine/tests/adaptive.rs` | Scenarios against the built-in model (browsers stay allowed, abusers are caught) |
 | CLI | `crates/cli/tests/cli_integration.rs` | Spawns the real `pattern-guard` binary |
-| Gateway end-to-end | `crates/gateway/tests/e2e.rs` | A real upstream (and a small website for `[deception]`), a mock CrowdSec LAPI and the gateway over TCP on `127.0.0.1:0`; 39 tests, one or more per feature area (WAF, multipart, operations and logins, exclusions, trusted proxies, proof-of-work round trip, CrowdSec, Suricata, detect mode, admin, rules, rate limits, bans and traps, protocol, headers, data leaks, geo, encoded paths, challenged form posts, reload, deception, block responses) |
+| Gateway end-to-end | `crates/gateway/tests/e2e.rs` | A real upstream (and a small website for `[deception]`), a mock CrowdSec LAPI and the gateway over TCP on `127.0.0.1:0`; 39 tests, one or more per feature area (WAF, multipart, operations and logins, exclusions, trusted proxies, proof-of-work round trip, CrowdSec, Suricata, detect mode, admin, rules, rate limits, bans and traps, protocol, headers, data leaks, geo, encoded paths, challenged form posts, reload, shutdown, persistence, API discovery, deception, block responses) |
 | Doc tests | `engine/src/lib.rs` | `no_run` usage example |
 
 ## Benchmarks and examples

@@ -24,16 +24,17 @@ in front of their application.
 client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► upstream app (http://)
                                  │        │
                   admin (private) ◄┘        └─► decisions.jsonl ─► SIEM (Wazuh / Elastic)
-         /metrics /healthz /inventory /bans
+         /metrics /healthz /inventory(/openapi.json) /bans
 ```
 
 - TLS ends **in front of** the gateway (Caddy, nginx, a CDN). The gateway only speaks
   HTTP/1.1 to clients and to the upstream (`upstream` must be `http://`).
 - Learned state lives in memory. With `[persistence] path` set, the behavioural engine's
-  tables, the reputation store (bans, CrowdSec, feeds) and a generated clearance key are
-  saved to one file periodically and at a graceful shutdown, and loaded at startup
-  (`crates/gateway/src/persistence.rs`). Rate-limit buckets, the `[bans]` escalation
-  history, operation and login caches and the inventory still start empty.
+  tables, the reputation store (bans, CrowdSec, feeds), a generated clearance key and the
+  API inventory are saved periodically and at a graceful shutdown (three files, each
+  versioned on its own), and loaded at startup (`crates/gateway/src/persistence.rs`).
+  Rate-limit buckets, the `[bans]` escalation history and operation and login caches still
+  start empty.
 
 ## Crates
 

@@ -2978,3 +2978,236 @@ async fn a_tarpit_is_slow_and_capped() {
     );
     assert!(m.contains("pattern_guard_tarpit_active 0"), "{m}");
 }
+
+// ------------------------------------------------------------------ API discovery
+
+/// An API application: JSON for every path, 404 for `/missing`, and records with
+/// sensitive-looking data under `/api/cards` and `/api/orders`.
+async fn start_api_upstream() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            tokio::spawn(async move {
+                let svc = service_fn(|req: Request<hyper::body::Incoming>| async move {
+                    let path = req.uri().path().to_string();
+                    let (status, body) = if path == "/missing" {
+                        (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#)
+                    } else if path.starts_with("/api/cards/") {
+                        (
+                            StatusCode::OK,
+                            r#"{"id": 7, "card": {"number": "4111 1111 1111 1111", "brand": "visa"}, "owner": {"name": "Jane"}}"#,
+                        )
+                    } else if path.starts_with("/api/orders/") {
+                        // an order number that passes the Luhn check by chance
+                        (
+                            StatusCode::OK,
+                            r#"{"id": 5, "order_number": "4000000000000002", "total": 12.5, "request_id": "123e4567-e89b-12d3-a456-426614174000"}"#,
+                        )
+                    } else {
+                        (StatusCode::OK, r#"{"ok": true}"#)
+                    };
+                    let mut r = Response::new(Full::new(Bytes::from(body)));
+                    *r.status_mut() = status;
+                    r.headers_mut()
+                        .insert("content-type", "application/json".parse().unwrap());
+                    Ok::<_, Infallible>(r)
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+/// A gateway in detect mode in front of [`start_api_upstream`], with `extra` config and a
+/// decision log in `dir`.
+async fn start_api_gateway(dir: &std::path::Path, extra: &str) -> (Gw, std::path::PathBuf) {
+    let up = start_api_upstream().await;
+    let log = dir.join("decisions.jsonl");
+    let toml = format!(
+        "upstream = \"http://{up}\"\nmode = \"detect\"\n{extra}\n[log]\ndecisions = {:?}\n[client_ip]\ntrusted_proxies = [\"127.0.0.1\"]\n",
+        log.display().to_string()
+    );
+    let cfg = GatewayConfig::from_toml_str(&toml).unwrap();
+    let state = pattern_guard_gateway::build_state(cfg).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let al = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin = al.local_addr().unwrap();
+    pattern_guard_gateway::start_background(&state, Some(al)).unwrap();
+    tokio::spawn(pattern_guard_gateway::serve(state.clone(), l));
+    (Gw { addr, admin, state }, log)
+}
+
+fn test_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("pg-e2e-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The decision-log lines, once at least `n` of them satisfy `pred` (waits up to 3 s).
+async fn log_lines_where(
+    log: &std::path::Path,
+    n: usize,
+    pred: impl Fn(&serde_json::Value) -> bool,
+) -> Vec<serde_json::Value> {
+    let lines = || -> Vec<serde_json::Value> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    };
+    wait_for("decision-log lines", || {
+        lines().iter().filter(|v| pred(v)).count() >= n
+    })
+    .await;
+    lines()
+}
+
+fn inventory_route(inv: &serde_json::Value, route: &str) -> serde_json::Value {
+    inv["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["route"] == route)
+        .unwrap_or_else(|| panic!("{route} in {inv}"))
+        .clone()
+}
+
+#[tokio::test]
+async fn api_discovery_reports_shadow_apis_and_changes_and_exports_a_draft() {
+    let dir = test_dir("discovery");
+    let spec = dir.join("openapi.yaml");
+    std::fs::write(
+        &spec,
+        "openapi: 3.0.3\ninfo: {title: shop, version: '1'}\npaths:\n  /api/orders/{id}:\n    get:\n      parameters:\n        - {name: id, in: path, required: true, schema: {type: integer}}\n        - {name: page, in: query, schema: {type: integer}}\n  /api/legacy:\n    get: {}\n",
+    )
+    .unwrap();
+    let extra = format!("[api]\nspec = {:?}\n", spec.display().to_string());
+    let (gw, log) = start_api_gateway(&dir, &extra).await;
+    let client = ("x-forwarded-for", "198.51.100.20");
+    let json = ("content-type", "application/json");
+    let bearer = ("authorization", "Bearer abc");
+    for (method, path, headers, body) in [
+        ("GET", "/api/orders/5?page=2", vec![client], ""),
+        ("GET", "/api/internal/export", vec![client], ""),
+        ("GET", "/api/internal/export", vec![client], ""),
+        ("GET", "/missing", vec![client], ""),
+        ("GET", "/api/orders/6?page=1&debug=1", vec![client], ""),
+        (
+            "POST",
+            "/api/v2/carts",
+            vec![client, json, bearer],
+            r#"{"sku": "A-1", "qty": 2}"#,
+        ),
+    ] {
+        let r = send(gw.addr, method, path, &headers, body).await;
+        assert_ne!(r.status, StatusCode::FORBIDDEN, "alerts never block");
+    }
+
+    // shadow APIs and the change, each once, as their own event lines
+    let is_api = |v: &serde_json::Value| v["event_type"] == "api";
+    let lines = log_lines_where(&log, 3, is_api).await;
+    let api: Vec<&serde_json::Value> = lines.iter().filter(|v| is_api(v)).collect();
+    assert_eq!(api.len(), 3, "{api:?}");
+    let kinds: Vec<(&str, &str)> = api
+        .iter()
+        .map(|v| {
+            let a = &v["pattern_guard"]["api"];
+            (a["kind"].as_str().unwrap(), a["route"].as_str().unwrap())
+        })
+        .collect();
+    assert!(kinds.contains(&("shadow", "GET /api/internal/export")));
+    assert!(kinds.contains(&("shadow", "POST /api/v2/carts")));
+    let change = api
+        .iter()
+        .find(|v| v["pattern_guard"]["api"]["kind"] == "change")
+        .unwrap();
+    let a = &change["pattern_guard"]["api"];
+    assert_eq!(
+        (a["param"].as_str(), a["in"].as_str()),
+        (Some("debug"), Some("query"))
+    );
+    assert_eq!(a["type"], "integer");
+    assert_eq!(a["spec_path"], "/api/orders/{id}");
+    assert_eq!(change["src_ip"], "198.51.100.20");
+    assert!(change["pattern_guard"]["request_id"].is_string());
+    assert!(change["http"].get("url").is_none(), "no values, no URL");
+    assert!(!lines.iter().any(|v| v.to_string().contains("/missing")));
+
+    // the inventory says how each route compares with the spec
+    let inv: serde_json::Value =
+        serde_json::from_str(&send(gw.admin, "GET", "/inventory", &[], "").await.body).unwrap();
+    let orders = inventory_route(&inv, "GET /api/orders/{n}");
+    assert_eq!(orders["spec"]["status"], "documented");
+    assert_eq!(orders["spec"]["path"], "/api/orders/{id}");
+    assert_eq!(orders["params"][0]["name"], "debug");
+    assert_eq!(orders["params"][1]["name"], "page");
+    assert_eq!(orders["params"][1]["type"], "integer");
+    let export = inventory_route(&inv, "GET /api/internal/export");
+    assert_eq!(export["spec"]["status"], "shadow");
+    assert_eq!(
+        inventory_route(&inv, "GET /missing")["spec"]["status"],
+        "unserved"
+    );
+    let carts = inventory_route(&inv, "POST /api/v2/carts");
+    assert_eq!(carts["auth"]["schemes"][0], "bearer");
+    assert_eq!(carts["stats"]["served"], 1);
+    assert_eq!(inv["spec"]["operations"], 2);
+    assert_eq!(inv["spec"]["used"], 1);
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    assert!(
+        m.contains("pattern_guard_api_alerts_total{kind=\"shadow\"} 2"),
+        "{m}"
+    );
+    assert!(
+        m.contains("pattern_guard_api_alerts_total{kind=\"change\"} 1"),
+        "{m}"
+    );
+    assert!(m.contains("pattern_guard_api_routes 4"), "{m}");
+
+    // the draft lists the routes the application served
+    let draft = send(gw.admin, "GET", "/inventory/openapi.json", &[], "").await;
+    assert_eq!(draft.headers["content-type"], "application/json");
+    let d: serde_json::Value = serde_json::from_str(&draft.body).unwrap();
+    assert_eq!(d["openapi"], "3.0.3");
+    let paths = d["paths"].as_object().unwrap();
+    let listed: Vec<&str> = paths.keys().map(String::as_str).collect();
+    assert_eq!(
+        listed,
+        ["/api/internal/export", "/api/orders/{n}", "/api/v2/carts"]
+    );
+    let post = &paths["/api/v2/carts"]["post"];
+    let body = &post["requestBody"]["content"]["application/json"]["schema"]["properties"];
+    assert_eq!(body["qty"]["type"], "integer");
+    assert_eq!(post["security"][0]["bearer"], serde_json::json!([]));
+    assert_eq!(
+        paths["/api/orders/{n}"]["get"]["x-pattern-guard"]["documented"],
+        true
+    );
+
+    // a reload reads the spec again: the shadow route is documented now
+    std::fs::write(
+        &spec,
+        "openapi: 3.0.3\ninfo: {title: shop, version: '2'}\npaths:\n  /api/internal/export:\n    get: {}\n",
+    )
+    .unwrap();
+    let cfg = gw.state.compiled().cfg.clone();
+    pattern_guard_gateway::reload(&gw.state, cfg).unwrap();
+    let inv: serde_json::Value =
+        serde_json::from_str(&send(gw.admin, "GET", "/inventory", &[], "").await.body).unwrap();
+    let export = inventory_route(&inv, "GET /api/internal/export");
+    assert_eq!(export["spec"]["status"], "documented");
+    // an unreadable spec is refused like any other config error
+    std::fs::write(&spec, "openapi: [").unwrap();
+    let cfg = gw.state.compiled().cfg.clone();
+    let e = pattern_guard_gateway::reload(&gw.state, cfg).unwrap_err();
+    assert!(e.contains("api.spec"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

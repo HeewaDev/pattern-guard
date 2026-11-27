@@ -28,3 +28,5 @@ http-body-util = "0.1"
 bytes = "1"
 sha2 = "0.10"
 hmac = "0.12"
+# YAML OpenAPI documents (gateway `[api] spec`): pure safe Rust, MIT OR Apache-2.0, MSRV 1.85.
+yaml-rust2 = { version = "0.13", default-features = false }

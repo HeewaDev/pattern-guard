@@ -17,6 +17,7 @@ client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► your ap
                    → one decision: allow · delay · proof-of-work challenge · block (403 / 429 / 4xx)
    every response: security headers · data-leak blocking · decoys (hidden link, comment,
                    honeypot field, robots.txt)
+   alongside:      API discovery (inventory, shadow / zombie / changed APIs, draft OpenAPI)
 ```
 
 ## Quick start
@@ -629,6 +630,94 @@ In prevent mode with `action = "block"`, the response is replaced by a generic 5
 otherwise it is passed through and logged (layer `data_leak`). Responses larger than
 `max_bytes` are inspected at the start and the rest is streamed unchanged.
 
+## API discovery
+
+The gateway keeps an inventory of your API as its traffic shows it, compares it with the
+API description you give it, and exports a draft description of what it saw. It never
+blocks anything.
+
+```toml
+[api]
+spec = "openapi.yaml"      # OpenAPI 3.0 / 3.1 or Swagger 2.0, JSON or YAML; relative to this file
+zombie_after_days = 30     # 1–3650
+learn_requests = 100       # ≥ 1
+```
+
+**Per route** (`METHOD /template`): the engine's route template (`/api/orders/{n}`,
+`{uuid}`, `{hex}`, `{token}`), except that API version segments (`v1`, `V2`, `v10`) are
+kept, so `/api/v1/…` and `/api/v2/…` stay apart, and e-mail addresses become `{email}`.
+The inventory records requests, blocks,
+up to 16 status codes, first and last seen, and how often the application itself
+answered (**served**: not blocked by the gateway, and not 404, 405, 410, 501, 502 or 504,
+which say the route may not exist). From requests the gateway allowed without a WAF finding
+and that the application served, it also learns:
+
+- **parameters**: query (`query:page`), form and multipart fields (`form:email`) and JSON
+  body fields (`json:user.email`, `json:items[].sku`, 4 levels deep), at most 64 per
+  request; campaign and click trackers (`utm_*`, `fbclid`, `gclid`, …, `_`) are ignored.
+  Names that are values become placeholders (`items[0][sku]` → `items[][sku]`, a map keyed
+  by ids, e-mail addresses or dates → `json:scores.{n}`), so a name never carries a value
+  and a map is one field;
+- **their types**: integer, number, boolean, uuid, email, date, date-time, string (also any
+  value over 256 bytes), null, object, array, counted per type. **Values are never kept**,
+  in memory or on disk; only the counts per type;
+- **credentials**: whether requests carry `Authorization` (bearer, basic, digest or
+  another scheme), `X-API-Key`, `Api-Key` or `X-Auth-Token`, and how many did. Never the
+  value.
+
+Attacks and scanners therefore don't shape the parameters, and a probe that gets a 404
+doesn't count as a route the application serves.
+
+**Against the spec** (`[api] spec` set):
+
+| Alert | When | How often |
+|---|---|---|
+| `shadow` | The application served a route the spec doesn't document | once per route |
+| `zombie` | A documented operation was unused for `zombie_after_days`, counted from its last use or from when it was first seen in a loaded spec (checked every minute) | once, again after it was used and went unused again |
+| `change` | A request carried a parameter or body field the documenting operation doesn't declare. Where the spec doesn't say (no parameters or body schema, a free-form object), on an undocumented route, or without a spec: a parameter first seen after the route's first `learn_requests` clean, served requests | once per parameter and route |
+
+Matching follows the spec: base paths from `servers[].url` (variables at their defaults)
+or `basePath`, path templates with typed parameters (an `integer` parameter doesn't match
+`/orders/export`, a `uuid` one only UUIDs), literal segments before parameters, `HEAD` as
+`GET`, and `OPTIONS` (CORS preflight) as any operation on the path. Query parameters,
+`deepObject` prefixes, `requestBody` schemas (`properties`, `items`, `allOf` / `oneOf` /
+`anyOf`, local `$ref`s, 4 levels deep) and Swagger 2.0 `formData` / `body` parameters
+are read; external `$ref`s and free-form objects (`additionalProperties`, objects without
+properties) count as "doesn't say". The file is read at startup and on every reload; an
+unreadable or invalid spec is refused like any config error (at most 16 MiB, 2 000 000
+YAML values with aliases expanded, 20 000 operations).
+
+Each alert is counted in `pattern_guard_api_alerts_total{kind="shadow"|"zombie"|"change"}`
+and written to the decision log as its own line, `event_type: "api"` (at most 60 lines a
+minute; beyond that, alerts are only counted):
+
+```json
+{"timestamp":"…","event_type":"api","src_ip":"198.51.100.20","srcip":"198.51.100.20",
+ "http":{"hostname":"shop.example","http_method":"GET","status":200},
+ "pattern_guard":{"request_id":"…","api":{"kind":"change","route":"GET /api/orders/{n}",
+   "method":"GET","template":"/api/orders/{n}","param":"debug","in":"query","type":"integer",
+   "spec_path":"/api/orders/{id}"}}}
+```
+
+`pattern_guard.api` always has `kind`, `route`, `method` and `template`; a `change` adds
+`param`, `in` (`query`, `form` or `json`) and `type`, and `spec_path` when the route is
+documented; a `zombie` names the operation by its spec path and adds `spec_path`,
+`unused_days` and `last_used` (Unix time, `null` if never used). A zombie line has no
+`src_ip`, `http` or `request_id` (no request caused it). These lines carry no URL, query or
+value, and no `pattern_guard.action` or `layer`: select decisions with
+`event_type != "api"`.
+
+**Draft OpenAPI.** `GET /inventory/openapi.json` on the admin port returns an OpenAPI
+3.0.3 document of every route the application served: paths from the templates (path
+parameters named `n`, `n2`, `uuid`, …), query parameters (required when every sampled
+request had them), JSON and form bodies with their fields, the status codes seen, and
+`security` where requests carried credentials. `x-pattern-guard` on each operation gives
+the request count, first and last seen, and with a spec whether it is documented. Review
+it before you use it as your API description; the gateway loads it as `[api] spec`.
+In the simulator (`cargo run --release -p pattern-guard-redteam --bin discovery`) the
+draft documents 100 % of the routes the application served, and a draft exported halfway
+through already documents 99.9 % of the routes first seen afterwards.
+
 ## Country access control
 
 `[geo]` loads an IP-to-country CSV in the format `start_ip,end_ip,country_code`, IPv4
@@ -870,13 +959,14 @@ interval_secs = 300                          # 0 = only at a graceful shutdown; 
 |---|---|
 | Behavioural engine: actor, client, subnet and route tables (baselines), rule windows, cooldowns | Rate-limit buckets |
 | Reputation: gateway bans (traps, repeat offenders, decoys), CrowdSec, Suricata and Wazuh entries, with their expiry | The escalation history of `[bans]` (the next ban of a repeat offender is a first one) |
-| `[deception]` marks: subnets and fingerprints challenged, accounts banned (hashes only) | Operation and login caches, the API inventory |
+| `[deception]` marks: subnets and fingerprints challenged, accounts banned (hashes only) | Operation and login caches |
 | The challenge key, **only** when it was generated (no `challenge.secret`): clearance cookies stay valid, also across later reloads. Also with challenges off when `[deception]` derives its decoys from it (no `deception.secret`), so they stay the same | |
+| The API inventory: routes, parameters with their type counts, credential kinds, status codes, alerts already raised, the use of the spec's operations | |
 
-- **Two files.** `path` holds the reputation and the challenge key (about 80 bytes per
-  entry); `<path>.engine` holds the behavioural engine. Each is read on its own, so a
-  damaged or incompatible engine file costs the behaviour only: bans and clearances still
-  come back.
+- **Three files.** `path` holds the reputation and the challenge key (about 80 bytes per
+  entry); `<path>.engine` holds the behavioural engine; `<path>.inventory` the API
+  inventory. Each is read and versioned on its own, so a damaged or incompatible engine
+  or inventory file costs only that part: bans and clearances still come back.
 - **When.** Every `interval_secs` (it applies on reload), and after the graceful shutdown
   (once the connections are closed and the decision log is written; the last save waits
   for a reload in progress and stops the CrowdSec and feed tasks first). Saves run on a
@@ -913,8 +1003,9 @@ interval_secs = 300                          # 0 = only at a graceful shutdown; 
   files like an access log.
 - **Size.** About 210 MB at the default caps with every table full (100 000 actors,
   50 000 clients and subnets, 10 000 routes: 138 MB engine; 100 000 bans and 500 000
-  CrowdSec entries: 74 MB): a save takes 0.4–0.9 s, a load 1–2 s. A small site's files
-  are a few MB or less.
+  CrowdSec entries: 74 MB): a save takes 0.4–0.9 s, a load 1–2 s. The inventory adds at
+  most 30 MB (10 000 routes with 512-byte templates and 100 000 parameters with 128-byte
+  names). A small site's files are a few MB or less.
 - **Metrics.** `pattern_guard_state_saves_total{result="ok" | "error"}`,
   `pattern_guard_state_save_seconds`, `pattern_guard_state_save_bytes`,
   `pattern_guard_state_last_save_timestamp_seconds`. A failed save is also one line on
@@ -928,9 +1019,10 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
 
 | Path | |
 |---|---|
-| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), decoys injected and touched, block answers by mode and tarpits in progress |
+| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the routes in the inventory |
 | `/healthz` | `ok` |
-| `/inventory` | API discovery: every route template seen (`GET /api/items/{n}`), with volume, block count, status codes, first/last seen. At most 10 000 routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |
+| `/inventory` | [API discovery](#api-discovery): every route seen (`GET /api/items/{n}`), most requested first, with `stats` (requests, blocked, served, status codes, first/last seen), `auth` (requests with and without credentials, the kinds), `params` (name, `in`, main `type`, counts per type, seen, first/last seen) and, with a spec, `spec.status` (`documented` with its `path`, `shadow`, or `unserved`: never answered by the application). With a spec, a top-level `spec` gives its version, operations, how many were used, and the zombies. At most 10 000 routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |
+| `/inventory/openapi.json` | A draft OpenAPI 3.0.3 document of the routes the application served (see [API discovery](#api-discovery)) |
 | `/bans` | Active automatic, trap and decoy bans: IP (or `/64`, see below), reason, seconds left; soonest-expiring first |
 | `POST /bans/unban?ip=…` | Lift a ban. A merged IPv6 ban is lifted as its `/64` (`?ip=2001:db8:1:2::/64`) |
 
@@ -964,7 +1056,7 @@ attacker-sized value:
 | Decoy marks: subnets, fingerprints and accounts touched (`[deception]`) | 100 000 per table (least recently used evicted; expired marks dropped when met) | fixed: a /24 or /64 prefix, or a 64-bit hash, and an expiry |
 | HTML pages and robots.txt being rewritten (`[deception]`) | `deception.max_body_bytes` each (default 512 KiB), for at most one second | the response body |
 | Reputation store: each external source (every CrowdSec origin, Suricata, Wazuh) | `limits.max_intel_entries_per_source` (default 500 000); the source's entry closest to expiry is dropped, entries without expiry last | ~350 bytes (≈ 170 MiB for a full source) |
-| API inventory | 10 000 routes (new routes are ignored once full) | method + template, cut at 512 bytes; `[protocol]` rejects are not recorded; `/inventory` copies the table under its lock and serialises it afterwards |
+| API inventory | 10 000 routes (new routes are ignored once full); 32 parameters per route and 100 000 in all; 16 status codes per route; 20 000 tracked spec operations | method + template, cut at 512 bytes; parameter names of at most 128 bytes with 11 type counters, never a value; `[protocol]` rejects are not recorded; `/inventory` copies the table 256 routes per hold of its lock and serialises it afterwards. Full: ~37 MiB |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 
 **Decision log under pressure.** The request path never waits for the disk: when the

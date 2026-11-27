@@ -1,6 +1,6 @@
 //! Learned state across restarts (`[persistence]`).
 //!
-//! Two files, so that one can't cost the other:
+//! Three files, so that one can't cost another:
 //!
 //! - `path`: every live reputation entry of the sources the config produces (gateway
 //!   bans, CrowdSec, the configured feeds) with its expiry as Unix time, the
@@ -13,6 +13,9 @@
 //! - `<path>.engine`: the behavioural engine's snapshot (`pattern_guard::Snapshot`:
 //!   actor / client / subnet / route tables, route baselines, rule windows, cooldowns,
 //!   the clock). Large at full caps, and versioned on its own.
+//! - `<path>.inventory`: the API inventory (`observability::inventory::Persisted`: routes
+//!   with their parameters and types, auth and status counts, the use of the spec's
+//!   operations), versioned on its own. Every cap is applied again when it is read.
 //!
 //! **Load** at startup, before serving and before CrowdSec's first pull (whose full list
 //! then replaces the restored CrowdSec entries). Each file is parsed on its own and
@@ -35,7 +38,7 @@
 //! poll changes the state while it is written.
 //!
 //! Not persisted: the `[bans]` escalation history, rate-limit buckets, operation and
-//! login caches, the inventory.
+//! login caches.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter};
@@ -53,6 +56,7 @@ use crate::challenge::{hex, unhex};
 use crate::config::{FeedKind, GatewayConfig};
 use crate::intel::{IntelAction, IntelEntry, IntelStore};
 use crate::ipnet::{Cidr, any_contains};
+use crate::observability::inventory;
 use crate::policy::bans;
 use crate::policy::deception::{MarkKind, Marks, SavedMark};
 use crate::state::{Compiled, State};
@@ -126,6 +130,11 @@ pub(crate) fn engine_path(path: &Path) -> PathBuf {
     sibling(path, ".engine")
 }
 
+/// The inventory's file next to `path`.
+pub(crate) fn inventory_path(path: &Path) -> PathBuf {
+    sibling(path, ".inventory")
+}
+
 /// Checks `persistence.path` against the file system (once relative paths are
 /// resolved, so not in `GatewayConfig::validate`): its directory must exist, and the
 /// state files, where they exist, must be regular files.
@@ -140,7 +149,7 @@ pub(crate) fn check_path(cfg: &GatewayConfig) -> Result<(), String> {
             dir.display()
         ));
     }
-    for f in [path.clone(), engine_path(path)] {
+    for f in [path.clone(), engine_path(path), inventory_path(path)] {
         if fs::symlink_metadata(&f).is_ok_and(|m| !m.is_file()) {
             return Err(format!(
                 "persistence.path: {} exists and is not a regular file",
@@ -259,9 +268,14 @@ pub(crate) fn save(state: &State, path: &Path) -> Result<Saved, String> {
         serde_json::to_writer(w, &engine).map_err(io::Error::from)
     })
     .map_err(|e| (engine_path(path), e));
-    let written = match (state_written, engine_written) {
-        (Ok(a), Ok(b)) => Ok(a + b),
-        (Err(e), _) | (_, Err(e)) => Err(e),
+    let inventory = state.learned.inventory.export();
+    let inventory_written = write_atomic(&inventory_path(path), |w| {
+        serde_json::to_writer(w, &inventory).map_err(io::Error::from)
+    })
+    .map_err(|e| (inventory_path(path), e));
+    let written = match (state_written, engine_written, inventory_written) {
+        (Ok(a), Ok(b), Ok(c)) => Ok(a + b + c),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
     };
     let m = &state.runtime.metrics;
     match written {
@@ -642,6 +656,28 @@ pub(crate) fn restore(state: &State, path: &Path) {
             }
         }
     }
+
+    let file = inventory_path(path);
+    let none = "the API inventory starts empty";
+    match read::<inventory::Persisted>(&file) {
+        Read::Missing => {}
+        Read::Bad(why, keep) => warn(&file, &why, keep, none),
+        Read::Ok(saved) if saved.format != inventory::FORMAT => {
+            let why = format!(
+                "inventory format {}, this build reads {}",
+                saved.format,
+                inventory::FORMAT
+            );
+            warn(&file, &why, true, none);
+        }
+        Read::Ok(saved) => {
+            let (routes, params) = state.learned.inventory.restore(saved);
+            eprintln!(
+                "pattern-guard-gateway: restored {routes} API routes ({params} parameters) from {}",
+                file.display()
+            );
+        }
+    }
 }
 
 enum Read<T> {
@@ -764,11 +800,14 @@ mod tests {
         ] {
             a.learned.intel.add(c, e);
         }
+        a.learned.inventory.record("GET", "/item/{n}", 200, false);
         let saved = save(&a, &path).unwrap();
-        let both =
-            fs::metadata(&path).unwrap().len() + fs::metadata(engine_path(&path)).unwrap().len();
-        assert_eq!(saved.bytes, both);
-        for f in [path.clone(), engine_path(&path)] {
+        let all = [path.clone(), engine_path(&path), inventory_path(&path)]
+            .iter()
+            .map(|f| fs::metadata(f).unwrap().len())
+            .sum::<u64>();
+        assert_eq!(saved.bytes, all);
+        for f in [path.clone(), engine_path(&path), inventory_path(&path)] {
             assert!(!sibling(&f, ".tmp").exists());
             #[cfg(unix)]
             {
@@ -795,8 +834,9 @@ mod tests {
             Some(key.clone())
         );
         assert_eq!(b.learned.guard.snapshot().actors(), 20);
+        assert_eq!(b.learned.inventory.len(), 1);
         assert!(
-            path.exists() && engine_path(&path).exists(),
+            path.exists() && engine_path(&path).exists() && inventory_path(&path).exists(),
             "good files stay"
         );
 
@@ -1078,6 +1118,47 @@ mod tests {
             assert!(sibling(&engine, ".bad").exists() && !engine.exists());
             assert!(path.exists(), "the reputation file is fine");
         }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bad_inventory_file_costs_only_the_inventory() {
+        let d = dir("inventory");
+        let path = d.join("state.json");
+        let a = state("");
+        learn(&a);
+        a.learned.inventory.record("GET", "/item/{n}", 200, false);
+        let (c, e) = ban("203.0.113.7", Some(600));
+        a.learned.intel.add(c, e);
+        let file = inventory_path(&path);
+        let mut other_format = Value::Null;
+        for i in 0..3 {
+            save(&a, &path).unwrap();
+            match i {
+                0 => fs::write(&file, b"{\"format\": 1, \"routes\": [").unwrap(),
+                1 => {
+                    other_format = json(&file);
+                    other_format["format"] = Value::from(99);
+                    fs::write(&file, serde_json::to_vec(&other_format).unwrap()).unwrap();
+                }
+                _ => fs::write(&file, b"\x00").unwrap(),
+            }
+            let b = state("");
+            restore(&b, &path);
+            assert!(b.learned.inventory.is_empty());
+            assert_eq!(
+                b.learned.guard.snapshot().actors(),
+                20,
+                "the engine still comes back"
+            );
+            assert!(
+                b.learned.intel.lookup(ip("203.0.113.7")).is_some(),
+                "and the ban"
+            );
+            assert!(sibling(&file, ".bad").exists() && !file.exists());
+            let _ = fs::remove_file(sibling(&file, ".bad"));
+        }
+        assert_eq!(other_format["routes"][0]["route"], "GET /item/{n}");
         let _ = fs::remove_dir_all(&d);
     }
 
