@@ -15,7 +15,9 @@ block costs a customer, so prefer challenges while you build confidence.
 ## Reading the decision log
 
 Each line is JSON. The useful fields are `pattern_guard.action` / `layer` / `reasons` /
-`waf` / `reputation`, plus `src_ip` and `http.url`.
+`waf` / `reputation`, plus `src_ip` and `http.url`. An enforced block also has
+`pattern_guard.response_mode`: how it was answered (`[block_response]`); `http.status` is
+the decided status even when the client got a uniform 403 or a fake 200.
 
 ```bash
 L=/var/log/pattern-guard/decisions.jsonl
@@ -27,6 +29,9 @@ jq -r 'select(.pattern_guard.action != "allow") | .src_ip' $L | sort | uniq -c |
 jq -r '.pattern_guard.waf[]? | "\(.class) \(.location)"' $L | sort | uniq -c | sort -rn | head -20
 # everything about one request id (the id shown on the block page)
 grep '"request_id":"6afea734-3"' $L | jq .
+# how blocks were answered, and decoy touches (banned at once)
+jq -r 'select(.pattern_guard.response_mode) | .pattern_guard.response_mode' $L | sort | uniq -c
+jq -c 'select(.pattern_guard.reasons[]? | startswith("trap:decoy:"))' $L | head
 # would-be mitigations while in detect mode
 jq -c 'select(.pattern_guard.enforced == false and .pattern_guard.action != "allow")' $L | head
 ```

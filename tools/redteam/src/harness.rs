@@ -24,6 +24,20 @@ use crate::rng::Rng;
 /// The gateway config the harness uses unless told otherwise.
 pub const DEFAULT_CONFIG: &str = include_str!("../gateway.toml");
 
+/// `config` with its blocks answered in another `[block_response]` mode (`--block-mode`).
+/// A tarpit drips for 1 s, so a run stays short.
+pub fn with_block_mode(config: &str, mode: &str) -> Result<String, String> {
+    if !["standard", "uniform", "tarpit", "fake_success", "shadow"].contains(&mode) {
+        return Err(format!("unknown block mode {mode}"));
+    }
+    if config.contains("[block_response]") {
+        return Err("the gateway config already has a [block_response] section".into());
+    }
+    Ok(format!(
+        "{config}\n[block_response]\nmode = \"{mode}\"\ntarpit_secs = 1\n"
+    ))
+}
+
 /// Who attacks, from where, with which abilities.
 #[derive(Debug, Clone)]
 pub struct Scenario {
@@ -509,5 +523,12 @@ mod tests {
     fn the_default_config_parses() {
         let toml = DEFAULT_CONFIG.replace("{{UPSTREAM}}", "http://127.0.0.1:9");
         GatewayConfig::from_toml_str(&toml).unwrap();
+        for mode in ["uniform", "tarpit", "fake_success", "shadow"] {
+            let c = with_block_mode(&toml, mode).unwrap();
+            let c = GatewayConfig::from_toml_str(&c).unwrap();
+            assert_eq!(c.block_response.mode.as_str(), mode);
+        }
+        assert!(with_block_mode(&toml, "silent").is_err());
+        assert!(with_block_mode(&with_block_mode(&toml, "uniform").unwrap(), "tarpit").is_err());
     }
 }

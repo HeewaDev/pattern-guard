@@ -101,6 +101,9 @@ pub struct GatewayConfig {
     /// docs/GATEWAY.md#deception).
     #[serde(default)]
     pub deception: DeceptionConfig,
+    /// How an enforced block is answered (see docs/GATEWAY.md#block-responses).
+    #[serde(default)]
+    pub block_response: BlockResponseConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -569,6 +572,71 @@ fn d_deception_bytes() -> usize {
     512 * 1024
 }
 
+/// How an enforced Block is answered (prevent mode only; challenges and delays are
+/// unchanged).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockMode {
+    /// Per layer: the 403 block page, 429 + `Retry-After` for rate limits, the protocol and
+    /// operation statuses.
+    #[default]
+    Standard,
+    /// One status, body, header set and body length for every block.
+    Uniform,
+    /// The uniform answer, its body dripped out over `tarpit_secs`.
+    Tarpit,
+    /// A plausible 200: an empty HTML page, or `{}` / `[]` for other clients.
+    FakeSuccess,
+    /// Forwarded to `shadow_upstream` (a sandbox); `fake_success` without one.
+    Shadow,
+}
+
+impl BlockMode {
+    /// The name in the config and as `pattern_guard.response_mode` in the decision log.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlockMode::Standard => "standard",
+            BlockMode::Uniform => "uniform",
+            BlockMode::Tarpit => "tarpit",
+            BlockMode::FakeSuccess => "fake_success",
+            BlockMode::Shadow => "shadow",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockResponseConfig {
+    #[serde(default)]
+    pub mode: BlockMode,
+    /// Layers whose blocks keep the standard answer, e.g. `["rate_limit"]` (a 429 with
+    /// `Retry-After` that API clients back off on).
+    #[serde(default)]
+    pub standard_layers: Vec<String>,
+    /// How long a tarpitted answer takes to arrive.
+    #[serde(default = "d_tarpit_secs")]
+    pub tarpit_secs: f64,
+    /// Tarpitted answers in progress at once; beyond it, the uniform answer at once.
+    #[serde(default = "d_tarpit_max")]
+    pub tarpit_max: u32,
+    /// `http://host:port` of a sandbox that answers blocked requests in `shadow` mode.
+    #[serde(default)]
+    pub shadow_upstream: Option<String>,
+}
+
+impl Default for BlockResponseConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_tarpit_secs() -> f64 {
+    10.0
+}
+fn d_tarpit_max() -> u32 {
+    256
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LeakAction {
@@ -1019,6 +1087,35 @@ impl GatewayConfig {
         if d.max_body_bytes < 1024 {
             return Err("deception.max_body_bytes must be at least 1024".into());
         }
+        let b = &self.block_response;
+        for l in &b.standard_layers {
+            let ok = (crate::proxy::Layer::ALL.iter())
+                .any(|x| x.as_str() == l && *x != crate::proxy::Layer::DataLeak);
+            if !ok {
+                return Err(format!(
+                    "block_response.standard_layers: unknown layer {l:?}"
+                ));
+            }
+        }
+        let tarpit_ok = b.tarpit_secs > 0.0 && b.tarpit_secs <= 300.0; // NaN is not ok
+        if !tarpit_ok {
+            return Err("block_response.tarpit_secs must be above 0 and at most 300".into());
+        }
+        if b.tarpit_max == 0 {
+            return Err("block_response.tarpit_max must be at least 1".into());
+        }
+        if let Some(u) = &b.shadow_upstream {
+            let uri = (u
+                .starts_with("http://")
+                .then(|| u.parse::<hyper::Uri>().ok()))
+            .flatten()
+            .filter(|u| u.authority().is_some());
+            if uri.is_none() {
+                return Err(
+                    "block_response.shadow_upstream must be an http://host:port URL".into(),
+                );
+            }
+        }
         if self.crowdsec.enabled {
             if !self.crowdsec.url.starts_with("http://") {
                 return Err("crowdsec.url must be http:// (local API)".into());
@@ -1081,6 +1178,36 @@ mod tests {
         ));
         assert!(bad("[deception]\nmax_body_bytes = 10"));
         assert!(bad("[deception]\nban_secs = 10"), "unknown key");
+    }
+
+    #[test]
+    fn block_response_keys() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        assert_eq!(c.block_response.mode, BlockMode::Standard);
+        assert_eq!(c.block_response.tarpit_max, 256);
+        let bad = |t: &str| {
+            GatewayConfig::from_toml_str(&format!("upstream = \"http://x\"\n{t}\n")).is_err()
+        };
+        assert!(bad("[block_response]\nmode = \"silent\""));
+        assert!(bad("[block_response]\nstandard_layers = [\"ratelimit\"]"));
+        assert!(bad("[block_response]\nstandard_layers = [\"data_leak\"]"));
+        assert!(!bad(
+            "[block_response]\nstandard_layers = [\"rate_limit\", \"operation\"]"
+        ));
+        assert!(bad("[block_response]\ntarpit_secs = 0.0"));
+        assert!(bad("[block_response]\ntarpit_secs = 301.0"));
+        assert!(
+            !bad("[block_response]\ntarpit_secs = 5"),
+            "a whole number is fine"
+        );
+        assert!(bad("[block_response]\ntarpit_max = 0"));
+        assert!(bad(
+            "[block_response]\nshadow_upstream = \"https://sandbox\""
+        ));
+        assert!(bad("[block_response]\nshadow_upstream = \"http://\""));
+        assert!(!bad(
+            "[block_response]\nmode = \"shadow\"\nshadow_upstream = \"http://127.0.0.1:9000\""
+        ));
     }
 
     #[test]

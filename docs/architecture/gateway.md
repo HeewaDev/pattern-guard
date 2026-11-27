@@ -21,6 +21,7 @@ learning layers.
 | `reload.rs` | Hot reload: `reload`, `reload_from_path`, `watch_sighup` (Unix), `RESTART_ONLY` |
 | `proxy/mod.rs` | `handle`: the request pipeline and enforcement |
 | `proxy/verdict.rs` | Fusion: `Action`, `Layer` (the logged layer names), `Signal`, `Respond`, `Verdict` |
+| `proxy/blocking.rs` | `[block_response]`: how an enforced block is answered (`standard`, `uniform`, `tarpit` with its capped `Drip` body, `fake_success`, `shadow` via `forward_to` the sandbox) |
 | `proxy/client_ip.rs` | Real client IP behind trusted proxies |
 | `proxy/forward.rs` | Upstream request (header hygiene, timeout), response headers, response leak inspection |
 | `proxy/verify.rs` | `/.pattern-guard/verify`: checks a proof-of-work solution, sets the clearance cookie |
@@ -188,7 +189,7 @@ The engine's `Warn` maps to Allow. The `data_leak` layer is raised later, on the
 
 | Action | Prevent mode | ML feedback |
 |---|---|---|
-| **Block** | Status from the winning layer: `rate_limit` → **429** + `Retry-After`; `protocol` → 405 / 414 / 431 / 400 / 403; `operation` → its status (429 + `Retry-After`, 409 replay, 403 source / account); anything else → **403** block page (HTML or JSON by `Accept`) | `observe_response(status)` |
+| **Block** | `blocking::answer`. Standard: status from the winning layer: `rate_limit` → **429** + `Retry-After`; `protocol` → 405 / 414 / 431 / 400 / 403; `operation` → its status (429 + `Retry-After`, 409 replay, 403 source / account); anything else → **403** block page (HTML or JSON by `Accept`). Other `[block_response]` modes (unless the layer is in `standard_layers`): uniform 403, tarpit, fake 200, shadow sandbox | `observe_response(status)` with the decided status, whatever was sent |
 | **Challenge** | **403** with the proof-of-work page for browsers (`Accept: text/html`). After a `GET` it redirects back; a same-origin URL-encoded form `POST` (≤ 16 KiB, ≤ 200 fields) is sent again once solved; any other browser `POST` returns to its form page (same-origin `Referer`) or `/`. Other clients get JSON `{"error":"challenge_required"}` | *none*: deliberately neutral |
 | **Delay** | Sleep `min(engine delay or delay_max_secs, delay_max_secs)`, then forward | the upstream status |
 | **Allow** | Forward | the upstream status |
@@ -355,12 +356,15 @@ on 4 vCPUs shared with the client and the upstream (`examples/loadtest.rs`).
  "pattern_guard":{"request_id":"…","action":"block","layer":"waf","enforced":true,"mode":"prevent",
    "risk":0.12,"bot_score":87,"reasons":["waf:sqli at query:id (score 9.0)"],
    "waf":[{"class":"sqli","score":9.0,"location":"query:id","indicators":["…"],"sample":"…"}],
-   "country":null,"reputation":null}}
+   "country":null,"reputation":null,"response_mode":"standard"}}
 ```
 
 `event_type` is `alert` when the request was mitigated or had findings, and `http` otherwise. `src_ip` and
 `srcip` are both present for Suricata-style and Wazuh-style consumers. These fields are a
-public contract.
+public contract. `pattern_guard.response_mode` (`standard`, `uniform`, `tarpit`,
+`fake_success`, `shadow`) is present only for an enforced block, and `waf_omitted` only when
+findings were left out; `http.status` is always the decided status, not what a
+`[block_response]` mode sent.
 
 **Metrics** (`/metrics`): per-action counters, `would_mitigate`, challenges passed and failed,
 upstream errors, bodies too large, rejected connections, CrowdSec health, WAF hits per class, blocks per

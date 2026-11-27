@@ -52,6 +52,10 @@ pub struct Metrics {
     pub decoys_injected_html: AtomicU64,
     pub decoys_injected_robots: AtomicU64,
     decoy_touches: Mutex<HashMap<&'static str, u64>>,
+    /// Tarpitted block answers being dripped right now (`[block_response]`); also what
+    /// `tarpit_max` is enforced on.
+    pub tarpit_active: AtomicU64,
+    block_responses: Mutex<HashMap<&'static str, u64>>,
     waf: Mutex<HashMap<&'static str, u64>>,
     blocked_by: Mutex<HashMap<String, u64>>,
     feeds: Mutex<HashMap<&'static str, u64>>,
@@ -83,6 +87,16 @@ impl Metrics {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(decoy)
+            .or_default() += 1;
+    }
+
+    /// An enforced block was answered in this `[block_response]` mode.
+    pub fn inc_block_response(&self, mode: &'static str) {
+        *self
+            .block_responses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(mode)
             .or_default() += 1;
     }
 
@@ -218,6 +232,22 @@ impl Metrics {
         {
             let _ = writeln!(s, "pattern_guard_decoy_touches_total{{decoy=\"{k}\"}} {v}");
         }
+        c(
+            &mut s,
+            "pattern_guard_block_responses_total",
+            "Enforced blocks by how they were answered ([block_response] mode).",
+        );
+        for (k, v) in (self.block_responses.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(s, "pattern_guard_block_responses_total{{mode=\"{k}\"}} {v}");
+        }
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_tarpit_active Tarpitted block answers being dripped right now.\n# TYPE pattern_guard_tarpit_active gauge\npattern_guard_tarpit_active {}",
+            self.tarpit_active.load(Relaxed)
+        );
         c(
             &mut s,
             "pattern_guard_requests_rejected_total",

@@ -144,6 +144,7 @@ and the generated schema covers ≥ 95 % of observed routes in the simulator.
 - [ ] Challenge page collects passive client signals (`navigator.webdriver`, timing). A passed challenge becomes a strong "human" feature for the ML.
 - [ ] Tor exit, anonymiser and hosting-ASN lists as model features (not hard blocks).
 - [x] Account-takeover: per-account failure tracking across IPs and credential stuffing per IP (`[[logins]]`). [ ] Breached-password check via k-anonymity range queries.
+- [x] Block answers as a policy (`[block_response]`): uniform, tarpit, fake success, shadow sandbox, so an agent can't tell why, or whether, it was blocked.
 - [x] Deception against autonomous attack agents (`[deception]`): per-deployment decoys in pages and robots.txt; a touch bans the IP and the account and challenges the subnet. [ ] Feed "confirmed hostile" to the behavioural model as a feature (changes `FEATURE_NAMES`, the model TOML and the engine snapshot layout).
 
 **Done when:** headless-browser and residential-proxy scenarios are added to the

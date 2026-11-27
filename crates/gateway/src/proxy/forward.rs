@@ -11,6 +11,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Frame, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::http::uri::{Authority, Scheme};
 use hyper::{Request, Response, StatusCode, Uri};
 use pattern_guard::Assessment;
 
@@ -64,14 +65,31 @@ pub(super) async fn forward(
     id: &str,
     assessment: Option<&Assessment>,
 ) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
+    let to = (&c.upstream_scheme, &c.upstream_authority);
+    forward_to(state, c, to, parts, body, peer, ip, id, assessment).await
+}
+
+/// [`forward`] to another upstream (`[block_response]` shadow mode: the sandbox).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn forward_to(
+    state: &State,
+    c: &Compiled,
+    (scheme, authority): (&Scheme, &Authority),
+    parts: hyper::http::request::Parts,
+    body: Bytes,
+    peer: IpAddr,
+    ip: IpAddr,
+    id: &str,
+    assessment: Option<&Assessment>,
+) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
     let pq = parts
         .uri
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/");
     let uri = match Uri::builder()
-        .scheme(c.upstream_scheme.clone())
-        .authority(c.upstream_authority.clone())
+        .scheme(scheme.clone())
+        .authority(authority.clone())
         .path_and_query(pq)
         .build()
     {
@@ -125,7 +143,7 @@ pub(super) async fn forward(
         }
     }
     if !c.cfg.preserve_host {
-        if let Ok(v) = HeaderValue::from_str(c.upstream_authority.as_str()) {
+        if let Ok(v) = HeaderValue::from_str(authority.as_str()) {
             headers.insert(header::HOST, v);
         }
     }

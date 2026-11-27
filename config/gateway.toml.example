@@ -203,6 +203,20 @@ ban_accounts = true
 challenge_subnet = true
 challenge_fingerprint = false # needs client_ip.fingerprint_header; shared by whole browser builds
 
+# ---- How an enforced block is answered (prevent mode; challenges and delays unchanged).
+# standard: each layer's own answer (403 page, 429 + Retry-After, 405, 409, …).
+# uniform: one 403, body, header set and length for every block (hides which layer).
+# tarpit: the uniform answer dripped out over tarpit_secs (at most tarpit_max at once).
+# fake_success: a plausible empty 200 (HTML page, {} or []). shadow: forwarded to a sandbox.
+# The decision log keeps the real layer and status, plus pattern_guard.response_mode.
+# A person blocked by mistake gets no message with fake_success / shadow: see docs/GATEWAY.md.
+[block_response]
+mode = "standard"
+standard_layers = []          # e.g. ["rate_limit", "operation"] for API clients
+tarpit_secs = 10
+tarpit_max = 256
+# shadow_upstream = "http://127.0.0.1:9000"
+
 # ---- HTTP protocol enforcement (OWASP CRS 911/920 ideas). Defaults shown.
 [protocol]
 enabled = true

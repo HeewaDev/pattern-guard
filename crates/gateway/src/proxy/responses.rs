@@ -7,7 +7,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode};
 
-use super::Body;
+use super::{Body, Respond};
 use crate::util::header_str;
 
 pub fn full(b: impl Into<Bytes>) -> Body {
@@ -36,10 +36,10 @@ pub(super) fn wants_html(h: &HeaderMap) -> bool {
     header_str(h, "accept").is_some_and(|a| a.contains("text/html"))
 }
 
-pub(super) fn block_page(h: &HeaderMap, id: &str) -> Response<Body> {
+/// The block page's content type and body: HTML for browsers, JSON for other clients.
+pub(super) fn block_body(h: &HeaderMap, id: &str) -> (&'static str, String) {
     if wants_html(h) {
-        respond(
-            StatusCode::FORBIDDEN,
+        (
             "text/html; charset=utf-8",
             format!(
                 "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Access denied</title>\
@@ -48,11 +48,25 @@ pub(super) fn block_page(h: &HeaderMap, id: &str) -> Response<Body> {
             ),
         )
     } else {
-        respond(
-            StatusCode::FORBIDDEN,
+        (
             "application/json",
             format!("{{\"error\":\"blocked\",\"request_id\":\"{id}\"}}"),
         )
+    }
+}
+
+pub(super) fn block_page(h: &HeaderMap, id: &str) -> Response<Body> {
+    let (content_type, body) = block_body(h, id);
+    respond(StatusCode::FORBIDDEN, content_type, body)
+}
+
+/// The standard answer to an enforced block: the winning layer's (block page, 429 with
+/// `Retry-After`, or a specific status).
+pub(super) fn standard(respond: &Respond, h: &HeaderMap, id: &str) -> Response<Body> {
+    match respond {
+        Respond::BlockPage => block_page(h, id),
+        Respond::TooManyRequests { retry_after } => too_many_requests(h, id, *retry_after),
+        Respond::Status { status, reason } => error_response(h, id, *status, reason),
     }
 }
 

@@ -99,11 +99,15 @@ pub(super) struct LogCtx<'a> {
     pub(super) layer: Layer,
     pub(super) enforced: bool,
     pub(super) country: Option<&'a str>,
+    /// How an enforced block was answered (`[block_response]`); `None` otherwise.
+    pub(super) response_mode: Option<&'static str>,
 }
 
 /// The decision-log JSON line. Field names are a public contract (SIEM rules, Wazuh
 /// decoders and dashboards key on them). `pattern_guard.waf_omitted` is only present
-/// when findings beyond `MAX_LOGGED_FINDINGS` were left out.
+/// when findings beyond `MAX_LOGGED_FINDINGS` were left out, and
+/// `pattern_guard.response_mode` only for an enforced block (`standard`, `uniform`,
+/// `tarpit`, `fake_success`, `shadow`): `http.status` stays the decided status.
 fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String {
     let kept = strongest(c.findings);
     let omitted = c.findings.len() - kept.len();
@@ -150,6 +154,9 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
     });
     if omitted > 0 {
         line["pattern_guard"]["waf_omitted"] = omitted.into();
+    }
+    if let Some(m) = c.response_mode {
+        line["pattern_guard"]["response_mode"] = m.into();
     }
     line.to_string()
 }
@@ -236,6 +243,7 @@ mod tests {
             layer: Layer::Waf,
             enforced: true,
             country: None,
+            response_mode: Some("uniform"),
         };
         let l = line(&parts, &ctx, 403);
         assert!(l.len() < 12 * 1024, "line of {} bytes", l.len());
@@ -253,6 +261,8 @@ mod tests {
         assert_eq!(f["class"], "xss");
         assert_eq!(v["pattern_guard"]["layer"], "waf");
         assert!(v["pattern_guard"].get("waf_omitted").is_none());
+        assert_eq!(v["pattern_guard"]["response_mode"], "uniform");
+        assert_eq!(v["http"]["status"], 403);
     }
 
     fn finding(score: f64, location: String) -> Finding {

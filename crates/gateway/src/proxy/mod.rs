@@ -1,6 +1,7 @@
 //! Request path: access lists → threat intel → WAF → behavioural ML → one decision →
 //! enforce (or log, in detect mode) → forward → feed the response back to the engine.
 
+mod blocking;
 mod client_ip;
 mod decision_log;
 mod forward;
@@ -27,7 +28,7 @@ pub use verdict::{Action, Layer, Respond, Signal, Verdict};
 
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
-use responses::{block_page, error_response, respond, too_many_requests, wants_html};
+use responses::{respond, wants_html};
 use verify::verify;
 
 use crate::challenge::VERIFY_PATH;
@@ -421,12 +422,15 @@ pub async fn handle(
         layer,
         enforced: enforce,
         country,
+        response_mode: None,
     };
 
     // ---- enforce ----
     if enforce {
         match action {
             Action::Block => {
+                // the ML, the inventory and the log see the decided status, whatever the
+                // `[block_response]` mode sends
                 let respond = verdict.respond();
                 let status = respond.status().as_u16();
                 state.learned.guard.observe_response(&event, status);
@@ -436,16 +440,22 @@ pub async fn handle(
                         .inventory
                         .record(parts.method.as_str(), t, status, true);
                 }
+                let to = blocking::Blocked {
+                    layer,
+                    respond,
+                    peer,
+                    ip,
+                    id: &id,
+                };
+                let (resp, mode) =
+                    blocking::answer(&state, &c, to, &parts, body, &assessment).await;
+                state.runtime.metrics.inc_block_response(mode.as_str());
+                let ctx = LogCtx {
+                    response_mode: Some(mode.as_str()),
+                    ..ctx
+                };
                 log_decision(&state, &parts, &ctx, status);
-                return Ok(match respond {
-                    Respond::BlockPage => block_page(&parts.headers, &id),
-                    Respond::TooManyRequests { retry_after } => {
-                        too_many_requests(&parts.headers, &id, *retry_after)
-                    }
-                    Respond::Status { status, reason } => {
-                        error_response(&parts.headers, &id, *status, reason)
-                    }
-                });
+                return Ok(resp);
             }
             Action::Challenge => {
                 // Neutral for the behavioural engine: a human who meets a challenge must

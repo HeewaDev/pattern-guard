@@ -43,9 +43,70 @@ Caddy, HAProxy, a cloud load balancer or a CDN — and list that hop in
 | Allow | proxied to your app; `x-pattern-guard-bot-score`, `-risk`, `-request-id` added | your app's status |
 | Delay | proxied after up to `delay_max_secs` | your app's status |
 | Challenge | 403 page that solves a SHA-256 proof-of-work in the browser (~0.1–0.5 s at difficulty 16), then sets an HttpOnly, IP-bound clearance cookie for `ttl_secs`. A challenged form `POST` from your own pages (same-origin, URL-encoded) is sent again automatically once solved, so a login isn't lost; other browser POSTs return to the form page. Non-HTML clients get `{"error":"challenge_required"}` | neutral (humans aren't punished for meeting a challenge) |
-| Block | 403 page / JSON with a request id | 403 (repeated attempts escalate) |
+| Block | 403 page / JSON with a request id (429 for rate limits, the protocol and operation statuses); see [Block responses](#block-responses) for other answers | the decided status (repeated attempts escalate) |
 
 A valid clearance cookie lifts Challenge and Delay, never Block.
+
+## Block responses
+
+By default each layer answers a block its own way (403 page, 429 + `Retry-After`, 405,
+409, …), which tells an attacker exactly which defence it hit and how to work around it.
+`[block_response]` makes the answer a policy choice. It applies to enforced blocks only:
+challenges, delays and detect mode are unchanged.
+
+```toml
+[block_response]
+mode = "standard"           # standard | uniform | tarpit | fake_success | shadow
+standard_layers = []        # layers that keep the standard answer, e.g. ["rate_limit", "operation"]
+tarpit_secs = 10            # tarpit: how long the answer takes
+tarpit_max = 256            # tarpit: at most this many at once; beyond it, the uniform answer at once
+# shadow_upstream = "http://127.0.0.1:9000"   # shadow: a sandbox; fake_success without one
+```
+
+| Mode | The client gets |
+|---|---|
+| `standard` (default) | The winning layer's answer, as above |
+| `uniform` | The same for every block: 403, the block page (HTML for browsers, JSON otherwise), the same headers, the same body length (the request id is padded to its longest form) |
+| `tarpit` | The uniform answer, its headers at once and its body dripped out over `tarpit_secs` |
+| `fake_success` | A plausible 200: an empty HTML page for browsers; for other clients `[]` when a `GET` asks for what looks like a collection (the last path segment is a plural word, `/api/orders`), `{}` otherwise. Security headers and `Cache-Control: no-store`, so no cache keeps it |
+| `shadow` | The request goes to `shadow_upstream`, a sandbox (a copy of the app with fake data, a honeypot), and its answer is passed on. Without a sandbox, or when it fails (502 / 504), `fake_success` |
+
+Whatever the mode, the decision log keeps the real layer and the decided status
+(`http.status`, e.g. 429 for a rate limit), and adds `pattern_guard.response_mode` with the
+answer actually used (a tarpit over its cap is logged `uniform`, a shadow that fell back
+`fake_success`). The behavioural engine is told the decided status too, so it learns the
+same in every mode. `pattern_guard_block_responses_total{mode}` counts the answers and
+`pattern_guard_tarpit_active` the tarpits in progress. A response replaced because it
+leaked data (`[response_inspection]`) is still the 500 page, and refusals before the
+pipeline (413, 408, 503, the in-flight 429) are unchanged.
+
+**Trade-offs.**
+- `uniform` hides *which* layer blocked, not *that* a request was blocked, nor when: a
+  block is answered without asking your application, so it comes back faster than an
+  allowed request (a timing oracle). `tarpit` turns that around (blocks are slow) but is
+  just as recognisable; `fake_success` and `shadow` hide the block itself, `shadow` best,
+  because its answers come from a real application.
+- A person blocked by mistake is worse off with `fake_success` or `shadow`: they get an
+  empty page or sandbox data instead of a message with a request id to quote, and a form
+  they sent seems to have worked. Use these modes where blocks are near-certain (bans,
+  traps, decoys), or keep the layers that can be wrong (`waf`, `behaviour`) in
+  `standard_layers`.
+- API clients rely on 429 + `Retry-After` to back off, and payment providers on 409 for a
+  replayed transaction: `standard_layers = ["rate_limit", "operation"]` keeps those, at the
+  cost of telling an attacker where the limits are.
+- A tarpit holds a connection per tarpitted request for `tarpit_secs`; `tarpit_max` caps
+  them, and `limits.max_connections_per_ip` caps them per client. A graceful shutdown
+  waits for a tarpit in progress like for any response, at most
+  `limits.shutdown_grace_secs` (7 s), so with `tarpit_secs` above that a stop while an
+  attacker is tarpitted takes the whole grace period.
+- Measured with the red-team harness (`--block-mode`, seed 7): `uniform` changed nothing for
+  its attacker, which only needs to know that it was blocked. A 1 s `tarpit` left the
+  request counts as they were and stretched the time to the first bypass (residential-proxy
+  rotation: 20 s → 168 s). `fake_success` hid the bans: single-address attackers that used
+  to stop when locked out sent ~100 requests into fake answers and found nothing. But an
+  attacker that reads a fake 200 as "this payload does nothing" moves on to its next one
+  sooner instead of mutating the blocked one, and through rotation it reached a payload the
+  WAF misses at request 14 instead of 297. Hiding blocks is no substitute for detection.
 
 Precedence: an `allow` list entry or `allow` rule skips everything; otherwise the most
 severe layer wins (Block > Challenge > Delay > Allow). The deciding layer appears as
@@ -473,7 +534,7 @@ then also blocked from the web app.
 object per mitigated (or WAF-flagged) request using EVE/ECS-style fields (`timestamp`,
 `event_type`, `src_ip`, `srcip`, `http.url`, `http.http_user_agent`, `http.status`) plus a
 `pattern_guard` object (`action`, `layer`, `enforced`, `risk`, `bot_score`, `reasons`, `waf`,
-`reputation`). Wazuh can read it with
+`reputation`, and `response_mode` for an enforced block). Wazuh can read it with
 `<localfile><log_format>json</log_format><location>/path/decisions.jsonl</location></localfile>`
 and a rule on `pattern_guard.action`. An example rule follows; it has not been tested
 against a live Wazuh manager:
@@ -728,7 +789,7 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
 
 | Path | |
 |---|---|
-| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), decoys injected and touched |
+| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), decoys injected and touched, block answers by mode and tarpits in progress |
 | `/healthz` | `ok` |
 | `/inventory` | API discovery: every route template seen (`GET /api/items/{n}`), with volume, block count, status codes, first/last seen. At most 10 000 routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |
 | `/bans` | Active automatic, trap and decoy bans: IP (or `/64`, see below), reason, seconds left; soonest-expiring first |

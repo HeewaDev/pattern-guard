@@ -3,7 +3,7 @@
 //! ```text
 //! cargo run --release -p pattern-guard-redteam -- [--seed N] [--pace-ms N] [--budget N]
 //!     [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln NAME]…
-//!     [--config gateway.toml] [--attacker-cmd CMD]
+//!     [--config gateway.toml] [--block-mode MODE] [--attacker-cmd CMD]
 //!     [--json FILE] [--markdown FILE] [--verbose]
 //! ```
 //!
@@ -16,7 +16,7 @@ use pattern_guard_redteam::Vuln;
 use pattern_guard_redteam::harness::{self, ScenarioResult, Settings};
 use pattern_guard_redteam::report;
 
-const USAGE: &str = "usage: redteam [--seed N] [--pace-ms N] [--budget N] [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln sqli|xss|traversal|cmdi|bola|bruteforce]… [--config FILE] [--attacker-cmd CMD] [--json FILE] [--markdown FILE] [--verbose]";
+const USAGE: &str = "usage: redteam [--seed N] [--pace-ms N] [--budget N] [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln sqli|xss|traversal|cmdi|bola|bruteforce]… [--config FILE] [--block-mode uniform|tarpit|fake_success|shadow] [--attacker-cmd CMD] [--json FILE] [--markdown FILE] [--verbose]";
 
 fn fail(msg: &str) -> ! {
     eprintln!("redteam: {msg}\n{USAGE}");
@@ -28,6 +28,7 @@ fn main() {
     let mut set = Settings::default();
     let mut only: Vec<String> = Vec::new();
     let mut json_path = None;
+    let mut block_mode = None;
     let mut md_path = None;
     let mut i = 0;
     while i < args.len() {
@@ -65,11 +66,16 @@ fn main() {
                     .unwrap_or_else(|e| fail(&format!("cannot read {value}: {e}")));
             }
             "--attacker-cmd" => set.attacker_cmd = Some(value.clone()),
+            "--block-mode" => block_mode = Some(value.clone()),
             "--json" => json_path = Some(value.clone()),
             "--markdown" => md_path = Some(value.clone()),
             _ => fail(&format!("unknown option {flag}")),
         }
         i += 2;
+    }
+    if let Some(mode) = block_mode {
+        set.gateway_config =
+            harness::with_block_mode(&set.gateway_config, &mode).unwrap_or_else(|e| fail(&e));
     }
     let all = harness::scenarios(set.seed);
     for name in &only {
