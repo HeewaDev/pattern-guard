@@ -3004,6 +3004,11 @@ async fn start_api_upstream() -> SocketAddr {
                             StatusCode::OK,
                             r#"{"id": 7, "card": {"number": "4111 1111 1111 1111", "brand": "visa"}, "owner": {"name": "Jane"}}"#,
                         )
+                    } else if path.starts_with("/api/accounts/") {
+                        (
+                            StatusCode::OK,
+                            r#"{"bank_account": "DE89370400440532013000", "primaryAccountNumber": "4111111111111111"}"#,
+                        )
                     } else if path.starts_with("/api/orders/") {
                         // an order number that passes the Luhn check by chance
                         (
@@ -3570,4 +3575,65 @@ async fn wait_for_listener(addr: SocketAddr) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("{addr} never accepted");
+}
+
+#[tokio::test]
+async fn masking_keeps_the_url_structure_and_accounts_are_labelled() {
+    use pattern_guard_gateway::hardening::classify::Class;
+    let dir = test_dir("mask-structure");
+    let (gw, log) = start_api_gateway(&dir, "[api]\nclassify_one_in = 1\n").await;
+    let client = ("x-forwarded-for", "198.51.100.60");
+    // an IBAN in the path, a card under an account name, an encoded `&`, `=`, `#` and `/`
+    // in a value with an e-mail address, and an attack so the request is logged
+    let target = "/api/accounts/DE89370400440532013000/balance?account_number=4111111111111111&q=x%26role%3Dadmin%23top%2Fa%20jane@example.com&x=%3Cscript%3Ealert(1)%3C/script%3E";
+    let r = send(gw.addr, "GET", target, &[client], "").await;
+    assert_eq!(r.status, StatusCode::OK, "detect mode");
+    let is_accounts = |v: &serde_json::Value| {
+        v["http"]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("/api/accounts/"))
+    };
+    let lines = log_lines_where(&log, 1, is_accounts).await;
+    let line = lines.iter().find(|v| is_accounts(v)).unwrap();
+    let url = line["http"]["url"].as_str().unwrap();
+    assert_eq!(
+        url,
+        "/api/accounts/DE89**************3000/balance?account_number=4111********1111&q=x%26role%3Dadmin%23top%2Fa+j***@example.com&x=%3Cscript%3Ealert(1)%3C/script%3E"
+    );
+    // the logged URL has the parameters and segments the client sent, no more
+    let params: Vec<&str> = url
+        .split_once('?')
+        .unwrap()
+        .1
+        .split('&')
+        .map(|p| p.split('=').next().unwrap())
+        .collect();
+    assert_eq!(params, ["account_number", "q", "x"]);
+    assert!(!url.contains('#'));
+    assert_eq!(url.split('?').next().unwrap().matches('/').count(), 4);
+    let all = std::fs::read_to_string(&log).unwrap();
+    for raw in [
+        "DE89370400440532013000",
+        "4111111111111111",
+        "jane@example.com",
+    ] {
+        assert!(!all.contains(raw), "{raw} in the log");
+    }
+    // the response is labelled: a card under `primaryAccountNumber`, an IBAN under
+    // `bank_account`
+    let inv = &gw.state.learned.inventory;
+    wait_for("the account labels", || {
+        inv.sensitivity_of("GET", "/api/accounts/DE89370400440532013000/balance")
+            == Some(Class::Card)
+    })
+    .await;
+    let route = inv.route_of("GET", "/api/accounts/DE89370400440532013000/balance");
+    assert_eq!(route, "GET /api/accounts/{hex}/balance");
+    let (_, r) = inv
+        .snapshot()
+        .into_iter()
+        .find(|(k, _)| *k == route)
+        .unwrap();
+    assert_eq!(Class::in_bits(r.data_classes), [Class::Iban, Class::Card]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

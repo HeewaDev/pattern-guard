@@ -46,7 +46,7 @@ learning layers.
 | `hardening/headers.rs` | Security headers added to responses, fingerprinting headers removed |
 | `hardening/leaks.rs` | Response signatures: SQL / PHP / Java / Python / .NET / Node errors, directory listings, private keys, AWS keys |
 | `hardening/decoys.rs` | Puts the decoys into HTML pages (a small tokenizer that never inserts into comments, tags or raw text) and robots.txt; buffers at most `max_body_bytes` for one second |
-| `hardening/classify.rs` | Sensitive data: `Class` (email < phone < iban < secret < national_id < card), recognisers by look and field name (Luhn and scheme, IBAN mod 97, secret formats shared with `leaks.rs`, entropy under credential names), `classify_json` for sampled responses, `Classifier` / `Sample` / `Tee` (1 in `classify_one_in` responses copied as they stream, classified on a blocking thread, ≤ 64 at a time), and the decision-log masks (`mask_url`, `mask_evidence`, `mask_text`) |
+| `hardening/classify.rs` | Sensitive data: `Class` (email < phone < iban < secret < national_id < card), recognisers by look and field name (Luhn and scheme, IBAN mod 97 whatever the name, secret formats shared with `leaks.rs`, entropy under credential names), `classify_json` for sampled responses, `Classifier` / `Sample` / `Tee` (1 in `classify_one_in` responses copied as they stream, classified on a blocking thread, ≤ 64 at a time), and the decision-log masks (`mask_url`, `mask_evidence`, `mask_text`) |
 | `observability/metrics.rs` | Prometheus text exposition (atomics plus small mutex maps) |
 | `observability/eventlog.rs` | Async JSON-lines writer (bounded channel → file) |
 | `observability/inventory.rs` | API inventory (`Inventory`): confirmed routes and routes on probation (both LRU), per route the request, block, served and status counts, parameters with counts per inferred type, credential kinds, labels, the use of the spec's operations; confirmation (documented, or evidence from `confirm_clients` clients or days), shadow / change alerts (`observe`), zombie alerts (`zombies`), trusted uses (`mark_used`), the alert-line budget, export of the confirmed routes and capped restore for persistence; `route_of` / `sensitivity_of` |
@@ -374,7 +374,9 @@ on 4 vCPUs shared with the client and the upstream (`examples/loadtest.rs`).
 `event_type` is `alert` when the request was mitigated or had findings, and `http` otherwise.
 With `log.mask` (default), card numbers, IBANs, e-mail addresses, secrets, national ids and
 phone numbers in `http.url`, `http_user_agent`, WAF `location` / `sample` and `reasons` are
-masked before they are truncated (`hardening/classify.rs`). `src_ip` and
+masked before they are truncated (`hardening/classify.rs`); a masked URL value is
+percent-encoded again, so the URL keeps its structure, and the digits at the end of a WAF
+sample the WAF cut (`waf::SAMPLE_BYTES`) are masked. `src_ip` and
 `srcip` are both present for Suricata-style and Wazuh-style consumers. These fields are a
 public contract. `pattern_guard.response_mode` (`standard`, `uniform`, `tarpit`,
 `fake_success`, `shadow`) is present only for an enforced block, and `waf_omitted` only when

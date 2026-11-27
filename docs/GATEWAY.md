@@ -782,10 +782,10 @@ records), on a blocking thread: for a high-volume API with large responses, rais
 
 | Class | Recognised by its look | Field name needed |
 |---|---|---|
-| `card` | 13–19 digits passing Luhn with the prefix and length of a real scheme (Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay, Mir) | a card-like name (`card_number`, `pan`, `cc`, `card.number`), or written in groups (`4111 1111 1111 1111`). Never under an id-like name (`id`, `order_number`, `reference`, `sku`, `tracking`, …) |
+| `card` | 13–19 digits passing Luhn with the prefix and length of a real scheme (Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay, Mir) | a card-like name (`card_number`, `pan`, `cc`, `card.number`, `primaryAccountNumber`), or written in groups (`4111 1111 1111 1111`). Never under an id-like name (`id`, `order_number`, `reference`, `sku`, `tracking`, …); an account is not one (`account.card_number` is a card) |
 | `national_id` | 5–24 characters with at least 5 digits | `ssn`, `national_id`, `tax_id`, `passport`, `nin`, `bsn`, `cpf`, … |
-| `secret` | a JWT, an AWS access key, a private key, GitHub / GitLab / Slack / Stripe / Google keys | or under a credential name: any real password (not `********` or `[REDACTED]`), a card code or PIN (3–4 digits), a token, API key or session value of a token alphabet with two character kinds and ≥ 3 bits of entropy per character. Names that describe a credential (`password_policy`, `token_type`, `expires_at`), cursors and CSRF tokens don't count |
-| `iban` | the country's IBAN length and mod 97 | no; not under an id-like name |
+| `secret` | a JWT, an AWS access key, a private key, GitHub / GitLab / Slack / Stripe / Google keys, a Telegram bot token | or under a credential name: any real password (not `********` or `[REDACTED]`; `password`, `pwd`, `pass`, `user_pass`, not `boarding_pass`), a card code or PIN (3–4 digits), a token, API key or session value of a token alphabet with two character kinds and ≥ 3 bits of entropy per character. Names that describe a credential (`password_policy`, `token_type`, `expires_at`), cursors and CSRF tokens don't count |
+| `iban` | the country's IBAN length and mod 97 | no (`bank_account`, `account_iban`, a `reference`: the check digits are enough) |
 | `phone` | 7–15 digits with `+ ( ) - .` and spaces | `phone`, `mobile`, `tel`, `msisdn`, `fax` |
 | `email` | `local@domain.tld`, not a file name (`logo@2x.png`) | no |
 
@@ -801,19 +801,33 @@ Metrics: `pattern_guard_responses_classified_total` and
 Order numbers pass Luhn one time in ten, UUIDs and base64 ids have a token's entropy, and a
 page cursor is base64 JSON: so a bare number is a card only under a card-like name, an id
 name rules a card out, and entropy counts only under a credential name. A response that
-returns an order number `4000000000000002` and a request id UUID isn't labelled.
+returns an order number `4000000000000002` and a request id UUID isn't labelled. A bare
+card number under `account_number` isn't labelled either (it may be a bank account
+number); grouped, or under a card-like name, it is.
 
 **Masking** (`[log] mask`, default on). Before values are cut to their log lengths, the
 decision log and the console line mask:
 
 - `http.url`: query values by their name and look (`card=4111********1111`,
-  `email=j***@example.com`, `password=********`, `ssn=***-**-**89`, `api_key=f3Kq********`,
-  `iban=DE89**************3000`), and path segments by their look (`/cards/4111********1111`,
-  `/users/j***@example.com`; a number after an id-like segment such as `/orders/` stays).
-  A masked value is shown decoded; everything else is logged as received;
+  `email=j***@example.com`, `password=********`, `pass=********`, `ssn=***-**-**89`,
+  `api_key=f3Kq********`, `key=f3Kq********` for a random key, `iban=DE89**************3000`),
+  and path segments by their look (`/cards/4111********1111`, `/users/j***@example.com`,
+  `/bot1102********/sendMessage`) and a token after a credential segment
+  (`/reset/********`, `/invite/V1St********`, `/share/…`, `/verify/…`). A card number
+  (Luhn and a scheme) or an IBAN is masked whatever its name or the segment before it
+  says (`order_id=4111********1111`, `/accounts/DE89**************3000`). A masked value is
+  percent-encoded again (`&`, `=`, `#`, `/`, `+`, `%` and non-ASCII as `%XX`, a space as `+`
+  in the query), so the logged URL has exactly the parameters and segments the client
+  sent; everything else is logged as received;
 - WAF `sample`: card numbers, IBANs, e-mail addresses and known secret formats in it, and
   values a credential name marks (`cvv`, `api_key`, `sid`). An attack in a password
-  field stays readable: it is the evidence;
+  field stays readable: it is the evidence. A serialised Java, .NET or Ruby object under a
+  credential name (a `JSESSIONID` of `rO0AB…`) keeps its first 64 characters, the stream
+  header and first class name, and a PHP object its class name (`O:8:"stdClass"********`):
+  that is the evidence of a deserialisation attack; Python pickles and other formats whose
+  first bytes can be data are masked like any token. The WAF cuts a sample at 160 bytes
+  without a mark, so in a sample that long a run of 7 digits or more at the end is masked
+  but for its first 4, whatever it is;
 - WAF `location`, `reasons` and `http.http_user_agent`: card numbers, IBANs, e-mail
   addresses and known secret formats.
 

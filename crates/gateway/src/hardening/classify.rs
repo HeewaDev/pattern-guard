@@ -14,19 +14,20 @@
 //! |---|---|---|
 //! | `email` | `local@domain.tld`, not a file name (`logo@2x.png`) | no |
 //! | `phone` | 7–15 digits with `+ ( ) - .` and spaces | `phone`, `mobile`, `tel`, `msisdn`, `fax` |
-//! | `iban` | the country's IBAN length, mod 97 | no (not under an id / order / reference name) |
+//! | `iban` | the country's IBAN length, mod 97 | no |
 //! | `secret` | a JWT, an AWS access key, a private key, GitHub / GitLab / Slack / Stripe / Google keys | or: a password (any real value), a card code or PIN (3–4 digits), a token, API key or session value with a token's alphabet and ≥ 3 bits of entropy per character |
 //! | `national_id` | 5–24 characters, ≥ 5 digits | `ssn`, `national_id`, `tax_id`, `passport`, `nin`, … |
 //! | `card` | 13–19 digits, Luhn, a real scheme's prefix and length | yes, or written in groups (`4111 1111 1111 1111`); never under an id / order / reference name |
 //!
 //! False positives are the hard part: an order number passes Luhn one time in ten, a UUID
 //! or a long base64 id has a token's entropy, a page cursor is base64 JSON. So a bare digit
-//! string is a card only under a card-like name, an id-like name rules a card or IBAN out,
-//! entropy counts only under a credential-like name, and names that describe a credential
-//! (`password_policy`, `token_type`, `expires_at`) or are cursors and CSRF tokens don't
-//! count. The log masking is more eager than the labels (a card-like number is masked
-//! unless its name says it is an id): a masked order number costs a little debugging, an
-//! unmasked card number a PCI finding.
+//! string is a card only under a card-like name (`card_number`, `pan`,
+//! `primaryAccountNumber`), an id-like name rules a card out, entropy counts only under a
+//! credential-like name, and names that describe a credential (`password_policy`,
+//! `token_type`, `expires_at`) or are cursors and CSRF tokens don't count. An IBAN's check
+//! digits are strong enough on their own. The log masking is more eager than the labels: a
+//! card-like number or an IBAN is masked whatever its name says. A masked order number
+//! costs a little debugging, an unmasked card number a PCI finding.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ use crate::observability::discovery::is_email;
 use crate::observability::inventory::Inventory;
 use crate::observability::jsonwalk::{self, Limits};
 use crate::observability::metrics::Metrics;
+use crate::observability::template::{entropy, generated};
 use crate::state::State;
 use crate::util::form_decode;
 
@@ -118,7 +120,15 @@ const CARD: &[&str] = &[
     "creditcard",
     "debitcard",
 ];
-/// Identifiers and references: their numbers are not cards or IBANs.
+/// Compounds found anywhere in the joined words of a card's name.
+const CARD_JOINED: &[&str] = &[
+    "creditcard",
+    "debitcard",
+    "cardnumber",
+    "primaryaccountnumber",
+];
+/// Identifiers and references: a bare number under one is not a card (an account is not:
+/// `account_number` can hold a card, an IBAN or a bank account number).
 const IDENT: &[&str] = &[
     "id",
     "uuid",
@@ -136,8 +146,6 @@ const IDENT: &[&str] = &[
     "imei",
     "iccid",
     "serial",
-    "account",
-    "acct",
     "transaction",
     "txn",
     "ticket",
@@ -155,6 +163,12 @@ const IDENT: &[&str] = &[
     "ts",
 ];
 const PASSWORD: &[&str] = &["password", "passwd", "pwd", "passphrase", "passcode"];
+/// Words before `pass` or `pw` that make it a password (`user_pass`, `newPw`; not
+/// `boarding_pass`).
+const PASS_OWNERS: &[&str] = &[
+    "user", "login", "admin", "db", "root", "new", "old", "current", "confirm", "my", "account",
+    "ftp", "smtp", "mail",
+];
 const PIN: &[&str] = &["cvv", "cvv2", "cvc", "cvc2", "csc", "pin"];
 const SECRET: &[&str] = &[
     "secret",
@@ -268,12 +282,15 @@ const PHONE: &[&str] = &[
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Hint {
     card: bool,
-    /// An identifier, reference or order number: not a card or an IBAN.
+    /// An identifier, reference or order number: a bare number under it is not a card.
     ident: bool,
     password: bool,
     /// A card security code or a PIN.
     pin: bool,
     secret: bool,
+    /// Its last word is `key` (`key`, `license_key`): a token under it is masked in the
+    /// log, though not labelled (a key-value API returns keys of every kind).
+    key: bool,
     /// Describes a credential, or is a cursor or CSRF token.
     not_secret: bool,
     national_id: bool,
@@ -332,14 +349,18 @@ fn hint(path: &str) -> Hint {
     }
     let joined = leaf.concat();
     let with_parent = format!("{}{joined}", parent.concat());
+    let pass = match leaf.as_slice() {
+        [w] => w == "pass" || w == "pw",
+        [owner, w] => (w == "pass" || w == "pw") && PASS_OWNERS.contains(&owner.as_str()),
+        _ => false,
+    };
     Hint {
-        card: has(&leaf, CARD)
-            || joined_has(&joined, &["creditcard", "debitcard", "cardnumber"])
-            || has(&parent, CARD),
+        card: has(&leaf, CARD) || joined_has(&joined, CARD_JOINED) || has(&parent, CARD),
         ident: has(&leaf, IDENT),
-        password: has(&leaf, PASSWORD) || joined_has(&joined, &["password", "passwd"]),
+        password: pass || has(&leaf, PASSWORD) || joined_has(&joined, &["password", "passwd"]),
         pin: has(&leaf, PIN),
         secret: has(&leaf, SECRET) || joined_has(&with_parent, SECRET_JOINED),
+        key: leaf.last().is_some_and(|w| w == "key" || w == "keys"),
         not_secret: has(&leaf, NOT_SECRET),
         national_id: has(&leaf, NATIONAL_ID) || joined_has(&joined, NATIONAL_ID_JOINED),
         phone: has(&leaf, PHONE) || joined_has(&joined, &["phonenumber", "telephone"]),
@@ -550,14 +571,18 @@ pub fn iban(v: &str) -> bool {
 
 const JWT: &str = r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*";
 const VENDOR_KEYS: &str = r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(sk|rk)_live_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35})";
+/// A Telegram bot token, also inside a `/bot<token>/` path segment (no word boundary).
+const TELEGRAM_BOT: &str = r"[0-9]{8,10}:AA[A-Za-z0-9_-]{32,33}";
 
 /// Secrets recognised by their format alone: JWTs, AWS access keys (shared with
-/// `leaks`), GitHub, GitLab, Slack, Stripe and Google keys.
+/// `leaks`), GitHub, GitLab, Slack, Stripe, Google keys and Telegram bot tokens.
 fn strong_secrets() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(&format!("{JWT}|{AWS_ACCESS_KEY}|{VENDOR_KEYS}"))
-            .expect("secret formats compile")
+        Regex::new(&format!(
+            "{JWT}|{AWS_ACCESS_KEY}|{VENDOR_KEYS}|{TELEGRAM_BOT}"
+        ))
+        .expect("secret formats compile")
     })
 }
 
@@ -571,23 +596,6 @@ fn strong_secret(v: &str) -> bool {
     v.len() >= 20
         && (strong_secrets().is_match(v)
             || (v.contains("PRIVATE KEY-----") && private_key().is_match(v)))
-}
-
-/// Shannon entropy in bits per byte.
-fn entropy(v: &str) -> f64 {
-    let mut counts = [0u32; 256];
-    for b in v.bytes() {
-        counts[b as usize] += 1;
-    }
-    let n = v.len() as f64;
-    counts
-        .iter()
-        .filter(|&&c| c > 0)
-        .map(|&c| {
-            let p = f64::from(c) / n;
-            -p * p.log2()
-        })
-        .sum()
 }
 
 /// A token: 16–4096 characters of a token alphabet (base64, base64url, hex, JWT, hash
@@ -673,7 +681,7 @@ fn class_of(h: &Hint, v: &str, string: bool) -> Option<Class> {
     if h.national_id && national_id_like(v) {
         return Some(Class::NationalId);
     }
-    if string && !h.ident && iban(v) {
+    if string && iban(v) {
         return Some(Class::Iban);
     }
     if h.phone && phone_like(v) {
@@ -785,9 +793,66 @@ enum Ctx {
     /// WAF evidence (the sample of a finding): an attack payload in a password field is
     /// evidence, not a password.
     Evidence,
-    /// A path segment, named by the segment before it (`/cards/…`): only what a value's
-    /// look says, so `/account/password/reset` stays readable.
+    /// A path segment, named by the segment before it (`/cards/…`): what a value's look
+    /// says, and a token after a credential word (`/reset/<token>`), so
+    /// `/account/password/reset` stays readable.
     Segment,
+}
+
+/// Path segments after which a token is a credential (`/reset/<token>`,
+/// `/invite/<token>`, `/share/<token>`).
+const CREDENTIAL_SEGMENTS: &[&str] = &[
+    "reset",
+    "password",
+    "token",
+    "verify",
+    "verification",
+    "confirm",
+    "confirmation",
+    "activate",
+    "activation",
+    "invite",
+    "invitation",
+    "magic",
+    "login",
+    "signin",
+    "auth",
+    "session",
+    "key",
+    "apikey",
+    "secret",
+    "otp",
+    "unsubscribe",
+    "share",
+];
+
+/// Magic prefixes of serialised objects whose head is class metadata, not data: Java
+/// (base64 and hex), .NET BinaryFormatter, a Ruby Marshal object. The class names in it
+/// are the evidence of a deserialisation attack. (Python pickles and Ruby hashes can hold
+/// data from their first bytes, so they are masked like any token.)
+const SERIALISED: &[&str] = &["rO0AB", "aced0005", "AAEAAAD/////", "BAhvOg"];
+/// Characters of a serialised object kept in WAF evidence (about 48 bytes of base64:
+/// the stream header and the first class descriptor).
+const SERIALISED_HEAD: usize = 64;
+
+/// The length of the head of `v` to keep when it is a serialised object: for the formats
+/// of [`SERIALISED`] at most [`SERIALISED_HEAD`] characters (and never the last 8); for a
+/// PHP object (`O:8:"stdClass":…`) its class name.
+fn serialised_head(v: &str) -> Option<usize> {
+    if let Some(rest) = v.strip_prefix("O:") {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let len: usize = rest[..digits].parse().ok()?;
+        let name = rest[digits..].strip_prefix(":\"")?;
+        let end = 2 + digits + 2 + len + 1;
+        return (len > 0 && name.len() > len && name.as_bytes()[len] == b'"' && v.len() > end)
+            .then_some(end);
+    }
+    let magic = SERIALISED.iter().find(|m| v.starts_with(*m))?;
+    let mut end = SERIALISED_HEAD.min(v.len().saturating_sub(8));
+    while !v.is_char_boundary(end) {
+        end -= 1;
+    }
+    (end > magic.len()).then_some(end)
 }
 
 /// The masked form of `v` (the value of `name`) when it is sensitive.
@@ -796,7 +861,11 @@ fn mask_value(name: &str, v: &str, ctx: Ctx) -> Option<String> {
         return None;
     }
     let h = hint(name);
-    if ctx != Ctx::Segment {
+    if ctx == Ctx::Segment {
+        if has(&words(name), CREDENTIAL_SEGMENTS) && (token_like(v) || generated(v)) {
+            return Some(mask_secret(v));
+        }
+    } else {
         if h.pin && pin_like(v) {
             return Some("***".into());
         }
@@ -804,17 +873,23 @@ fn mask_value(name: &str, v: &str, ctx: Ctx) -> Option<String> {
             if ctx == Ctx::Field && h.password && password_like(v) {
                 return Some("********".into());
             }
-            if h.secret && token_like(v) {
-                return Some(mask_secret(v));
+            if h.secret || h.key {
+                if let Some(head) = serialised_head(v).filter(|_| ctx == Ctx::Evidence) {
+                    return Some(format!("{}********", &v[..head]));
+                }
+                if token_like(v) {
+                    return Some(mask_secret(v));
+                }
             }
         }
         if (h.national_id && national_id_like(v)) || (h.phone && phone_like(v)) {
             return Some(mask_keep(v, 0, 2));
         }
     }
+    // by its look alone, whatever the name says (an id-like name rules out a label, not
+    // masking): Luhn and a scheme, or an IBAN's check digits
     if card(v).is_some() || iban(v) {
-        // a whole value under an id-like name is an id, also for the free-text pass
-        return (!h.ident).then(|| mask_keep(v, 4, 4));
+        return Some(mask_keep(v, 4, 4));
     }
     if v.contains('@') && is_email(v) {
         return Some(mask_email(v));
@@ -930,9 +1005,44 @@ pub fn mask_text(t: &str) -> Cow<'_, str> {
     out.into()
 }
 
+/// A masked value percent-encoded for its place in a request target, so that masking
+/// never changes the structure of the URL: everything but unreserved characters and the
+/// harmless `* @ : ! $ ' ( ) ,` is encoded (`&`, `=`, `+`, `;`, `#`, `?`, `/`, `%`, controls,
+/// non-ASCII). A space is `+` in a query, `%20` in a path.
+fn encode(v: &str, query: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(v.len() + 8);
+    for b in v.bytes() {
+        match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b'*'
+            | b'@'
+            | b':'
+            | b'!'
+            | b'$'
+            | b'\''
+            | b'('
+            | b')'
+            | b',' => out.push(b as char),
+            b' ' if query => out.push('+'),
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
 /// A request target (`/path?query`) for the log: query values masked by their name and
-/// look, path segments by their look (and the segment before them, so `/orders/<n>` is
-/// not taken for a card).
+/// look, path segments by their look (and a token after a credential segment such as
+/// `/reset/`). A masked value is percent-encoded again, so the logged URL has the same
+/// parameters and segments as the one received; everything else is logged as received.
 pub fn mask_url(pq: &str) -> Cow<'_, str> {
     let (path, query) = match pq.split_once('?') {
         Some((p, q)) => (p, Some(q)),
@@ -952,7 +1062,7 @@ pub fn mask_url(pq: &str) -> Cow<'_, str> {
         };
         match mask_value(&form_decode(prev), &decoded, Ctx::Segment) {
             Some(m) => {
-                out.push_str(&m.replace(' ', "%20"));
+                out.push_str(&encode(&m, false));
                 changed = true;
             }
             None => out.push_str(seg),
@@ -976,7 +1086,7 @@ pub fn mask_url(pq: &str) -> Cow<'_, str> {
             let name = k.map(form_decode).unwrap_or_default();
             match mask_value(&name, &form_decode(v), Ctx::Field) {
                 Some(m) => {
-                    out.push_str(&m.replace(' ', "+"));
+                    out.push_str(&encode(&m, true));
                     changed = true;
                 }
                 None => out.push_str(v),
@@ -986,11 +1096,63 @@ pub fn mask_url(pq: &str) -> Cow<'_, str> {
     if changed { out.into() } else { pq.into() }
 }
 
-/// The sample of a WAF finding at the parameter `name`, masked.
+/// `t` with a run of 7 digits or more at its end (single spaces or hyphens between them)
+/// masked but for its first 4 digits: where a value was cut, what is left of a card number
+/// fails Luhn, so it is masked whatever it is.
+fn mask_cut_digits(t: &str) -> Cow<'_, str> {
+    let b = t.as_bytes();
+    // the cut may land just after a separator
+    let mut end = b.len();
+    while end > 0 && matches!(b[end - 1], b' ' | b'-') {
+        end -= 1;
+    }
+    let mut start = end;
+    let mut digits = 0;
+    while start > 0 {
+        let c = b[start - 1];
+        if c.is_ascii_digit() {
+            digits += 1;
+        } else if !(matches!(c, b' ' | b'-')
+            && start >= 2
+            && b[start - 2].is_ascii_digit()
+            && start < end
+            && b[start].is_ascii_digit())
+        {
+            break;
+        }
+        start -= 1;
+    }
+    if digits < 7 {
+        return t.into();
+    }
+    let mut out = String::with_capacity(t.len());
+    out.push_str(&t[..start]);
+    let mut kept = 0;
+    for c in t[start..].chars() {
+        if c.is_ascii_digit() {
+            kept += 1;
+            out.push(if kept <= 4 { c } else { '*' });
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
+}
+
+/// The sample of a WAF finding at the parameter `name`, masked. A sample of nearly
+/// [`SAMPLE_BYTES`](pattern_guard::waf::SAMPLE_BYTES) may have been cut by the WAF: a long
+/// digit run at its end is masked too, whatever it is.
 pub fn mask_evidence<'a>(name: &str, sample: &'a str) -> Cow<'a, str> {
-    match mask_value(name, sample, Ctx::Evidence) {
+    let masked: Cow<'a, str> = match mask_value(name, sample, Ctx::Evidence) {
         Some(m) => m.into(),
         None => sample.into(),
+    };
+    if sample.len() + 3 < pattern_guard::waf::SAMPLE_BYTES {
+        return masked;
+    }
+    match mask_cut_digits(&masked) {
+        Cow::Owned(m) => m.into(),
+        Cow::Borrowed(_) => masked,
     }
 }
 
@@ -1181,6 +1343,15 @@ mod tests {
         );
         assert!(hint("mobilePhone").phone && !hint("telemetry").phone);
         assert_eq!(hint(""), Hint::default());
+        // `pass` alone or after an owner is a password; a boarding pass is not
+        for n in ["pass", "user_pass", "newPw", "pw"] {
+            assert!(hint(n).password, "{n}");
+        }
+        assert!(!hint("boarding_pass").password && !hint("passport").password);
+        assert!(hint("key").key && hint("license_key").key && !hint("monkey").key);
+        // an account is no identifier any more
+        assert!(!hint("account_number").ident && !hint("bank_account").ident);
+        assert!(hint("primaryAccountNumber").card);
     }
 
     #[test]
@@ -1229,6 +1400,19 @@ mod tests {
         assert_eq!(classify("orderId", "4000 0000 0000 0002"), None);
         assert_eq!(classify("card.id", "4111111111111111"), None);
         assert_eq!(classify("tracking", "4111111111111111"), None);
+        // a card's name in full, and accounts that hold cards
+        assert_eq!(
+            classify("primaryAccountNumber", "4111111111111111"),
+            Some(Card)
+        );
+        assert_eq!(
+            classify("account.card_number", "4111111111111111"),
+            Some(Card)
+        );
+        assert_eq!(
+            classify("account_number", "4111 1111 1111 1111"),
+            Some(Card)
+        );
     }
 
     #[test]
@@ -1252,7 +1436,15 @@ mod tests {
         ] {
             assert!(!iban(v), "{v}");
         }
-        assert_eq!(classify("reference", "DE89370400440532013000"), None);
+        // the check digits are enough: no name rules an IBAN out
+        for name in ["reference", "bank_account", "account_iban", "account"] {
+            assert_eq!(
+                classify(name, "DE89370400440532013000"),
+                Some(Iban),
+                "{name}"
+            );
+        }
+        assert_eq!(classify("reference", "DE89370400440532013001"), None);
     }
 
     #[test]
@@ -1281,6 +1473,12 @@ mod tests {
             Some(Secret)
         );
         assert_eq!(classify("cvv", "123"), Some(Secret));
+        assert_eq!(classify("pass", "hunter2"), Some(Secret));
+        assert_eq!(
+            classify("data", "110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"),
+            Some(Secret),
+            "a Telegram bot token"
+        );
         // near misses: UUIDs and base64 ids without a credential name, cursors, CSRF
         // tokens, words that describe a credential, placeholders, low entropy
         for (name, v) in [
@@ -1393,6 +1591,31 @@ mod tests {
                 "/pay?card=4111********1111&email=j***@example.com&q=coffee",
             ),
             ("/pay?cc=4111+1111+1111+1111", "/pay?cc=4111+****+****+1111"),
+            ("/login?pass=hunter2", "/login?pass=********"),
+            ("/x?key=f3Kq8vZ1xR7mNw2pLs9T", "/x?key=f3Kq********"),
+            ("/reset/aB3dE5fG7hI9/confirm", "/reset/********/confirm"),
+            ("/invite/V1StGXR8_Z5jdHi6B-myT", "/invite/V1St********"),
+            (
+                "/bot110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage",
+                "/bot1102********/sendMessage",
+            ),
+            // whatever the name says: an IBAN in an account path, a card under an id name
+            (
+                "/api/accounts/DE89370400440532013000/balance",
+                "/api/accounts/DE89**************3000/balance",
+            ),
+            (
+                "/x?account_number=4111111111111111",
+                "/x?account_number=4111********1111",
+            ),
+            (
+                "/orders/4000000000000002?page=2",
+                "/orders/4000********0002?page=2",
+            ),
+            (
+                "/x?order_id=4111111111111111&ts=1764237600000",
+                "/x?order_id=4111********1111&ts=1764237600000",
+            ),
             (
                 "/login?user=jane&password=hunter2",
                 "/login?user=jane&password=********",
@@ -1405,7 +1628,7 @@ mod tests {
             ("/x?4111111111111111", "/x?4111********1111"),
             (
                 "/x?ssn=123-45-6789&phone=%2B442079460958",
-                "/x?ssn=***-**-**89&phone=+**********58",
+                "/x?ssn=***-**-**89&phone=%2B**********58",
             ),
             ("/x?api_key=f3Kq8vZ1xR7mNw2pLs9T", "/x?api_key=f3Kq********"),
             (
@@ -1416,11 +1639,14 @@ mod tests {
         for (url, want) in cases {
             assert_eq!(mask_url(url), want, "{url}");
         }
-        // unchanged: ids, order numbers, timestamps, words after `password`, plain URLs
+        // unchanged: ids, timestamps, words after `password`, plain URLs, names that look
+        // like credentials but hold words
         for url in [
-            "/orders/4000000000000002?page=2",
-            "/x?order_id=4111111111111111&ts=1764237600000",
+            "/orders/40000000?page=2",
+            "/x?order_id=17&ts=1764237600000",
             "/account/password/reset",
+            "/reset/password",
+            "/x?boarding_pass=hunter2&key=enter&sort_key=name",
             "/search?q=O%27Brien&page=3",
             "/img/logo@2x.png",
             "/",
@@ -1464,5 +1690,78 @@ mod tests {
         );
         assert_eq!(mask_evidence("cvv", "123"), "***");
         assert_eq!(mask_evidence("sid", "f3Kq8vZ1xR7mNw2pLs9T"), "f3Kq********");
+        // a serialised object keeps its head (the class names are the evidence), not the rest
+        let java = "rO0ABXNyABdqYXZhLnV0aWwuUHJpb3JpdHlRdWV1ZZTaMLT7P4KxAwACSQAEc2l6ZUwACmNvbXBhcmF0b3J0ABZMamF2YS91dGlsL0NvbXBhcmF0b3I7eHAAAAACc3IAK29yZy5hcGFjaGU";
+        let m = mask_evidence("JSESSIONID", java);
+        assert_eq!(m, format!("{}********", &java[..SERIALISED_HEAD]));
+        assert!(m.len() < java.len());
+        assert_eq!(
+            mask_evidence("session", r#"O:8:"stdClass":1:{s:4:"user";s:5:"admin";}"#),
+            r#"O:8:"stdClass"********"#,
+            "a PHP object keeps its class name only"
+        );
+        assert_eq!(
+            mask_evidence("session", r#"O:99:"x":1:{}"#),
+            r#"O:99:"x":1:{}"#,
+            "a length that doesn't fit: not a PHP object, and no token either"
+        );
+        // a Python pickle can hold data from its first bytes: masked like any token
+        assert_eq!(
+            mask_evidence("session", "gASVJQAAAAAAAAB9lIwEdXNlcpSMBWFsaWNllHMu"),
+            "gASV********"
+        );
+        assert_eq!(
+            mask_url(&format!("/x?session={java}")),
+            "/x?session=rO0A********",
+            "only evidence keeps it"
+        );
+        // a sample the WAF cut: what is left of a card fails Luhn, and is masked anyway
+        let cut = format!("{}' OR 1=1 -- 4111 1111 1111 11", "x".repeat(SAMPLE - 29));
+        assert_eq!(cut.len(), SAMPLE);
+        assert!(mask_evidence("q", &cut).ends_with("-- 4111 **** **** **"));
+        let cut = format!("{}41111111111111 ", "y".repeat(SAMPLE - 15));
+        assert!(mask_evidence("q", &cut).ends_with("y4111********** "));
+        // a short sample is whole: a number that isn't a card stays
+        assert_eq!(mask_evidence("q", "id 41111111111111"), "id 41111111111111");
+        let short = format!("{} 12345", "x".repeat(SAMPLE - 6));
+        assert_eq!(mask_evidence("q", &short), short, "too few digits");
+    }
+
+    const SAMPLE: usize = pattern_guard::waf::SAMPLE_BYTES;
+
+    #[test]
+    fn masked_urls_keep_their_structure() {
+        for (url, want) in [
+            // an encoded `&` and `=` stay encoded: no parameter the client didn't send
+            (
+                "/s?q=x%26role%3Dadmin%20a@b.co",
+                "/s?q=x%26role%3Dadmin+a***@b.co",
+            ),
+            // `#`, `/`, `?`, `+` and `%` in a masked value
+            (
+                "/s?q=a%23b%2Fc%3Fd%2Be%25f%20jane@example.com",
+                "/s?q=a%23b%2Fc%3Fd%2Be%25f+j***@example.com",
+            ),
+            // a path segment: an encoded `/` doesn't become a new segment
+            (
+                "/u/a%2F..%2Fb%204111111111111111/orders",
+                "/u/a%2F..%2Fb%204111********1111/orders",
+            ),
+            (
+                "/u/x%2F..%2Fjane%40example.com/orders",
+                "/u/x***@example.com/orders",
+            ),
+            (
+                "/u/%E2%82%AC%20jane@example.com",
+                "/u/%E2%82%AC%20j***@example.com",
+            ),
+        ] {
+            let got = mask_url(url);
+            assert_eq!(got, want, "{url}");
+            let count = |s: &str, c: char| s.matches(c).count();
+            for c in ['&', '=', '/', '?', '#'] {
+                assert_eq!(count(&got, c), count(url, c), "{c} in {url}");
+            }
+        }
     }
 }

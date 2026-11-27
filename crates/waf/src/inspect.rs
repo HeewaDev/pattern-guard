@@ -75,7 +75,7 @@ pub struct Finding {
     /// Where it was found: `path`, `query:id`, `body:comment`, `json.user.name`, `header:user-agent`, `cookie:sid`.
     pub location: String,
     pub indicators: Vec<&'static str>,
-    /// Decoded value (truncated) for the log.
+    /// Decoded value for the log, cut to [`SAMPLE_BYTES`].
     pub sample: String,
 }
 
@@ -408,7 +408,7 @@ impl Inspector {
             score,
             location: location.to_string(),
             indicators: inds,
-            sample: truncate(&decoded, 160).to_string(),
+            sample: truncate(&decoded, SAMPLE_BYTES).to_string(),
         })
     }
 
@@ -511,7 +511,7 @@ impl Inspector {
                 score,
                 location: "body".to_string(),
                 indicators: vec![indicator],
-                sample: truncate(&charset, 160).to_string(),
+                sample: truncate(&charset, SAMPLE_BYTES).to_string(),
             });
         }
         let text = body.text.as_ref();
@@ -588,7 +588,7 @@ impl Inspector {
                 score,
                 location,
                 indicators: inds.into_iter().map(|(n, _)| n).collect(),
-                sample: truncate(sample, 160).to_string(),
+                sample: truncate(sample, SAMPLE_BYTES).to_string(),
             })
         };
         out.extend(finding(
@@ -798,6 +798,10 @@ fn diverse(v: &str) -> bool {
     }
     false
 }
+
+/// Longest [`Finding::sample`]: the decoded value is cut to this many bytes (on a character
+/// boundary, without a marker), so a sample of nearly this length may end mid-value.
+pub const SAMPLE_BYTES: usize = 160;
 
 fn truncate(s: &str, max: usize) -> &str {
     if s.len() <= max {

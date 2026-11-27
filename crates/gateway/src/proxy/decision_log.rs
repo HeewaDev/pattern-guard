@@ -4,7 +4,8 @@
 //! be ~400 KB), so a line stays a few KiB whatever the request looks like. A truncated
 //! value ends in `…`; the field names never change. With `log.mask` (the default), card
 //! numbers, IBANs, e-mail addresses, secrets, national ids and phone numbers in them are
-//! masked first (`hardening::classify`), so a cut never leaves half a card number.
+//! masked first (`hardening::classify`), so a cut never leaves half a card number; the end
+//! of a WAF sample the WAF itself cut is masked as well.
 
 use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};

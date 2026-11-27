@@ -19,8 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Decision-log values are masked by default** (`[log] mask = true`): card numbers,
   IBANs, e-mail addresses, secrets, national ids and phone numbers in `http.url`,
   `http.http_user_agent`, WAF `sample` / `location` and `reasons` (and on the console
-  line) appear as `4111********1111`, `j***@example.com`, `********`. Field names and
-  meanings are unchanged; a SIEM rule that matched such raw values needs `mask = false`.
+  line) appear as `4111********1111`, `j***@example.com`, `********`. A masked URL value is
+  percent-encoded again, so `http.url` keeps the parameters and segments the client sent.
+  Field names and meanings are unchanged; a SIEM rule that matched such raw values needs
+  `mask = false`.
 - **Gateway library API**: `Learned::inventory` is an `Arc<Inventory>` (the response
   classifier labels routes after the response); method calls are unchanged.
 
@@ -127,11 +129,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   off) is copied as it passes (at most `response_inspection.max_bytes`, 64 responses at a
   time) and walked on a background thread, so forwarding waits for nothing. Recognisers
   (`hardening/classify.rs`, sharing the private-key and AWS-key patterns of `leaks.rs`):
-  card numbers (Luhn, real scheme prefix and length, plus a card-like field name or
-  grouped digits; never under an id-like name), IBANs (country length, mod 97), national
-  ids and phone numbers (field name needed), secrets (JWTs, AWS, GitHub, GitLab, Slack,
-  Stripe and Google keys, private keys; passwords, card codes and entropy-checked tokens
-  under credential names) and e-mail addresses. Each route is labelled with every class
+  card numbers (Luhn, real scheme prefix and length, plus a card-like field name such as
+  `card_number` or `primaryAccountNumber`, or grouped digits; never under an id-like name),
+  IBANs (country length, mod 97, whatever the field name), national ids and phone numbers
+  (field name needed), secrets (JWTs, AWS, GitHub, GitLab, Slack, Stripe, Google and
+  Telegram bot keys, private keys; passwords (also `pass`, `user_pass`), card codes and
+  entropy-checked tokens under credential names) and e-mail addresses. Each route is labelled with every class
   found: `/inventory` routes gain `data` (`classified`, `classes`, `sensitivity`), the
   draft OpenAPI `x-pattern-guard.data`; persisted with the inventory; new metrics
   `pattern_guard_responses_classified_total` and
@@ -141,7 +144,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   values and path segments, WAF `sample` and `location`, `reasons`,
   `http.http_user_agent` and the console line are masked before they are cut
   (`4111********1111`, `j***@example.com`, `password=********`); field names and the rest
-  of each line are unchanged.
+  of each line are unchanged. A card number or IBAN is masked whatever its name says
+  (`order_id`, `/accounts/<iban>`), a random `key=` value and a token after a credential
+  segment (`/reset/`, `/invite/`, `/share/`) too; a masked URL value is percent-encoded
+  again; a serialised Java, .NET or Ruby object in WAF evidence keeps its first 64
+  characters (the class names), a PHP object its class name; the digits at the end of a
+  WAF sample cut at `pattern_guard::waf::SAMPLE_BYTES` (new public constant, 160) are
+  masked whatever they are.
 - **API discovery against the OpenAPI spec** (gateway). The inventory now records, per
   `METHOD /template` (API version segments such as `v1` kept; generated segments such as
   `/s/V1StGXR8_Z5jdHi6B-myT` become `{token}`, and once a parent has 64 distinct literal
