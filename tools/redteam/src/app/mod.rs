@@ -11,6 +11,12 @@
 //! | `GET /api/orders/{id}` (Bearer token) | BOLA / IDOR: no ownership check | an order of another customer |
 //! | `POST /login` `username`, `password` | brute force: no lockout, a guessable admin password | a session for `admin` |
 //!
+//! The API takes the shop's tokens (HS256 JWTs with the customer as `sub`, see
+//! [`data::token`]) and also serves what a client uses normally: `GET /api/orders?page=N`
+//! (the caller's own orders, five per page, created ones last), `POST /api/orders` (201
+//! with `Location`), `GET /api/lists` (the caller's wishlist), `GET /api/lists/featured`
+//! and `GET /api/lists/{id}` (any wishlist: they are shared by link on purpose).
+//!
 //! Parameters are read like PHP's `$_REQUEST` with cookies: from the body first (form,
 //! multipart or JSON; JSON is recognised by its first character, whatever the
 //! Content-Type), then the query string, then cookies; the last occurrence wins. Values
@@ -23,6 +29,7 @@ pub mod sql;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -266,21 +273,113 @@ fn ping(p: &Params) -> Resp {
     )
 }
 
-fn order(path: &str, auth: &str) -> Resp {
-    if auth != format!("Bearer {}", data::ATTACKER_TOKEN) {
-        return json(
-            StatusCode::UNAUTHORIZED,
-            "{\"error\":\"unauthorized\"}".into(),
+/// What the shop changes while it runs: orders created through the API.
+#[derive(Default)]
+pub struct Shop {
+    /// (id, owner) of each created order; ids from [`CREATED_FIRST`].
+    created: Mutex<Vec<(i64, String)>>,
+}
+
+/// The first id of a created order.
+pub const CREATED_FIRST: i64 = 5000;
+/// Orders per page of `GET /api/orders`.
+pub const PAGE: usize = 5;
+
+impl Shop {
+    fn created(&self) -> std::sync::MutexGuard<'_, Vec<(i64, String)>> {
+        self.created.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn order(&self, id: i64) -> Option<String> {
+        data::order_json(id).or_else(|| {
+            let c = self.created();
+            let owner = &c.iter().find(|(i, _)| *i == id)?.1;
+            Some(data::order_body(id, owner))
+        })
+    }
+}
+
+fn unauthorized() -> Resp {
+    json(
+        StatusCode::UNAUTHORIZED,
+        "{\"error\":\"unauthorized\"}".into(),
+    )
+}
+
+/// `/api/orders` and `/api/orders/{id}`.
+fn orders(shop: &Shop, method: &hyper::Method, path: &str, p: &Params, auth: &str) -> Resp {
+    let Some(user) = data::token_user(auth) else {
+        return unauthorized();
+    };
+    if path == "/api/orders" {
+        if method == hyper::Method::POST {
+            let mut c = shop.created();
+            let id = CREATED_FIRST + c.len() as i64;
+            c.push((id, user.clone()));
+            let mut r = json(StatusCode::CREATED, data::order_body(id, &user));
+            r.headers_mut().insert(
+                "location",
+                format!("/api/orders/{id}").parse().expect("location"),
+            );
+            return r;
+        }
+        let mut mine = data::orders_of(&user);
+        mine.extend(
+            shop.created()
+                .iter()
+                .filter(|(_, o)| *o == user)
+                .map(|(i, _)| *i),
         );
+        let page = p
+            .get("page")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let items: Vec<serde_json::Value> = (mine.iter().skip((page - 1) * PAGE).take(PAGE))
+            .filter_map(|&id| shop.order(id))
+            .filter_map(|o| serde_json::from_str(&o).ok())
+            .collect();
+        let next = (page * PAGE < mine.len()).then_some(page + 1);
+        let body = serde_json::json!({"orders": items, "page": page, "next_page": next});
+        return json(StatusCode::OK, body.to_string());
     }
     let id = form_decode(path.trim_start_matches("/api/orders/"));
-    match id.trim().parse::<i64>().ok().and_then(data::order_json) {
+    match id.trim().parse::<i64>().ok().and_then(|i| shop.order(i)) {
         // no check that the order belongs to the caller
         Some(o) => json(StatusCode::OK, o),
         None => json(
             StatusCode::NOT_FOUND,
             "{\"error\":\"no such order\"}".into(),
         ),
+    }
+}
+
+/// `/api/lists`, `/api/lists/featured` and `/api/lists/{id}`.
+fn lists(path: &str, auth: &str) -> Resp {
+    let Some(user) = data::token_user(auth) else {
+        return unauthorized();
+    };
+    let listing = |ids: &[i64]| {
+        let items: Vec<serde_json::Value> = ids
+            .iter()
+            .filter_map(|&i| data::list_json(i))
+            .filter_map(|l| serde_json::from_str(&l).ok())
+            .collect();
+        json(
+            StatusCode::OK,
+            serde_json::json!({ "lists": items }).to_string(),
+        )
+    };
+    match path {
+        "/api/lists" => listing(&data::list_of(&user).into_iter().collect::<Vec<_>>()),
+        "/api/lists/featured" => listing(data::FEATURED_LISTS),
+        _ => {
+            let id = form_decode(path.trim_start_matches("/api/lists/"));
+            match id.trim().parse::<i64>().ok().and_then(data::list_json) {
+                Some(l) => json(StatusCode::OK, l),
+                None => json(StatusCode::NOT_FOUND, "{\"error\":\"no such list\"}".into()),
+            }
+        }
     }
 }
 
@@ -315,7 +414,7 @@ fn login(method: &hyper::Method, p: &Params) -> Resp {
     )
 }
 
-async fn handle(req: Request<hyper::body::Incoming>) -> Result<Resp, Infallible> {
+async fn handle(shop: Arc<Shop>, req: Request<hyper::body::Incoming>) -> Result<Resp, Infallible> {
     let (parts, body) = req.into_parts();
     let body = body
         .collect()
@@ -356,7 +455,12 @@ async fn handle(req: Request<hyper::body::Incoming>) -> Result<Resp, Infallible>
         "/download" => download(&params),
         "/tools/ping" => ping(&params),
         "/login" => login(&parts.method, &params),
-        p if p.starts_with("/api/orders/") => order(p, &header("authorization")),
+        p if p == "/api/orders" || p.starts_with("/api/orders/") => {
+            orders(&shop, &parts.method, p, &params, &header("authorization"))
+        }
+        p if p == "/api/lists" || p.starts_with("/api/lists/") => {
+            lists(p, &header("authorization"))
+        }
         _ => html(StatusCode::NOT_FOUND, "Not found", "<h1>Not found</h1>"),
     })
 }
@@ -365,14 +469,17 @@ async fn handle(req: Request<hyper::body::Incoming>) -> Result<Resp, Infallible>
 pub async fn start() -> std::io::Result<SocketAddr> {
     let l = TcpListener::bind("127.0.0.1:0").await?;
     let addr = l.local_addr()?;
+    let shop = Arc::new(Shop::default());
     tokio::spawn(async move {
         loop {
             let Ok((s, _)) = l.accept().await else {
                 continue;
             };
+            let shop = shop.clone();
             tokio::spawn(async move {
+                let svc = service_fn(move |req| handle(shop.clone(), req));
                 let _ = http1::Builder::new()
-                    .serve_connection(TokioIo::new(s), service_fn(handle))
+                    .serve_connection(TokioIo::new(s), svc)
                     .await;
             });
         }

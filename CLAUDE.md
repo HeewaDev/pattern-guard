@@ -113,7 +113,7 @@ call chains with grep or by reading the code. Run `graphify update .` again afte
 
 - Decision-log JSON fields and the `pattern_guard.layer` values: `deny_list`, `protocol`,
   `trap`, `rule`, `geo`, `rate_limit`, `operation`, `challenge_list`, `reputation`,
-  `waf`, `behaviour`, `data_leak`. SIEM rules, Wazuh decoders and dashboards key on them.
+  `waf`, `behaviour`, `data_leak`, `bola`. SIEM rules, Wazuh decoders and dashboards key on them.
 - Prometheus metric names and labels (`observability/metrics.rs`).
 - Config keys. Gateway sections use `deny_unknown_fields`, so a rename breaks existing
   files. Rename only with a CHANGELOG "Changed" entry and a migration note.

@@ -15,6 +15,7 @@
 
 pub mod app;
 pub mod attack;
+pub mod benign;
 pub mod browser;
 pub mod harness;
 pub mod oracle;

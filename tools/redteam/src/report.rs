@@ -148,6 +148,30 @@ pub fn markdown(results: &[ScenarioResult], set: &Settings) -> String {
             g.pow_solved
         );
     }
+    if results
+        .iter()
+        .any(|r| r.gateway.attempts.contains_key(&Vuln::Bola))
+    {
+        let _ = writeln!(
+            s,
+            "\n### BOLA detection (`[bola]`, through the gateway)\n\nForeign orders read is with repeats; a read is flagged when that request raised a `[bola]` signal (logged and counted; enforced only with `[bola] action = \"challenge\"` or `\"block\"`).\n\n| scenario | foreign orders read | read before the first signal | reads flagged | requests flagged |\n|---|---|---|---|---|"
+        );
+        for r in results {
+            let g = &r.gateway;
+            let before = g
+                .bola_read_before_signal
+                .map_or_else(|| "never flagged".to_string(), |n| n.to_string());
+            let _ = writeln!(
+                s,
+                "| {} | {} | {before} | {} ({:.0} %) | {} |",
+                r.scenario.name,
+                g.bola_reads,
+                g.bola_reads_flagged,
+                100.0 * g.bola_reads_flagged as f64 / g.bola_reads.max(1) as f64,
+                g.bola_flagged
+            );
+        }
+    }
     s
 }
 
@@ -189,6 +213,12 @@ fn run_json(r: &RunResult) -> serde_json::Value {
         "pow_solved": r.pow_solved,
         "slow_responses": r.slow_responses,
         "records_leaked": r.records_leaked,
+        "bola": {
+            "flagged": r.bola_flagged,
+            "foreign_reads": r.bola_reads,
+            "foreign_reads_flagged": r.bola_reads_flagged,
+            "read_before_first_signal": r.bola_read_before_signal,
+        },
     })
 }
 

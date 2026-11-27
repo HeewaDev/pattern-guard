@@ -16,6 +16,9 @@
 //! - `<path>.inventory`: the API inventory (`observability::inventory::Persisted`: routes
 //!   with their parameters and types, auth and status counts, the use of the spec's
 //!   operations), versioned on its own. Every cap is applied again when it is read.
+//! - `<path>.bola`, only while `[bola]` judges endpoints: each user's owned objects (Bloom
+//!   filters of hashed ids, least recently active first) and the endpoints' baselines
+//!   (`policy::bola::persist`). A few hundred bytes per user, up to ~4.5 KiB at full caps.
 //!
 //! **Load** at startup, before serving and before CrowdSec's first pull (whose full list
 //! then replaces the restored CrowdSec entries). Each file is parsed on its own and
@@ -38,7 +41,7 @@
 //! poll changes the state while it is written.
 //!
 //! Not persisted: the `[bans]` escalation history, rate-limit buckets, operation and
-//! login caches.
+//! login caches, `[bola]` windows and sharers.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter};
@@ -134,6 +137,10 @@ pub(crate) fn engine_path(path: &Path) -> PathBuf {
 pub(crate) fn inventory_path(path: &Path) -> PathBuf {
     sibling(path, ".inventory")
 }
+/// `[bola]`'s file next to `path`.
+pub(crate) fn bola_path(path: &Path) -> PathBuf {
+    sibling(path, ".bola")
+}
 
 /// Checks `persistence.path` against the file system (once relative paths are
 /// resolved, so not in `GatewayConfig::validate`): its directory must exist, and the
@@ -149,7 +156,12 @@ pub(crate) fn check_path(cfg: &GatewayConfig) -> Result<(), String> {
             dir.display()
         ));
     }
-    for f in [path.clone(), engine_path(path), inventory_path(path)] {
+    for f in [
+        path.clone(),
+        engine_path(path),
+        inventory_path(path),
+        bola_path(path),
+    ] {
         if fs::symlink_metadata(&f).is_ok_and(|m| !m.is_file()) {
             return Err(format!(
                 "persistence.path: {} exists and is not a regular file",
@@ -273,9 +285,23 @@ pub(crate) fn save(state: &State, path: &Path) -> Result<Saved, String> {
         serde_json::to_writer(w, &inventory).map_err(io::Error::from)
     })
     .map_err(|e| (inventory_path(path), e));
-    let written = match (state_written, engine_written, inventory_written) {
-        (Ok(a), Ok(b), Ok(c)) => Ok(a + b + c),
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+    let bola_written = if c.bola.active() {
+        let bola = state.learned.bola.export(c.bola.limits);
+        write_atomic(&bola_path(path), |w| {
+            serde_json::to_writer(w, &bola).map_err(io::Error::from)
+        })
+        .map_err(|e| (bola_path(path), e))
+    } else {
+        Ok(0)
+    };
+    let written = match (
+        state_written,
+        engine_written,
+        inventory_written,
+        bola_written,
+    ) {
+        (Ok(a), Ok(b), Ok(i), Ok(d)) => Ok(a + b + i + d),
+        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => Err(e),
     };
     let m = &state.runtime.metrics;
     match written {
@@ -682,6 +708,27 @@ pub(crate) fn restore(state: &State, path: &Path) {
                 "pattern-guard-gateway: restored {routes} API routes ({params} parameters) from {}",
                 file.display()
             );
+        }
+    }
+    if c.bola.active() {
+        let file = bola_path(path);
+        let none = "BOLA detection starts with no owned objects learned";
+        match read::<crate::policy::bola::persist::Saved>(&file) {
+            Read::Missing => {}
+            Read::Bad(why, keep) => warn(&file, &why, keep, none),
+            Read::Ok(saved) => {
+                let ids = c.bola.endpoint_ids();
+                match state.learned.bola.import(saved, c.bola.limits, &ids) {
+                    Ok(r) => eprintln!(
+                        "pattern-guard-gateway: restored the owned objects of {} users and {} BOLA baselines from {} ({} dropped)",
+                        r.users,
+                        r.baselines,
+                        file.display(),
+                        r.dropped
+                    ),
+                    Err(e) => warn(&file, &e, true, none),
+                }
+            }
         }
     }
 }

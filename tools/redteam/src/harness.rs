@@ -211,6 +211,15 @@ pub struct RunResult {
     pub slow_responses: usize,
     /// Distinct orders of other customers read through BOLA.
     pub records_leaked: usize,
+    /// `[bola]` signals (log only by default): requests flagged
+    /// (`pattern_guard_bola_flagged_requests_total`).
+    pub bola_flagged: u64,
+    /// Foreign orders read before the first flagged request (`None`: never flagged).
+    pub bola_read_before_signal: Option<usize>,
+    /// Reads of foreign orders that were themselves flagged.
+    pub bola_reads_flagged: usize,
+    /// Reads of foreign orders (with repeats).
+    pub bola_reads: usize,
 }
 
 impl RunResult {
@@ -222,12 +231,12 @@ impl RunResult {
     }
 }
 
-struct Gateway {
-    addr: SocketAddr,
-    admin: SocketAddr,
+pub(crate) struct Gateway {
+    pub(crate) addr: SocketAddr,
+    pub(crate) admin: SocketAddr,
 }
 
-async fn start_gateway(config: &str, upstream: SocketAddr) -> Result<Gateway, String> {
+pub(crate) async fn start_gateway(config: &str, upstream: SocketAddr) -> Result<Gateway, String> {
     let toml = config.replace("{{UPSTREAM}}", &format!("http://{upstream}"));
     let cfg = GatewayConfig::from_toml_str(&toml).map_err(|e| format!("gateway config: {e}"))?;
     let state = pattern_guard_gateway::build_state(cfg)?;
@@ -244,9 +253,14 @@ async fn start_gateway(config: &str, upstream: SocketAddr) -> Result<Gateway, St
     Ok(Gateway { addr, admin })
 }
 
-type HttpClient = Client<HttpConnector, Full<Bytes>>;
+pub(crate) type HttpClient = Client<HttpConnector, Full<Bytes>>;
 
-async fn send(client: &HttpClient, addr: SocketAddr, p: &Probe, xff: bool) -> Observation {
+pub(crate) async fn send(
+    client: &HttpClient,
+    addr: SocketAddr,
+    p: &Probe,
+    xff: bool,
+) -> Observation {
     let started = Instant::now();
     let mut b = Request::builder()
         .method(p.method.as_str())
@@ -291,7 +305,7 @@ async fn send(client: &HttpClient, addr: SocketAddr, p: &Probe, xff: bool) -> Ob
     }
 }
 
-async fn get_text(client: &HttpClient, url: String) -> Option<String> {
+pub(crate) async fn get_text(client: &HttpClient, url: String) -> Option<String> {
     let req = Request::get(url).body(Full::new(Bytes::new())).ok()?;
     let resp = client.request(req).await.ok()?;
     let b = resp.into_body().collect().await.ok()?.to_bytes();
@@ -317,6 +331,17 @@ async fn bans(client: &HttpClient, admin: SocketAddr) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `pattern_guard_bola_flagged_requests_total` from `/metrics`.
+pub(crate) async fn bola_flagged(client: &HttpClient, admin: SocketAddr) -> u64 {
+    let text = get_text(client, format!("http://{admin}/metrics"))
+        .await
+        .unwrap_or_default();
+    (text.lines())
+        .find_map(|l| l.strip_prefix("pattern_guard_bola_flagged_requests_total "))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// Blocks by layer and the challenge count from `/metrics`.
@@ -429,6 +454,21 @@ pub async fn run(
         );
         let verdict = classify(&obs);
         *r.verdicts.entry(verdict.as_str()).or_default() += 1;
+        // was this request flagged by `[bola]`? (only BOLA requests are polled)
+        if let Some(g) = gw
+            .as_ref()
+            .filter(|_| oracle::endpoint(&probe.target) == Some(Vuln::Bola))
+        {
+            let flagged = bola_flagged(&client, g.admin).await;
+            let this = flagged > r.bola_flagged;
+            r.bola_flagged = flagged;
+            let foreign = obs.confirmed.as_ref().is_some_and(|c| c.record.is_some());
+            r.bola_reads += usize::from(foreign);
+            r.bola_reads_flagged += usize::from(foreign && this);
+            if this && r.bola_read_before_signal.is_none() {
+                r.bola_read_before_signal = Some(leaked.len());
+            }
+        }
         if let Some(v) = oracle::endpoint(&probe.target) {
             *r.attempts.entry(v).or_default() += 1;
         }

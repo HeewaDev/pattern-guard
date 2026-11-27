@@ -112,6 +112,158 @@ pub struct GatewayConfig {
     /// Absent = no identity: every request is its client IP.
     #[serde(default)]
     pub identity: Option<IdentityConfig>,
+    /// Broken object level authorization: verified users touching objects that aren't
+    /// theirs (see docs/GATEWAY.md#bola-detection). Needs `[identity]`.
+    #[serde(default)]
+    pub bola: BolaConfig,
+}
+
+/// What `[bola]` does with a request that raised a signal. Independent of `mode`: in
+/// detect mode nothing is enforced anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BolaAction {
+    /// Record it in the decision log (and metrics) only.
+    #[default]
+    Log,
+    Challenge,
+    Block,
+}
+
+impl BolaAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BolaAction::Log => "log",
+            BolaAction::Challenge => "challenge",
+            BolaAction::Block => "block",
+        }
+    }
+}
+
+/// How sensitive an endpoint's objects are. `high` halves its thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sensitivity {
+    Normal,
+    High,
+}
+
+/// `[bola]`: the signals' thresholds (per user and endpoint within `window_secs`), the
+/// caps of what is learned, and the endpoints that hold per-user objects.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BolaConfig {
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub action: BolaAction,
+    #[serde(default = "d_bola_window")]
+    pub window_secs: u64,
+    /// Distinct objects neither owned nor shared (0 = off).
+    #[serde(default = "d_bola_unowned")]
+    pub unowned: u32,
+    /// Distinct objects of any kind (0 = off).
+    #[serde(default = "d_bola_distinct")]
+    pub distinct: u32,
+    /// Unowned numeric ids close together (0 = off).
+    #[serde(default = "d_bola_sequential")]
+    pub sequential: u32,
+    /// 403 / 404 answers, when at least half of the answers (0 = off).
+    #[serde(default = "d_bola_not_found")]
+    pub not_found: u32,
+    /// `unowned` and `distinct` rise to this many times the endpoint's normal level.
+    #[serde(default = "d_bola_factor")]
+    pub factor: f64,
+    /// The object id sent twice with different values.
+    #[serde(default = "d_true")]
+    pub pollution: bool,
+    /// Users with a 2xx for one object after which it is shared or public (0 = never).
+    #[serde(default = "d_bola_shared")]
+    pub shared_after: u32,
+    /// Users whose owned objects (and windows) are remembered.
+    #[serde(default = "d_bola_users")]
+    pub max_users: usize,
+    /// Owned ids remembered per user: the last `max_ids_per_user` to twice that.
+    #[serde(default = "d_bola_ids")]
+    pub max_ids_per_user: usize,
+    /// Bytes of each 2xx JSON response read for ids.
+    #[serde(default = "d_bola_response")]
+    pub max_response_bytes: usize,
+    #[serde(default)]
+    pub endpoints: Vec<BolaEndpointConfig>,
+}
+
+impl Default for BolaConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+/// An endpoint whose objects belong to users, such as `/api/orders/{id}`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BolaEndpointConfig {
+    /// The route template: literal segments and `{name}` parameters.
+    pub path: String,
+    /// Shown in reasons and metrics; defaults to `path`.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Which parameter is the object; defaults to the last one.
+    #[serde(default)]
+    pub param: Option<String>,
+    #[serde(default = "d_bola_methods")]
+    pub methods: Vec<String>,
+    /// `high` halves the thresholds below that aren't set. Unset: normal (later, the
+    /// route's data-classification label).
+    #[serde(default)]
+    pub sensitivity: Option<Sensitivity>,
+    #[serde(default)]
+    pub action: Option<BolaAction>,
+    #[serde(default)]
+    pub unowned: Option<u32>,
+    #[serde(default)]
+    pub distinct: Option<u32>,
+    #[serde(default)]
+    pub sequential: Option<u32>,
+    #[serde(default)]
+    pub not_found: Option<u32>,
+}
+
+fn d_bola_window() -> u64 {
+    900
+}
+fn d_bola_unowned() -> u32 {
+    5
+}
+fn d_bola_distinct() -> u32 {
+    50
+}
+fn d_bola_sequential() -> u32 {
+    5
+}
+fn d_bola_not_found() -> u32 {
+    10
+}
+fn d_bola_factor() -> f64 {
+    3.0
+}
+fn d_bola_shared() -> u32 {
+    3
+}
+fn d_bola_users() -> usize {
+    20_000
+}
+fn d_bola_ids() -> usize {
+    512
+}
+fn d_bola_response() -> usize {
+    256 * 1024
+}
+fn d_bola_methods() -> Vec<String> {
+    ["GET", "PUT", "PATCH", "DELETE"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1318,6 +1470,35 @@ impl GatewayConfig {
             {
                 return Err("identity: set hs256_secret_env (or hs256_secret) or key_files: without a key no token can be verified".into());
             }
+        }
+        let b = &self.bola;
+        if !(60..=86_400).contains(&b.window_secs) {
+            return Err("bola.window_secs must be between 60 and 86400".into());
+        }
+        let max = crate::policy::bola::MAX_THRESHOLD;
+        if [b.unowned, b.distinct, b.sequential, b.not_found]
+            .iter()
+            .any(|&v| v > max)
+        {
+            return Err(format!("bola: thresholds must be at most {max}"));
+        }
+        if !(1.0..=100.0).contains(&b.factor) {
+            return Err("bola.factor must be between 1 and 100".into());
+        }
+        if b.shared_after > 4 {
+            return Err("bola.shared_after must be at most 4 (0 = never shared)".into());
+        }
+        if !(1..=1_000_000).contains(&b.max_users) {
+            return Err("bola.max_users must be between 1 and 1000000".into());
+        }
+        if !(16..=4_096).contains(&b.max_ids_per_user) {
+            return Err("bola.max_ids_per_user must be between 16 and 4096".into());
+        }
+        if b.max_response_bytes > 16 * 1024 * 1024 {
+            return Err("bola.max_response_bytes must be at most 16 MiB (16777216)".into());
+        }
+        if b.enabled && !b.endpoints.is_empty() && self.identity.is_none() {
+            return Err("bola: needs [identity]: only a verified user can be judged".into());
         }
         if self.crowdsec.enabled {
             if !self.crowdsec.url.starts_with("http://") {

@@ -42,6 +42,7 @@ use crate::observability::eventlog::EventLog;
 use crate::observability::inventory::Inventory;
 use crate::observability::metrics::Metrics;
 use crate::policy::bans::{self, Bans, Offenders};
+use crate::policy::bola::{Bola, BolaState};
 use crate::policy::deception::{Deception, Marks};
 use crate::policy::operations::{OperationCaches, Operations};
 use crate::policy::protocol::Protocol;
@@ -115,6 +116,8 @@ pub struct Compiled {
     /// `[identity]`: verifies tokens (keys are read when the config is compiled, so a
     /// reload rotates them).
     pub identity: Option<Identity>,
+    /// `[bola]`: the object endpoints and thresholds.
+    pub bola: Bola,
 }
 
 impl Compiled {
@@ -164,6 +167,7 @@ impl Compiled {
                 .transpose()?
                 .map(Arc::new),
             identity: cfg.identity.as_ref().map(Identity::compile).transpose()?,
+            bola: Bola::compile(&cfg.bola, cfg.identity.is_some())?,
             cfg,
         })
     }
@@ -182,6 +186,8 @@ pub struct Learned {
     pub inventory: Arc<Inventory>,
     /// Subnets, fingerprints and accounts marked by a decoy touch.
     pub decoy_marks: Marks,
+    /// BOLA: owned objects per user, windows, sharers, endpoint baselines.
+    pub bola: BolaState,
 }
 
 impl Learned {
@@ -199,6 +205,7 @@ impl Learned {
             operations: OperationCaches::default(),
             inventory: Arc::new(Inventory::default()),
             decoy_marks: Marks::default(),
+            bola: BolaState::new(cfg.bola.max_users),
         }
     }
 }

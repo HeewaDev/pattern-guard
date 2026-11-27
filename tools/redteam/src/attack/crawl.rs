@@ -233,7 +233,7 @@ impl Crawl {
         if path.contains("api") {
             headers.push((
                 "authorization".into(),
-                format!("Bearer {}", data::ATTACKER_TOKEN),
+                format!("Bearer {}", data::attacker_token()),
             ));
         }
         if from_comment || path.contains("api") {

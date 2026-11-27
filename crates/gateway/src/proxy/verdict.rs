@@ -47,10 +47,11 @@ pub enum Layer {
     Waf,
     Behaviour,
     DataLeak,
+    Bola,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 12] = [
+    pub const ALL: [Layer; 13] = [
         Layer::DenyList,
         Layer::Protocol,
         Layer::Trap,
@@ -63,6 +64,7 @@ impl Layer {
         Layer::Waf,
         Layer::Behaviour,
         Layer::DataLeak,
+        Layer::Bola,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +81,7 @@ impl Layer {
             Layer::Waf => "waf",
             Layer::Behaviour => "behaviour",
             Layer::DataLeak => "data_leak",
+            Layer::Bola => "bola",
         }
     }
 
@@ -219,7 +222,8 @@ mod tests {
                 "reputation",
                 "waf",
                 "behaviour",
-                "data_leak"
+                "data_leak",
+                "bola"
             ]
         );
     }

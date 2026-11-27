@@ -1,8 +1,8 @@
 # Gateway config for the red-team harness (tools/redteam): what a shop like the demo app
 # would deploy. Prevent mode, the default WAF and behavioural engine, bans, traps, decoys,
 # response inspection, rate limits on the login and the API, a budget per customer on the
-# orders API, and login protection. The harness
-# fills in the upstream ({{UPSTREAM}}) and binds its own listeners on 127.0.0.1.
+# orders API, login protection, verified API tokens and BOLA detection (log only). The
+# harness fills in the upstream ({{UPSTREAM}}) and binds its own listeners on 127.0.0.1.
 # Use another file with `redteam --config FILE` (same placeholder).
 
 upstream = "{{UPSTREAM}}"
@@ -73,3 +73,19 @@ max_failures = 5
 max_accounts_per_ip = 10
 window_secs = 900
 action = "challenge"
+
+[identity]
+# the shop's API tokens (HS256 JWTs, tools/redteam/src/app/data.rs)
+hs256_secret = "demo-shop-red-team-only-hs256-secret-0001"
+
+[bola]
+# detect first: signals are logged and counted, nothing is enforced
+action = "log"
+
+[[bola.endpoints]]
+path = "/api/orders/{id}"
+name = "orders"
+
+[[bola.endpoints]]
+path = "/api/lists/{id}"
+name = "lists"

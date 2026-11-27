@@ -13,7 +13,7 @@ learning layers.
 | `lib.rs` | `build_state` (compiles everything once), `start_background` (tasks), `run` / `run_until`; re-exports `serve` |
 | `server.rs` | `serve`: accept loop, per-IP connection cap (`Slot`), header-read timeout, one task per connection |
 | `shutdown.rs` | Graceful shutdown: SIGTERM / SIGINT, `Drain` and its `Token`s (stop accepting, finish requests in progress, close the rest at the grace deadline), decision-log flush, last state save |
-| `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`), of the engine snapshot (`<path>.engine`) and of the API inventory (`<path>.inventory`), each atomic with mode 0600 and versioned on its own |
+| `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`), of the engine snapshot (`<path>.engine`), of the API inventory (`<path>.inventory`) and, with `[bola]` endpoints, of the owned objects and baselines (`<path>.bola`), each atomic with mode 0600 and versioned on its own |
 | `admin.rs` | Admin server: `/metrics`, `/healthz`, `/inventory`, `/inventory/openapi.json`, `/bans`, `POST /bans/unban` |
 | `util.rs` | `now_secs`, `header_str`, `form_decode` (exact one-pass form decoding) |
 | `state.rs` | `State { compiled, learned, runtime }`: the config snapshot (`Compiled`, swapped as a whole), what is learned from traffic (`Learned`) and process plumbing (`Runtime`). See [Shared state](#shared-state-and-concurrency) |
@@ -37,7 +37,8 @@ learning layers.
 | `policy/deception.rs` | `[deception]`: the per-deployment `Decoys` (HMAC-derived), recognising a touch, the bans it records, and the subnet / fingerprint / account `Marks` (learned) |
 | `policy/browser.rs` | `made_for_a_page`: whether a browser made a request for a page, or a link previewer for a posted link (Fetch Metadata, `Origin`, `Accept`, a foreign `Referer`, old Safari, previewer user agents); such decoy touches are only logged |
 | `policy/protocol.rs` | `[protocol]`: methods, sizes, NUL bytes, `Host`, restricted extensions |
-| `identity/` | `[identity]`: `Identity` (token source, keys, verification cache, `User` = 64-bit hash of issuer and user claim), `jwt.rs` (strict compact-JWS verification: the key decides the algorithm, claims before signatures), `keys.rs` (PEM and JWKS loading, a minimal DER reader) |
+| `policy/bola/` | `[bola]`: `Bola` (endpoints, thresholds, `check` → hit + **ticket**, `Ticket::settle` with the upstream's answer, the `classification_label` hook), `learn.rs` (ids and owner fields read from 2xx JSON answers as they stream out: `Tee`), `store.rs` (`BolaState`: per-user owned-object Bloom filters, windows, sharers, endpoint baselines; one lock), `persist.rs` (the `.bola` state file) |
+| `identity/` | `[identity]`: `Identity` (token source, keys, verification cache, `User` = 64-bit hash of issuer and user claim, plus a hash of the claim alone for `[bola]`), `jwt.rs` (strict compact-JWS verification: the key decides the algorithm, claims before signatures), `keys.rs` (PEM and JWKS loading, a minimal DER reader) |
 | `geo.rs` | IP-to-country CSV (`GeoDb`, binary search over ranges) and `[geo]` country policy |
 | `challenge/` | `Challenger`: issues and verifies proof-of-work, signs and checks clearance cookies, renders `page.html` |
 | `intel/store.rs` | `IntelStore`: ban / challenge entries per IP or CIDR from any source |
@@ -153,7 +154,7 @@ The stages below are in code order.
 | 4 | Body | `server::read_body`, frame by frame, up to `max_body_bytes` (default 10 MiB): a `Content-Length` over it → **413** up front; less than `body_min_bytes_per_sec` × `body_read_timeout_secs` per period (30 KiB per 30 s by default) → **408**; over the global `max_buffered_body_bytes` budget (256 MiB, reserved as frames arrive, released when the request ends) → **503** + `Retry-After`; broken framing or a disconnect → **400**. Requests in flight per resolved client IP are capped first (`max_requests_in_flight_per_ip`, 256 → **429**, allow list exempt) |
 | 5 | Allow list | `access.allow` → forward immediately: no ML, WAF, operations or logging |
 | 6 | Rules | Country lookup (if a GeoDb is loaded), then `rules.evaluate`. The first terminal rule wins, `log` rules accumulate, `skip_waf` sets a flag. A terminal `allow` → forward immediately |
-| 7 | Gatekeeper checks | `identity.user` (a verified JWT names the user; anything else, nobody), `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away, unless `made_for_a_page` says a browser made it for a page or a previewer fetched it (then it is only logged). `deception::check` looks up the marks of earlier decoy touches (subnet, fingerprint, account) and whether this request touches a decoy (the key in headers always; in the target and body, and the honeypot field, only where payloads are inspected: not on `exclude_paths` or `skip_waf`). A touch a browser made for a page or a previewer fetched (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, a subresource `Accept`, a foreign `Referer`, an old Safari, a previewer's user agent) is only logged; any other calls `bans.ban_now` and marks the subnet, fingerprint and accounts (header tokens; cookie and Basic sessions only when the key came in a request header) |
+| 7 | Gatekeeper checks | `identity.user` (a verified JWT names the user; anything else, nobody), `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `bola.check` (a verified user on a `[bola]` endpoint: hit and ticket), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away, unless `made_for_a_page` says a browser made it for a page or a previewer fetched it (then it is only logged). `deception::check` looks up the marks of earlier decoy touches (subnet, fingerprint, account) and whether this request touches a decoy (the key in headers always; in the target and body, and the honeypot field, only where payloads are inspected: not on `exclude_paths` or `skip_waf`). A touch a browser made for a page or a previewer fetched (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, a subresource `Accept`, a foreign `Referer`, an old Safari, a previewer's user agent) is only logged; any other calls `bans.ban_now` and marks the subnet, fingerprint and accounts (header tokens; cookie and Basic sessions only when the key came in a request header) |
 | 8 | Behavioural ML | `guard.assess(event)` with actor `ip:<addr>` (`user:<hash>` with `identity.engine_actor`), method, path + query, server time, IP, UA and fingerprint header. **This runs on every request from here on**, including ones blocked below |
 | 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect` over path, query, headers, cookies and the first `inspect_body_bytes` (64 KiB) of the body. Findings below `log_score` (4) or on an `exclude_params` name are dropped |
 | 10 | Reputation | `intel.lookup(ip)` (the strongest live entry) and `access.deny` |
@@ -162,10 +163,11 @@ The stages below are in code order.
 | 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`). In prevent mode, a Block not caused by `reputation` or `trap` counts towards an escalating ban |
 | 14 | Enforce | Prevent mode only. See [Enforcement](#enforcement) |
 | 15 | Forward | `forward` (see [Forwarding](#forwarding)) |
-| 16 | Settle | `op_ticket.complete(status)`, `guard.observe_response(status)`, `discovery::record` (inventory; the spec match outside the lock; confirmation, parameters and shadow / change alert lines only from evidence: a clean request that isn't a probe, answered 2xx / 304), decision log. The allow list and `allow` rules forward at step 2 and only mark a documented operation as used (`record_trusted`) |
+| 16 | Settle | `op_ticket.complete(status)`, `bola_ticket.settle(status, response)` (counts 403 / 404, records sharers, learns ids from `Location` and wraps a 2xx JSON body to read its ids as it streams), `guard.observe_response(status)`, `discovery::record` (inventory; the spec match outside the lock; confirmation, parameters and shadow / change alert lines only from evidence: a clean request that isn't a probe, answered 2xx / 304), decision log. The allow list and `allow` rules forward at step 2 and only mark a documented operation as used (`record_trusted`) |
 
 A request is logged when it was mitigated or would have been, had WAF findings, matched a
-`log` rule, touched a decoy or a trap, leaked data, or when `log.include_allowed` is on.
+`log` rule, touched a decoy or a trap, raised a `[bola]` signal, leaked data, or when
+`log.include_allowed` is on.
 
 ### Fusion
 
@@ -190,6 +192,7 @@ therefore the tie-break order, is:
 | 10 | `reputation` | Block (ban), Challenge | `<source>: <reason>`; decoy marks after it: `gateway:decoy: account=<hash>` (Block), `gateway:decoy: subnet <net>` / `fingerprint` (Challenge) |
 | 11 | `waf` | Block when top score ≥ `block_score` (7) | `waf:<class> at <location> (score N)` |
 | 12 | `behaviour` | Block, Challenge, Delay | `ml:<reason>,<reason>,…` |
+| 13 | `bola` | Block, Challenge, Allow (log, the default) | `bola:<endpoint>:<signal>+<signal> user=<hash> object=<hash>` |
 
 The engine's `Warn` maps to Allow. The `data_leak` layer is raised later, on the response.
 
@@ -329,8 +332,8 @@ with SHA-256, keeping 64 bits. Caches hold at most 200 000 entries, and 256 acco
   upload can't hold on to a config that a reload replaced. Each accepted connection takes a
   snapshot too, for its connection-level limits.
 - `learned`: what is learned from traffic. The behavioural `Guard`, the `IntelStore`,
-  ban `Offenders`, rate-limit `Buckets`, `OperationCaches` (with the login counters) and the
-  `Inventory`. Entries of rate limits, operations and logins are keyed by the definition's
+  ban `Offenders`, rate-limit `Buckets`, `OperationCaches` (with the login counters), the
+  `Inventory` and `BolaState` (`[bola]`). Entries of rate limits, operations and logins are keyed by the definition's
   name (`policy::definition_ids`), not its position in the config.
 - `runtime`: the WAF `Inspector` (config-independent and expensive to build), the upstream
   HTTP client, `Metrics`, the decision log, the connection and in-flight counts, the request
@@ -347,6 +350,7 @@ A request that reaches the fuse takes these locks:
 | `learned.operations` | several `Mutex<LruCache>` | only on matching routes | settled again in `Ticket::complete` |
 | `learned.offenders` | `Mutex<LruCache>` (100 000) | on a Block in prevent mode | |
 | `learned.decoy_marks` | one `Mutex` over three `LruCache`s (100 000 each) | 1× with `[deception]` (2× when an account is marked, 3× on a touch) | |
+| `learned.bola` | one `Mutex` (owned sets, windows, sharers, baselines) | verified users only: 1× on a `[bola]` endpoint, 1× more when the answer is settled, 1× per 2xx JSON answer read for ids | a few lookups held; the JSON is parsed outside the lock |
 | `intel` | `RwLock` | 1 read | single IPs and /64s are map lookups; other ranges a linear scan |
 | `in_flight` | `Mutex<HashMap>` | per request (enter and leave) | requests in flight per resolved client IP |
 | `conns` | `Mutex<HashMap>` | per connection, not per request | |

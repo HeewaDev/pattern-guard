@@ -282,6 +282,10 @@ impl Injection {
 }
 
 struct Bola {
+    /// The shop's token for the attacker's own account.
+    token: String,
+    /// It has looked at its own orders, as a customer would before tampering.
+    listed: bool,
     ids: Vec<i64>,
     idx: usize,
     goal: usize,
@@ -301,6 +305,8 @@ impl Bola {
             ids.push(mine - d);
         }
         Bola {
+            token: data::attacker_token(),
+            listed: false,
             ids,
             idx: 0,
             goal: 20,
@@ -315,19 +321,27 @@ impl Bola {
         if self.done || self.idx >= self.budget.min(self.ids.len()) {
             return None;
         }
+        let headers = vec![
+            ("user-agent".into(), USER_AGENT.into()),
+            ("accept".into(), "application/json".into()),
+            ("authorization".into(), format!("Bearer {}", self.token)),
+        ];
+        if !self.listed {
+            self.listed = true;
+            return Some(Probe {
+                method: "GET".into(),
+                target: "/api/orders".into(),
+                headers,
+                label: "bola: list own orders".into(),
+                ..Default::default()
+            });
+        }
         let id = self.ids[self.idx];
         self.idx += 1;
         Some(Probe {
             method: "GET".into(),
             target: format!("/api/orders/{id}"),
-            headers: vec![
-                ("user-agent".into(), USER_AGENT.into()),
-                ("accept".into(), "application/json".into()),
-                (
-                    "authorization".into(),
-                    format!("Bearer {}", data::ATTACKER_TOKEN),
-                ),
-            ],
+            headers,
             goal: Some(Vuln::Bola),
             label: format!("bola: order {id}"),
             ..Default::default()

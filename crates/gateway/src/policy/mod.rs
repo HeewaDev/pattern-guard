@@ -13,6 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use lru::LruCache;
 
 pub mod bans;
+pub mod bola;
 pub mod browser;
 pub mod deception;
 mod fields;

@@ -617,6 +617,7 @@ name = "pattern-guard-redteam"
 version = "0.3.0"
 dependencies = [
  "bytes",
+ "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",

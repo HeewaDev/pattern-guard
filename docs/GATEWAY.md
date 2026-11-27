@@ -145,8 +145,9 @@ Precedence: an `allow` list entry or `allow` rule skips everything; otherwise th
 severe layer wins (Block > Challenge > Delay > Allow). The deciding layer appears as
 `layer` in the decision log and in `pattern_guard_blocked_total{layer=...}`:
 `deny_list`, `rule`, `geo`, `protocol`, `trap`, `rate_limit`, `operation`, `reputation`,
-`waf`, `behaviour`, `data_leak`. Enforced blocks from any layer except `reputation` and `trap`
-count towards automatic bans.
+`waf`, `behaviour`, `data_leak`, `bola` (new in this release, with
+[BOLA detection](#bola-detection)). Enforced blocks from any layer except `reputation` and
+`trap` count towards automatic bans.
 
 ## Client IP
 
@@ -217,7 +218,9 @@ a JWKS URL is not built in yet: refresh the file with your own job.
 
 **What is kept.** The user is a 64-bit SHA-256 hash of the issuer and the user claim. It
 appears in the decision log as `pattern_guard.user` (16 hex digits) on every logged
-request with a verified token; the token and the claim are never stored or logged.
+request with a verified token; the token and the claim are never stored or logged
+(`[bola]` also keeps a 64-bit hash of the claim alone, to recognise answers that name the
+user as an object's owner).
 Verifications are cached per token (up to 16 384 tokens, keyed by a hash of the token;
 the expiry is still checked on every request), and the cache starts empty after a
 reload. `pattern_guard_identity_tokens_total{result="verified|invalid|expired|claims"}`
@@ -402,6 +405,118 @@ user's browser solves the proof-of-work and its login form is sent again automat
 (same-origin, URL-encoded forms), or it returns to the login page; a browser that already
 holds a clearance cookie goes straight through. Scripts and API clients without a cookie
 get 403 `challenge_required`.
+
+## BOLA detection
+
+Broken object level authorization (BOLA, also IDOR; OWASP API1) is a logged-in user
+reading or changing objects that aren't theirs by changing an id in the request:
+`GET /api/orders/1077`, then `/api/orders/1078`. Each request looks normal; only *who*
+asks for *which* object tells. With [verified identity](#verified-identity), `[bola]`
+learns from your API's own answers which objects belong to each user and flags users who
+touch other people's:
+
+```toml
+[bola]
+action = "log"                   # default: record only; "challenge" / "block" (prevent mode)
+window_secs = 900                # the counts below are per user and endpoint in this window
+
+[[bola.endpoints]]
+path = "/api/orders/{id}"        # literal segments and {name} parameters
+name = "orders"                  # in reasons, the log and the state file; default: path
+# param = "id"                   # the object parameter; default: the last one
+# methods = ["GET", "PUT", "PATCH", "DELETE"]   # the default
+# sensitivity = "high"           # halves this endpoint's thresholds
+# unowned = 3                    # per-endpoint thresholds override the section's
+```
+
+**Ownership is learned, not configured.** Every 2xx JSON answer to a verified user (any
+route, not only the endpoints) is read for ids as it streams to the client: the values of
+`id`, `uuid`, `*_id`, `*Id`, `*_uuid` and of the lists `ids`, `*_ids`, `*Ids`, anywhere in
+the document, within the WAF's JSON caps (depth 32, 1 000 items) and
+`max_response_bytes` (256 KiB). Those objects are the user's: what their lists, searches
+and the objects themselves returned. Creates count too: the id in the `Location` of a
+`POST` / `PUT` answered 2xx or 3xx. When the answer to an object access names the user as
+its owner (an `owner`, `user_id`, `customer`, `created_by`, `email`, … field at the top of
+the object or one level down, holding the user's verified claim, or `id` / `username` /
+`email` of such an object), the object was theirs and that access no longer counts. An
+object that `shared_after` (3) other users got with a 2xx, without owning it and without
+being flagged, is shared or public and counts against nobody.
+
+**Signals**, per user and endpoint within `window_secs`:
+
+| Signal | Raised when the user, in the window, … | Default |
+|---|---|---|
+| `unowned` | touched this many distinct objects that were neither theirs nor shared | 5 |
+| `distinct` | touched this many distinct objects of any kind (their own too) | 50 |
+| `sequential` | touched this many unowned numeric ids within a block of 16 (enumeration) | 5 |
+| `not_found` | got this many 403 / 404 answers, and they were at least half of the answers (probing) | 10 |
+| `pollution` | named the object twice with different values: `?id=` (or the parameter's name) in the query, or a top-level body field, against the path | on (`pollution = false` turns it off) |
+
+`0` turns a count off. `unowned` and `distinct` rise with the endpoint's normal level:
+once 30 windows have ended, the threshold is at least `factor` (3) times the 95th
+percentile of what users' windows held. On an endpoint whose objects your answers don't
+reveal (everyone looks foreign), the threshold rises instead of flagging everyone; windows
+that raised `sequential`, `not_found` or `pollution` stay out of that baseline. Access to
+an object that is the user's own or shared never raises `unowned`, `sequential` or
+`not_found`, so a flagged user still reaches their own objects, even with
+`action = "block"`. Path values made of lower-case letters, `-` and `_` only
+(`/api/orders/recent`, `/api/users/me`, slugs) name routes, not objects, and are not
+judged; nor are requests without a verified token.
+
+**Sensitive endpoints.** `sensitivity = "high"` halves an endpoint's count thresholds
+(rounded up, at least 2); thresholds set on the endpoint win over both. Per-route
+data-classification labels will set the sensitivity automatically once the API inventory
+classifies routes; a configured `sensitivity` keeps winning.
+
+**What happens.** `action` belongs to the section (or to an endpoint) and is independent
+of `mode`; in detect mode nothing is enforced anyway. With `log` (the default) a flagged
+request is logged as an `alert` with the reason
+`bola:orders:unowned+sequential user=385e72fd object=daf2da93` and the field
+`pattern_guard.bola`, and counted, while another layer still decides it. With `challenge`
+or `block`, in prevent mode, `bola` is the deciding layer like any other (raised after
+`behaviour`, so it never takes a tie from another layer); a block answers 403 and counts
+towards automatic bans of the client IP.
+
+`pattern_guard.bola` in the decision log (only on flagged requests):
+
+```json
+{"endpoint": "orders", "signals": ["unowned", "sequential"], "action": "log",
+ "object": "daf2da93b81c0e44", "unowned": [5, 5], "distinct": [5, 50],
+ "sequential": [5, 5], "not_found": [0, 10]}
+```
+
+`object` is the 64-bit hash of the object id; each count is `[value, threshold]` (the
+threshold as adapted). Metrics: `pattern_guard_bola_flagged_requests_total`,
+`pattern_guard_bola_signals_total{signal}`, `pattern_guard_bola_learned_ids_total` (ids
+learned from answers) and `pattern_guard_bola_users` (users with owned objects
+remembered).
+
+**Memory and privacy.** Users and objects are 64-bit SHA-256 hashes; no id, token or
+claim is stored or logged. Each user's owned objects are two Bloom filters of
+`max_ids_per_user` (512) ids each: the last 512 to 1 024 ids, in 1 KiB each, with ~1 %
+false "owned" answers (a missed signal, never a false one). At most `max_users` (20 000)
+users and as many windows (512 bytes each) are kept, the least recently active evicted,
+plus the sharers of 100 000 objects: up to ~60 MiB at the defaults. With
+[persistence](#persistence), the owned objects and the baselines are saved to
+`<path>.bola`.
+
+**Where it can be wrong** (why `log` is the default; read the flagged lines before
+enforcing):
+
+- **Objects opened without having been shown.** A client that opens objects straight away
+  (an app's cached list, links from e-mails) after the gateway restarted without
+  persistence or forgot the user (more than `max_users` active) looks foreign, unless the
+  object's answer names its owner by the token's user claim. Five such objects in a window
+  raise `unowned`.
+- **Staff and integrations** that read many users' objects legitimately (support, admin
+  tools, exports) are flagged. Keep their traffic off the configured endpoints, or raise
+  the endpoint's thresholds.
+- **Public objects on a configured endpoint** count as foreign until three users have
+  read them, and sequential public ids (`/api/articles/1`, `/2`, …) can raise
+  `sequential` meanwhile. Configure endpoints whose objects belong to users.
+- **Answers without ids** (HTML pages, ids only in fields such as `number` or `ref`)
+  teach nothing: every user looks foreign until the baseline has 30 windows.
+- **`pollution`** flags an API that uses `?id=` on an object route for something else.
 
 ## Bans and honeypot traps
 
@@ -1166,11 +1281,15 @@ interval_secs = 300                          # 0 = only at a graceful shutdown; 
 | `[deception]` marks: subnets and fingerprints challenged, accounts banned (hashes only) | Operation and login caches |
 | The challenge key, **only** when it was generated (no `challenge.secret`): clearance cookies stay valid, also across later reloads. Also with challenges off when `[deception]` derives its decoys from it (no `deception.secret`), so they stay the same | |
 | The API inventory: confirmed routes, parameters with their type counts, credential kinds, status codes, labels, alerts already raised, the use of the spec's operations | Routes on probation |
+| `[bola]`: each user's owned objects and the endpoints' baselines (only while `[bola]` has endpoints) | `[bola]` windows and sharers |
 
-- **Three files.** `path` holds the reputation and the challenge key (about 80 bytes per
-  entry); `<path>.engine` holds the behavioural engine; `<path>.inventory` the API
-  inventory. Each is read and versioned on its own, so a damaged or incompatible engine
-  or inventory file costs only that part: bans and clearances still come back.
+- **Three files** (four with `[bola]`). `path` holds the reputation and the challenge key
+  (about 80 bytes per entry); `<path>.engine` holds the behavioural engine;
+  `<path>.inventory` the API inventory; `<path>.bola` the owned objects (a few hundred bytes
+  per user, up to ~4.5 KiB for one with a full filter). Each is read and versioned on its
+  own, so a damaged or incompatible engine, inventory or BOLA file costs only that part:
+  bans and clearances still come back. Owned objects saved with another
+  `max_ids_per_user`, and baselines of endpoints no longer configured, are dropped.
 - **When.** Every `interval_secs` (it applies on reload), and after the graceful shutdown
   (once the connections are closed and the decision log is written; the last save waits
   for a reload in progress and stops the CrowdSec and feed tasks first). Saves run on a
@@ -1223,7 +1342,7 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
 
 | Path | |
 |---|---|
-| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
+| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), verified tokens (`[identity]`), BOLA signals (`[bola]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
 | `/healthz` | `ok` |
 | `/inventory` | [API discovery](#api-discovery): every route seen (`GET /api/items/{n}`), confirmed ones first, each tier most requested first, with `confirmed`, `stats` (requests, blocked, served, status codes, first/last seen), `auth` (requests with and without credentials, the kinds), `params` (name, `in`, main `type`, counts per type, seen, first/last seen) and, with a spec, `spec.status` (`documented` with its `path`; for a confirmed route `shadow`; on probation `unconfirmed`, or `unserved`: never answered by the application). Top level: `count`, `confirmed`, `probation`, and with a spec, `spec` with its version, operations, how many were used, and the zombies. At most 10 000 confirmed and 10 000 probation routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |
 | `/inventory/openapi.json` | A draft OpenAPI 3.0.3 document of the confirmed routes the application served (see [API discovery](#api-discovery)) |
@@ -1262,6 +1381,8 @@ attacker-sized value:
 | Reputation store: each external source (every CrowdSec origin, Suricata, Wazuh) | `limits.max_intel_entries_per_source` (default 500 000); the source's entry closest to expiry is dropped, entries without expiry last | ~350 bytes (≈ 170 MiB for a full source) |
 | API inventory | 10 000 confirmed and 10 000 probation routes (each the least recently seen first out); 32 parameters per route and 100 000 in all (confirmed routes only); 16 status codes per route; 16 client hashes per probation route; 20 000 tracked spec operations; the template collapser: 4 096 parents (least recently used out) of 64 child hashes (the root 256), 16 segments deep; 4 096 cached spec matches; 1 024 labels waiting for their route | method + template, cut at 512 bytes; parameter names of at most 128 bytes with 11 type counters, never a value; `[protocol]` rejects are not recorded; `/inventory` copies the table 256 routes per hold of its lock and serialises it afterwards. Full: ~37 MiB confirmed, a few MiB more on probation |
 | Responses being classified (`[api] classify_one_in`) | 64 at a time; more are not sampled | the first `response_inspection.max_bytes` (256 KiB) of the body: ≤ 16 MiB in all |
+| `[bola]` owned objects per user | `bola.max_users` users (default 20 000, least recently active evicted) | two Bloom filters of `max_ids_per_user` (512) hashed ids, 1 KiB each (the second only once the first is full) |
+| `[bola]` windows per user and endpoint, sharers per object | `bola.max_users` windows; 100 000 objects | ~0.6 KiB per window; ~60 bytes per object (at most 4 users each, hashed) |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 
 **Decision log under pressure.** With `log.mask` on, sensitive values are masked before

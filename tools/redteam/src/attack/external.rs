@@ -84,7 +84,7 @@ impl External {
             "type": "start", "scenario": scenario, "seed": seed,
             "client_ips": ips.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
             "rotate": rotate, "solve_pow": solve_pow,
-            "bearer_token": data::ATTACKER_TOKEN, "targets": targets,
+            "bearer_token": data::attacker_token(), "targets": targets,
         })
     }
 

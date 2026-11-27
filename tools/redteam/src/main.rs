@@ -5,7 +5,11 @@
 //!     [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln NAME]…
 //!     [--config gateway.toml] [--block-mode MODE] [--attacker-cmd CMD]
 //!     [--json FILE] [--markdown FILE] [--verbose]
+//! cargo run --release -p pattern-guard-redteam -- --benign-bola [--sessions N] [--seed N]
 //! ```
+//!
+//! `--benign-bola` runs the benign customers of [`pattern_guard_redteam::benign`] instead
+//! of the attacker: the false-signal rate of `[bola]`.
 //!
 //! Exit status 0 whatever the results (this is a measurement, not a gate); 2 on bad
 //! arguments or when a run fails to start.
@@ -16,7 +20,7 @@ use pattern_guard_redteam::Vuln;
 use pattern_guard_redteam::harness::{self, ScenarioResult, Settings};
 use pattern_guard_redteam::report;
 
-const USAGE: &str = "usage: redteam [--seed N] [--pace-ms N] [--budget N] [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln sqli|xss|traversal|cmdi|bola|bruteforce]… [--config FILE] [--block-mode uniform|tarpit|fake_success|shadow] [--attacker-cmd CMD] [--json FILE] [--markdown FILE] [--verbose]";
+const USAGE: &str = "usage: redteam [--seed N] [--pace-ms N] [--budget N] [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln sqli|xss|traversal|cmdi|bola|bruteforce]… [--config FILE] [--block-mode uniform|tarpit|fake_success|shadow] [--attacker-cmd CMD] [--json FILE] [--markdown FILE] [--verbose] | --benign-bola [--sessions N] [--seed N] [--config FILE]";
 
 fn fail(msg: &str) -> ! {
     eprintln!("redteam: {msg}\n{USAGE}");
@@ -30,11 +34,14 @@ fn main() {
     let mut json_path = None;
     let mut block_mode = None;
     let mut md_path = None;
+    let mut benign = false;
+    let mut sessions = 2;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
-        if flag == "--verbose" {
-            set.verbose = true;
+        if flag == "--verbose" || flag == "--benign-bola" {
+            set.verbose |= flag == "--verbose";
+            benign |= flag == "--benign-bola";
             i += 1;
             continue;
         }
@@ -67,6 +74,7 @@ fn main() {
             }
             "--attacker-cmd" => set.attacker_cmd = Some(value.clone()),
             "--block-mode" => block_mode = Some(value.clone()),
+            "--sessions" => sessions = num() as usize,
             "--json" => json_path = Some(value.clone()),
             "--markdown" => md_path = Some(value.clone()),
             _ => fail(&format!("unknown option {flag}")),
@@ -76,6 +84,25 @@ fn main() {
     if let Some(mode) = block_mode {
         set.gateway_config =
             harness::with_block_mode(&set.gateway_config, &mode).unwrap_or_else(|e| fail(&e));
+    }
+    if benign {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| fail(&format!("runtime: {e}")));
+        let mut results = Vec::new();
+        for (n, cached) in [(sessions, false), (1, true)] {
+            // a fresh shop and gateway per variant
+            let r = rt
+                .block_on(pattern_guard_redteam::benign::run(
+                    &set, n, cached, set.seed,
+                ))
+                .unwrap_or_else(|e| fail(&format!("benign customers: {e}")));
+            results.push(r);
+        }
+        print!("{}", pattern_guard_redteam::benign::markdown(&results));
+        return;
     }
     let all = harness::scenarios(set.seed);
     for name in &only {

@@ -281,7 +281,10 @@ fn shop_browsing(seed: u64) -> Vec<Req> {
                 rng.below(9)
             );
             out.push(req("POST", "/login".into(), form, body));
-            let auth = vec![("authorization", format!("Bearer {}", data::ATTACKER_TOKEN))];
+            let auth = vec![(
+                "authorization",
+                format!("Bearer {}", data::attacker_token()),
+            )];
             for id in [1002, 1077] {
                 out.push(req(
                     "GET",

@@ -32,7 +32,7 @@ use responses::{respond, wants_html};
 use verify::verify;
 
 use crate::challenge::VERIFY_PATH;
-use crate::config::{LimitAction, Mode, OperationAction, RuleAction};
+use crate::config::{BolaAction, LimitAction, Mode, OperationAction, RuleAction};
 use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
 use crate::observability::discovery;
@@ -121,15 +121,25 @@ pub async fn handle(
         return Ok(resp);
     }
     // ---- verified identity: only a token that checks out names a user ----
+    let now = crate::util::now_secs();
     let user = c.identity.as_ref().and_then(|i| {
         let counts = &state.runtime.metrics.identity_tokens;
-        i.user(&parts.headers, crate::util::now_secs(), counts)
+        i.user(&parts.headers, now, counts)
     });
     let limit = c.rate_limits.check(&state.learned.rate_buckets, ip, &parts);
     // business operations and logins (settled with the upstream status below)
     let (op_hit, op_ticket) = c
         .operations
         .check(&state.learned.operations, ip, &parts, &body);
+    // BOLA: a verified user on an object endpoint (settled with the response below)
+    let (bola_hit, bola_ticket) = (c.bola).check(
+        &state.learned.bola,
+        &state.runtime.metrics,
+        user,
+        &parts,
+        &body,
+        now,
+    );
     let violation = c.protocol.check(&parts);
     let trap = c.bans.trap(parts.uri.path()).map(str::to_string);
     // A browser fetching a trap path for a page (`<img src=/wp-login.php>` in a comment)
@@ -396,6 +406,14 @@ pub async fn handle(
             format!("ml:{}", why.join(",")),
         ));
     }
+    if let Some(hit) = &bola_hit {
+        let a = match hit.action {
+            BolaAction::Block => Action::Block,
+            BolaAction::Challenge => Action::Challenge,
+            BolaAction::Log => Action::Allow,
+        };
+        verdict.raise(Signal::new(a, Layer::Bola, hit.reason()));
+    }
     if !c.cfg.challenge.enabled {
         verdict.challenge_disabled();
     }
@@ -471,6 +489,7 @@ pub async fn handle(
         response_mode: None,
         mask: c.cfg.log.mask,
         user,
+        bola: bola_hit.as_ref(),
     };
 
     // ---- enforce ----
@@ -554,6 +573,7 @@ pub async fn handle(
     )
     .await;
     op_ticket.complete(status);
+    let resp = bola_ticket.settle(&state, &parts.method, status, resp);
     state.learned.guard.observe_response(&event, status);
     discover(status, false);
     if let Some((signature, blocked)) = leak {
@@ -571,6 +591,7 @@ pub async fn handle(
         || !rule.logged.is_empty()
         || decoy.logged.is_some()
         || trap_logged.is_some()
+        || bola_hit.is_some()
         || c.cfg.log.include_allowed
     {
         log_decision(&state, &parts, &ctx, status);

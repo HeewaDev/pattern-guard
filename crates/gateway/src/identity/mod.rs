@@ -41,6 +41,9 @@ pub const MAX_LEEWAY_SECS: u64 = 300;
 pub struct User {
     /// SHA-256 of the issuer and the user claim, 64 bits kept.
     pub hash: u64,
+    /// SHA-256 of the user claim alone, 64 bits kept: how `[bola]` recognises a response
+    /// that names this user as an object's owner. Never logged.
+    pub claim: u64,
 }
 
 impl User {
@@ -216,6 +219,7 @@ impl Identity {
             Ok(v) => {
                 let user = User {
                     hash: crate::policy::hash("user", &format!("{}\0{}", v.issuer, v.user)),
+                    claim: crate::policy::hash("user-claim", &v.user),
                 };
                 self.cache
                     .lock()

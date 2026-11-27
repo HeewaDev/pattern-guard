@@ -215,6 +215,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pattern_guard_identity_tokens_total{result="verified|invalid|expired|claims"}`.
   `engine_actor = true` makes the behavioural engine's actor `user:<hash>`. New
   dependency: `ring` 0.17 (RS256 / ES256 verification; Apache-2.0 AND ISC).
+- **BOLA detection** (`[bola]`, gateway, detect first): verified users (`[identity]`)
+  touching objects that aren't theirs on configured endpoints (`[[bola.endpoints]]`,
+  route templates such as `/api/orders/{id}`). Ownership is learned from the ids in each
+  user's own 2xx JSON answers (lists, creates via `Location`, the objects themselves, and
+  answers that name the user as owner), read as they stream out within the JSON caps and
+  `max_response_bytes`. Signals per user and endpoint within `window_secs` (900):
+  `unowned` (5 objects neither theirs nor shared), `distinct` (50), `sequential` (5
+  unowned numeric ids within a block of 16), `not_found` (10 answers 403 / 404, at least
+  half), `pollution` (the object named twice with different values); `unowned` and
+  `distinct` rise to `factor` × the endpoint's normal level; objects that three other
+  users got are shared. Per-endpoint thresholds, `sensitivity = "high"` (halves them) and
+  `action`. The section's `action` is `log` by default (`challenge` / `block` apply in
+  prevent mode) and independent of `mode`. Users and objects are 64-bit SHA-256 hashes in
+  capped LRUs (Bloom filters for owned ids); with `[persistence]` the owned objects and
+  baselines are saved to `<path>.bola`. New decision-log field `pattern_guard.bola` (a
+  flagged request is an `alert`), new metrics `pattern_guard_bola_flagged_requests_total`,
+  `pattern_guard_bola_signals_total{signal}`, `pattern_guard_bola_learned_ids_total`,
+  `pattern_guard_bola_users`. **New layer value `bola`** in `pattern_guard.layer` and
+  `pattern_guard_blocked_total{layer}` (additive: when `[bola]` challenges or blocks).
+- **Red-team harness**: the demo shop issues HS256 JWTs and serves order lists (paged),
+  creates and wishlists; the harness reports when `[bola]` first flagged the attacker,
+  and `redteam --benign-bola` measures its false signals on benign customers.
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit
   now sets `ExecReload`), or with `pattern_guard_gateway::reload` / `reload_from_path`.
   The whole config, the engine config and its model are validated and compiled before

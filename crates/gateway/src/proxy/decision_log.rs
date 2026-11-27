@@ -19,6 +19,7 @@ use crate::hardening::classify;
 use crate::identity::User;
 use crate::intel::IntelEntry;
 use crate::observability::eventlog::rfc3339_now;
+use crate::policy::bola::BolaHit;
 use crate::state::State;
 use crate::util::header_str;
 
@@ -110,6 +111,8 @@ pub(super) struct LogCtx<'a> {
     pub(super) mask: bool,
     /// The verified user (`[identity]`), logged as its hash.
     pub(super) user: Option<User>,
+    /// The request's `[bola]` signals.
+    pub(super) bola: Option<&'a BolaHit>,
 }
 
 /// `s` masked by `f` when `mask` is set, then cut to `max` bytes.
@@ -122,8 +125,9 @@ fn shown(mask: bool, s: &str, f: fn(&str) -> Cow<'_, str>, max: usize) -> String
 /// decoders and dashboards key on them). `pattern_guard.waf_omitted` is only present
 /// when findings beyond `MAX_LOGGED_FINDINGS` were left out,
 /// `pattern_guard.response_mode` only for an enforced block (`standard`, `uniform`,
-/// `tarpit`, `fake_success`, `shadow`; `http.status` stays the decided status), and
-/// `pattern_guard.user` only for a verified token.
+/// `tarpit`, `fake_success`, `shadow`; `http.status` stays the decided status),
+/// `pattern_guard.user` only for a verified token, and `pattern_guard.bola` only with a
+/// `[bola]` signal (which also makes the line an `alert`).
 fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String {
     let kept = strongest(c.findings);
     let omitted = c.findings.len() - kept.len();
@@ -149,7 +153,7 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
         .collect();
     let mut line = serde_json::json!({
         "timestamp": rfc3339_now(),
-        "event_type": if c.action > Action::Allow || !c.findings.is_empty() { "alert" } else { "http" },
+        "event_type": if c.action > Action::Allow || !c.findings.is_empty() || c.bola.is_some() { "alert" } else { "http" },
         "src_ip": c.ip.to_string(),
         "srcip": c.ip.to_string(),
         "peer_ip": c.peer.ip().to_string(),
@@ -185,6 +189,9 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
     }
     if let Some(u) = c.user {
         line["pattern_guard"]["user"] = u.id().into();
+    }
+    if let Some(b) = c.bola {
+        line["pattern_guard"]["bola"] = b.log_json();
     }
     line.to_string()
 }
@@ -279,6 +286,7 @@ mod tests {
             response_mode: Some("uniform"),
             mask: true,
             user: None,
+            bola: None,
         };
         let l = line(&parts, &ctx, 403);
         assert!(l.len() < 12 * 1024, "line of {} bytes", l.len());
@@ -339,6 +347,7 @@ mod tests {
             mask: true,
             response_mode: None,
             user: None,
+            bola: None,
         };
         let v: serde_json::Value = serde_json::from_str(&line(&parts, &ctx, 403)).unwrap();
         assert_eq!(

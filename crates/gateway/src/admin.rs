@@ -86,7 +86,16 @@ pub(crate) async fn serve_admin(state: Arc<State>, listener: TcpListener, mut to
                         ),
                         "/metrics" => (
                             "text/plain; version=0.0.4",
-                            st.runtime.metrics.render(st.learned.intel.len()),
+                            st.runtime.metrics.render_with(
+                                st.learned.intel.len(),
+                                (
+                                    st.learned.bola.users(),
+                                    st.learned
+                                        .bola
+                                        .learned_ids
+                                        .load(std::sync::atomic::Ordering::Relaxed),
+                                ),
+                            ),
                             StatusCode::OK,
                         ),
                         "/healthz" => ("text/plain", "ok".to_string(), StatusCode::OK),

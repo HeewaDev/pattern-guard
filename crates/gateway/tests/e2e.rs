@@ -3741,3 +3741,351 @@ async fn verified_tokens_name_the_user_and_others_name_nobody() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- BOLA ([bola]) ----
+
+/// A shop API with a BOLA: `GET /api/orders?owner=NAME` lists the five orders of alice
+/// (100–104), bob (200–204) or anyone else (300–304); `GET /api/orders/{id}` serves any
+/// order from 100 to 399 (and created ones) without checking whose it is, and 404s the
+/// rest; `POST /api/orders` creates one (201 with `Location`).
+async fn start_shop() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let next = Arc::new(std::sync::atomic::AtomicU64::new(900));
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            let next = next.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let next = next.clone();
+                    async move {
+                        let path = req.uri().path().to_string();
+                        let query = req.uri().query().unwrap_or("").to_string();
+                        let order = |id: u64| format!("{{\"id\":{id},\"total\":\"9.50\"}}");
+                        let mut location = None;
+                        let (status, body) = if path == "/api/orders" {
+                            if req.method() == hyper::Method::POST {
+                                let id = next.fetch_add(1, Ordering::SeqCst);
+                                location = Some(format!("/api/orders/{id}"));
+                                (201, order(id))
+                            } else {
+                                let first = match query.strip_prefix("owner=") {
+                                    Some("alice") => 100,
+                                    Some("bob") => 200,
+                                    _ => 300,
+                                };
+                                let items: Vec<String> = (first..first + 5).map(order).collect();
+                                (200, format!("{{\"orders\":[{}]}}", items.join(",")))
+                            }
+                        } else {
+                            let id = (path.strip_prefix("/api/orders/"))
+                                .and_then(|i| i.parse::<u64>().ok())
+                                .filter(|i| (100..400).contains(i) || (900..1000).contains(i));
+                            match id {
+                                Some(id) => (200, order(id)),
+                                None => (404, "{\"error\":\"not found\"}".to_string()),
+                            }
+                        };
+                        let mut r = Response::new(Full::new(Bytes::from(body)));
+                        *r.status_mut() = StatusCode::from_u16(status).unwrap();
+                        r.headers_mut()
+                            .insert("content-type", "application/json".parse().unwrap());
+                        if let Some(l) = location {
+                            r.headers_mut().insert("location", l.parse().unwrap());
+                        }
+                        Ok::<_, Infallible>(r)
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+/// `[identity]` and `[bola]` for the shop's orders, plus `extra`, logging every decision
+/// to `log`.
+fn bola_config(shop: SocketAddr, log: &std::path::Path, extra: &str) -> String {
+    format!(
+        "upstream = \"http://{shop}\"\n{extra}\n[identity]\nhs256_secret = \"{JWT_SECRET}\"\n[[bola.endpoints]]\npath = \"/api/orders/{{id}}\"\nname = \"orders\"\n[log]\ndecisions = {:?}\ninclude_allowed = true\n",
+        log.display().to_string()
+    )
+}
+
+async fn start_gateway_toml(toml: &str) -> Gw {
+    let cfg = GatewayConfig::from_toml_str(toml).unwrap();
+    let state = pattern_guard_gateway::build_state(cfg).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let al = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin = al.local_addr().unwrap();
+    pattern_guard_gateway::start_background(&state, Some(al)).unwrap();
+    tokio::spawn(pattern_guard_gateway::serve(state.clone(), l));
+    Gw { addr, admin, state }
+}
+
+/// `GET path` as `user` (a verified token); the status.
+async fn as_user(addr: SocketAddr, user: &str, method: &str, path: &str) -> StatusCode {
+    let auth = format!("Bearer {}", jwt(user, JWT_SECRET));
+    send(addr, method, path, &[("authorization", &auth)], "")
+        .await
+        .status
+}
+
+/// `(user hash, path, pattern_guard.bola)` of each decision-log line.
+fn bola_lines(lines: &[serde_json::Value]) -> Vec<(String, String, serde_json::Value)> {
+    lines
+        .iter()
+        .map(|l| {
+            (
+                l["pattern_guard"]["user"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                l["http"]["url"].as_str().unwrap_or("").to_string(),
+                l["pattern_guard"]["bola"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn bola_flags_an_enumerating_user_and_not_normal_users() {
+    let shop = start_shop().await;
+    let dir = std::env::temp_dir().join(format!("pg_gw_bola_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("detect.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let gw = start_gateway_toml(&bola_config(shop, &log, "mode = \"detect\"")).await;
+    let a = gw.addr;
+    let ok = StatusCode::OK;
+
+    // customers list their orders, open them (again), create one and open it
+    for (user, first) in [("alice", 100), ("bob", 200)] {
+        assert_eq!(
+            as_user(a, user, "GET", &format!("/api/orders?owner={user}")).await,
+            ok
+        );
+        for round in 0..2 {
+            for id in first..first + 5 {
+                assert_eq!(
+                    as_user(a, user, "GET", &format!("/api/orders/{id}")).await,
+                    ok
+                );
+            }
+            if round == 0 {
+                let created = as_user(a, user, "POST", "/api/orders").await;
+                assert_eq!(created, StatusCode::CREATED);
+            }
+        }
+    }
+    assert_eq!(as_user(a, "alice", "GET", "/api/orders/900").await, ok);
+    assert_eq!(as_user(a, "bob", "GET", "/api/orders/901").await, ok);
+    // mallory lists hers, opens one, then walks through alice's and on
+    assert_eq!(
+        as_user(a, "mallory", "GET", "/api/orders?owner=mallory").await,
+        ok
+    );
+    assert_eq!(as_user(a, "mallory", "GET", "/api/orders/300").await, ok);
+    for id in 100..108 {
+        let s = as_user(a, "mallory", "GET", &format!("/api/orders/{id}")).await;
+        assert_eq!(s, ok, "detect mode: nothing is enforced");
+    }
+    // ... and names another order next to her own
+    assert_eq!(
+        as_user(a, "mallory", "GET", "/api/orders/301?id=102").await,
+        ok
+    );
+
+    let n = 2 * (1 + 10 + 1 + 1) + 2 + 8 + 1;
+    let lines = log_lines(&log, n).await;
+    assert_eq!(lines.len(), n);
+    let lines = bola_lines(&lines);
+    let mallory = lines[n - 11].0.clone();
+    assert_eq!(lines[n - 11].1, "/api/orders?owner=mallory");
+    let flagged: Vec<_> = lines.iter().filter(|l| !l.2.is_null()).collect();
+    assert!(
+        flagged.iter().all(|l| l.0 == mallory),
+        "only mallory: {flagged:?}"
+    );
+    let urls: Vec<&str> = flagged.iter().map(|l| l.1.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "/api/orders/104",
+            "/api/orders/105",
+            "/api/orders/106",
+            "/api/orders/107",
+            "/api/orders/301?id=102"
+        ],
+        "the fifth foreign order on"
+    );
+    let first = &flagged[0].2;
+    assert_eq!(
+        first["signals"],
+        serde_json::json!(["unowned", "sequential"])
+    );
+    assert_eq!(first["endpoint"], "orders");
+    assert_eq!(first["action"], "log");
+    assert_eq!(first["unowned"], serde_json::json!([5, 5]));
+    assert_eq!(first["object"].as_str().unwrap().len(), 16, "a hash");
+    assert_eq!(flagged[4].2["signals"], serde_json::json!(["pollution"]));
+    let text = std::fs::read_to_string(&log).unwrap();
+    for l in text.lines() {
+        let pg = serde_json::from_str::<serde_json::Value>(l).unwrap()["pattern_guard"].to_string();
+        assert!(
+            !pg.contains("mallory") && !pg.contains("alice"),
+            "no raw user: {pg}"
+        );
+    }
+    let line: serde_json::Value = text
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|l| l["pattern_guard"]["bola"].is_object())
+        .unwrap();
+    assert_eq!(line["http"]["url"], "/api/orders/104");
+    assert_eq!(line["event_type"], "alert");
+    // (the behavioural engine may want this walk challenged; a log-only signal never
+    // takes the attribution)
+    assert_ne!(line["pattern_guard"]["layer"], "bola");
+    assert!(
+        line["pattern_guard"]["reasons"]
+            .to_string()
+            .contains("bola:orders:unowned+sequential user="),
+        "{line}"
+    );
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    for want in [
+        "pattern_guard_bola_flagged_requests_total 5",
+        "pattern_guard_bola_signals_total{signal=\"unowned\"} 4",
+        "pattern_guard_bola_signals_total{signal=\"sequential\"} 4",
+        "pattern_guard_bola_signals_total{signal=\"pollution\"} 1",
+        "pattern_guard_bola_users 3",
+    ] {
+        assert!(m.contains(want), "{want}\n{m}");
+    }
+
+    // prevent mode with action = "block" (and a threshold of 2): her second foreign
+    // order is refused; her own orders, and everyone else's own, are still served
+    let log = dir.join("prevent.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let toml = bola_config(shop, &log, "mode = \"prevent\"").replace(
+        "[[bola.endpoints]]",
+        "[bola]\naction = \"block\"\nunowned = 2\n[[bola.endpoints]]",
+    );
+    let gw = start_gateway_toml(&toml).await;
+    let a = gw.addr;
+    assert_eq!(
+        as_user(a, "alice", "GET", "/api/orders?owner=alice").await,
+        ok
+    );
+    assert_eq!(
+        as_user(a, "mallory", "GET", "/api/orders?owner=mallory").await,
+        ok
+    );
+    assert_eq!(as_user(a, "mallory", "GET", "/api/orders/100").await, ok);
+    let blocked = as_user(a, "mallory", "GET", "/api/orders/150").await;
+    assert_eq!(blocked, StatusCode::FORBIDDEN);
+    assert_eq!(
+        as_user(a, "mallory", "GET", "/api/orders/302").await,
+        ok,
+        "hers"
+    );
+    assert_eq!(
+        as_user(a, "alice", "GET", "/api/orders/104").await,
+        ok,
+        "alice's"
+    );
+    let lines = log_lines(&log, 6).await;
+    let line = lines
+        .iter()
+        .find(|l| l["http"]["status"] == 403)
+        .expect("the block is logged");
+    assert_eq!(line["http"]["url"], "/api/orders/150");
+    assert_eq!(line["pattern_guard"]["layer"], "bola");
+    assert_eq!(line["pattern_guard"]["action"], "block");
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    assert!(
+        m.contains("pattern_guard_blocked_total{layer=\"bola\"} 1"),
+        "{m}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn bola_owned_objects_survive_a_restart() {
+    let shop = start_shop().await;
+    let dir = std::env::temp_dir().join(format!("pg-e2e-bola-persist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("state.json");
+    let config = |log: &str| {
+        let extra = format!(
+            "mode = \"detect\"\n[persistence]\npath = {:?}\ninterval_secs = 0",
+            path.display().to_string()
+        );
+        bola_config(shop, &dir.join(log), &extra).replace(
+            "[[bola.endpoints]]",
+            "[bola]\nunowned = 3\nsequential = 0\n[[bola.endpoints]]",
+        )
+    };
+    let stopped = |server: tokio::task::JoinHandle<Result<(), String>>| async {
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("graceful shutdown")
+            .unwrap()
+            .unwrap()
+    };
+    // first run: alice lists her orders
+    let (addr, stop, server) = run_gateway(&config("one.jsonl")).await;
+    let list = as_user(addr, "alice", "GET", "/api/orders?owner=alice").await;
+    assert_eq!(list, StatusCode::OK);
+    stop.send(()).unwrap();
+    stopped(server).await;
+    let saved = std::fs::read_to_string(dir.join("state.json.bola")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(v["users"].as_array().unwrap().len(), 1);
+    assert!(
+        !saved.contains("alice") && !saved.contains("\"100\""),
+        "hashed"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join("state.json.bola"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // second run: she opens them straight away (a cached list); mallory does the same
+    let (addr, stop, server) = run_gateway(&config("two.jsonl")).await;
+    for user in ["alice", "mallory"] {
+        for id in 100..105 {
+            let s = as_user(addr, user, "GET", &format!("/api/orders/{id}")).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+    }
+    let lines = log_lines(&dir.join("two.jsonl"), 10).await;
+    let flagged: Vec<String> = bola_lines(&lines)
+        .into_iter()
+        .filter(|l| !l.2.is_null())
+        .map(|l| l.1)
+        .collect();
+    assert_eq!(
+        flagged,
+        ["/api/orders/102", "/api/orders/103", "/api/orders/104"],
+        "mallory's third foreign order on; none of alice's own"
+    );
+    assert_ne!(
+        lines[9]["pattern_guard"]["user"],
+        lines[0]["pattern_guard"]["user"]
+    );
+    stop.send(()).unwrap();
+    stopped(server).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

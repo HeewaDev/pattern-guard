@@ -72,6 +72,9 @@ pub struct Metrics {
     sensitive: [AtomicU64; 6],
     /// `[identity]`: tokens by result.
     pub identity_tokens: crate::identity::TokenCounts,
+    /// `[bola]`: requests that raised at least one signal.
+    pub bola_flagged: AtomicU64,
+    bola: Mutex<HashMap<&'static str, u64>>,
     waf: Mutex<HashMap<&'static str, u64>>,
     blocked_by: Mutex<HashMap<String, u64>>,
     feeds: Mutex<HashMap<&'static str, u64>>,
@@ -130,6 +133,15 @@ impl Metrics {
         }
     }
 
+    pub fn inc_bola(&self, signal: &'static str) {
+        *self
+            .bola
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(signal)
+            .or_default() += 1;
+    }
+
     pub fn inc_feed(&self, source: &'static str) {
         *self
             .feeds
@@ -137,6 +149,30 @@ impl Metrics {
             .unwrap_or_else(|e| e.into_inner())
             .entry(source)
             .or_default() += 1;
+    }
+
+    /// `bola`: (users with owned objects remembered, owned ids learned so far).
+    pub fn render_with(&self, intel_entries: usize, bola: (usize, u64)) -> String {
+        let mut s = self.render(intel_entries);
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_bola_flagged_requests_total Requests that raised a [bola] signal.\n# TYPE pattern_guard_bola_flagged_requests_total counter\npattern_guard_bola_flagged_requests_total {}",
+            self.bola_flagged.load(Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_bola_signals_total [bola] signals raised, by signal.\n# TYPE pattern_guard_bola_signals_total counter"
+        );
+        for (k, v) in self.bola.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            let _ = writeln!(s, "pattern_guard_bola_signals_total{{signal=\"{k}\"}} {v}");
+        }
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_bola_learned_ids_total Object ids learned as owned from users' own responses.\n# TYPE pattern_guard_bola_learned_ids_total counter\npattern_guard_bola_learned_ids_total {}\n\
+             # HELP pattern_guard_bola_users Users whose owned objects are remembered.\n# TYPE pattern_guard_bola_users gauge\npattern_guard_bola_users {}",
+            bola.1, bola.0
+        );
+        s
     }
 
     pub fn render(&self, intel_entries: usize) -> String {
