@@ -177,7 +177,7 @@ pub(super) async fn forward_to(
     // the origin secret goes to the application, never to the shadow sandbox
     let to_upstream = scheme == &c.upstream_scheme && authority == &c.upstream_authority;
     if let (Some(a), true) = (&c.origin_auth, to_upstream) {
-        a.apply(&mut headers);
+        a.apply(&parts.method, &mut headers);
     }
     let mut req = Request::new(Full::new(body));
     *req.method_mut() = parts.method;
@@ -316,6 +316,9 @@ async fn inspect_response(
     for c in &chunks {
         buf.extend_from_slice(c);
     }
+    // an application that echoes request headers in the body (a debug page) must not
+    // reveal the origin secret: overwritten in what was buffered, and reported
+    let echoed = c.origin_auth.as_ref().is_some_and(|a| a.redact(&mut buf));
     if let Some(s) = sample {
         s.finish(Bytes::copy_from_slice(&buf));
     }
@@ -346,11 +349,12 @@ async fn inspect_response(
             return (r, 500, Some((sig, true)));
         }
     }
+    let leak = leak.or(echoed.then_some("origin_auth_secret"));
     let out: Body = if complete {
         full(Bytes::from(buf))
     } else {
         Rejoin {
-            prefix: chunks,
+            prefix: VecDeque::from([Bytes::from(buf)]),
             rest: body,
         }
         .boxed()

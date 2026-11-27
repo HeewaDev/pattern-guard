@@ -205,7 +205,7 @@ impl Default for BolaConfig {
 }
 
 /// See docs/GATEWAY.md#origin-authentication.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OriginAuthConfig {
     #[serde(default)]
@@ -216,9 +216,21 @@ pub struct OriginAuthConfig {
     /// Environment variable holding the secret (preferred: keeps it out of the file).
     #[serde(default)]
     pub secret_env: Option<String>,
-    /// The secret itself (at least 32 characters). Prefer `secret_env`.
+    /// The secret itself (at least 32 visible ASCII characters). Prefer `secret_env`.
     #[serde(default)]
     pub secret: Option<String>,
+}
+
+/// The secret is shown as `<redacted>`: a config printed for debugging must not reveal it.
+impl std::fmt::Debug for OriginAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OriginAuthConfig")
+            .field("enabled", &self.enabled)
+            .field("header", &self.header)
+            .field("secret_env", &self.secret_env)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl Default for OriginAuthConfig {
@@ -545,27 +557,51 @@ impl GatewayConfig {
                 oa.header
             ));
         }
-        // headers the gateway or the application already give a meaning to
+        // headers the gateway, hyper, proxies, the upstream or its framework already give
+        // a meaning to (and whole families of them, by prefix)
         let reserved = [
             "host",
-            "content-length",
-            "content-type",
-            "transfer-encoding",
             "connection",
+            "keep-alive",
             "te",
             "trailer",
+            "transfer-encoding",
             "upgrade",
-            "keep-alive",
-            "proxy-connection",
+            "expect",
             "authorization",
-            "proxy-authorization",
             "cookie",
-            "x-forwarded-for",
-            "x-real-ip",
+            "accept",
+            "accept-encoding",
+            "accept-language",
+            "cache-control",
+            "pragma",
+            "range",
+            "origin",
+            "referer",
+            "user-agent",
+            "via",
+            "max-forwards",
             "forwarded",
+            "x-real-ip",
+            "true-client-ip",
+            "x-client-ip",
+            "cf-connecting-ip",
+            "x-original-url",
+            "x-rewrite-url",
+            "x-http-method-override",
+            "x-requested-with",
+        ];
+        let reserved_prefixes = [
+            "content-",
+            "if-",
+            "proxy-",
+            "sec-",
+            "access-control-",
+            "x-forwarded-",
+            "x-pattern-guard-",
         ];
         if reserved.contains(&name.as_str())
-            || name.starts_with("x-pattern-guard-")
+            || reserved_prefixes.iter().any(|p| name.starts_with(p))
             || name.eq_ignore_ascii_case(&self.client_ip.header)
         {
             return Err(format!(
@@ -575,8 +611,8 @@ impl GatewayConfig {
         match (&oa.secret, &oa.secret_env) {
             (Some(_), Some(_)) => Err("origin_auth: set secret_env or secret, not both".into()),
             (None, None) => Err("origin_auth: set secret_env (or secret)".into()),
-            (Some(s), None) if s.trim().len() < 32 => {
-                Err("origin_auth.secret must be at least 32 characters".into())
+            (Some(s), None) => {
+                crate::hardening::origin_auth::check_secret(s.trim(), "origin_auth.secret")
             }
             _ => Ok(()),
         }
@@ -1742,6 +1778,27 @@ mod tests {
             ("", "set secret_env"),
             ("secret = \"short\"", "at least 32"),
             (
+                "secret = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+                "too simple",
+            ),
+            (
+                "secret = \"0123456789abcdef 0123456789abcdef\"",
+                "visible ASCII",
+            ),
+            ("secret_env = \"X\"\nheader = \"expect\"", "reserved"),
+            (
+                "secret_env = \"X\"\nheader = \"content-encoding\"",
+                "reserved",
+            ),
+            (
+                "secret_env = \"X\"\nheader = \"X-Forwarded-Proto\"",
+                "reserved",
+            ),
+            (
+                "secret_env = \"X\"\nheader = \"accept-encoding\"",
+                "reserved",
+            ),
+            (
                 "secret = \"0123456789abcdef0123456789abcdef\"\nsecret_env = \"X\"",
                 "not both",
             ),
@@ -1758,6 +1815,14 @@ mod tests {
             let e = GatewayConfig::from_toml_str(&format!("{base}{extra}")).unwrap_err();
             assert!(e.contains(why), "{extra}: {e}");
         }
+        // the secret never shows in debug output
+        let inline = format!("{base}secret = \"3f9a1c07e2b84d56a0c9e1f27b3d8a64\"");
+        let c = GatewayConfig::from_toml_str(&inline).unwrap();
+        let shown = format!("{:?}", c.origin_auth);
+        assert!(
+            !shown.contains("3f9a1c07") && shown.contains("<redacted>"),
+            "{shown}"
+        );
         // off by default, and nothing is checked then
         let off = "upstream = \"http://127.0.0.1:1\"\n[origin_auth]\nheader = \"cookie\"\n";
         assert!(

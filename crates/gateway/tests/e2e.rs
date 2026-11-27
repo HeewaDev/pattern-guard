@@ -64,6 +64,8 @@ async fn start_upstream() -> SocketAddr {
                         if let Ok(v) = seen.parse() {
                             r.headers_mut().insert("x-origin-auth", v);
                         }
+                        r.headers_mut()
+                            .insert("content-type", "text/plain".parse().unwrap());
                         return Ok::<_, Infallible>(r);
                     }
                     if req.uri().path().starts_with("/leak") {
@@ -447,8 +449,9 @@ async fn padded_bodies_cannot_hide_payloads() {
 }
 
 /// `[origin_auth]`: every upstream request carries the secret (a client's copy is
-/// replaced), a response that echoes it doesn't reveal it to the client, and a reload
-/// changes it.
+/// replaced), a response that echoes it doesn't reveal it to the client (headers always,
+/// buffered text bodies with `[response_inspection]`), TRACE never carries it, and a
+/// reload changes it.
 #[tokio::test]
 async fn origin_auth_secret_reaches_upstream_only() {
     let secret = "0123456789abcdef0123456789abcdef";
@@ -481,6 +484,27 @@ async fn origin_auth_secret_reaches_upstream_only() {
     pattern_guard_gateway::reload(&gw.state, cfg).unwrap();
     let r = send(gw.addr, "GET", "/echo-origin", &[], "").await;
     assert_eq!(r.body, format!("origin={rotated}"));
+
+    // TRACE is echoed by upstreams (Apache by default) and, in detect mode, forwarded:
+    // it gets no secret, and the client's copy is removed. An echo in a text body is
+    // overwritten when the gateway inspects responses.
+    let gw = start_gateway(&format!(
+        "mode = \"detect\"\n[origin_auth]\nenabled = true\nsecret = \"{secret}\"\n[response_inspection]\nenabled = true"
+    ))
+    .await;
+    let r = send(
+        gw.addr,
+        "TRACE",
+        "/echo-origin",
+        &[("x-origin-auth", "forged")],
+        "",
+    )
+    .await;
+    assert_eq!(r.body, "origin=", "TRACE carries no secret");
+    let r = send(gw.addr, "GET", "/echo-origin", &[], "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body, format!("origin={}", "*".repeat(secret.len())));
+    assert!(r.headers.get("x-origin-auth").is_none());
 }
 
 /// The default limits apply to the bytes received: a Latin-1 body under 64 KiB used to be

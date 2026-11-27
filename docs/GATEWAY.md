@@ -889,16 +889,28 @@ without it:
 [origin_auth]
 enabled = true
 header = "x-origin-auth"                     # default
-secret_env = "PATTERN_GUARD_ORIGIN_SECRET"   # or secret = "...", at least 32 characters
+secret_env = "PATTERN_GUARD_ORIGIN_SECRET"   # or secret = "..."
 ```
 
+* The secret is at least 32 visible ASCII characters (letters, digits, punctuation; no
+  spaces), with at least 8 different ones: `aaaa…` is refused.
 * A copy of the header sent by a client is replaced, so clients can't forge it.
-* The header is removed from responses, so an application that echoes request headers
-  (debug or error pages) doesn't reveal the secret.
-* Reserved names are refused (`authorization`, `cookie`, `host`, `x-forwarded-for`,
-  `x-pattern-guard-*`, the client-IP header, …): the secret must not replace a header
-  your application already uses.
-* A missing `secret_env` variable stops start-up (and `--check`), and refuses a reload.
+* `TRACE` and `TRACK` requests never carry the secret, and lose a client's copy: an
+  upstream answers them by echoing the request, headers included, in the body (Apache's
+  `TraceEnable` is on by default), and `[protocol]` refuses them only in prevent mode.
+* The header is removed from response **headers**. An application that echoes request
+  headers in a response **body** (phpinfo, Django or Laravel debug pages, Spring's
+  `/actuator/httpexchanges`) still reveals it, unless `[response_inspection]` is on: then
+  the gateway overwrites the secret with `*` in the part of each uncompressed text
+  response it buffers (`max_bytes`, 256 KiB) and logs `data_leak:origin_auth_secret`.
+  Compressed responses, other content types and anything past `max_bytes` are not
+  covered, so turn such pages off in production.
+* Reserved names are refused: headers the gateway, hyper, proxies or frameworks give a
+  meaning to (`authorization`, `cookie`, `host`, `expect`, `accept-encoding`, `range`,
+  `content-*`, `if-*`, `x-forwarded-*`, `x-pattern-guard-*`, the client-IP header, …),
+  so the secret can't replace or confuse a header already in use.
+* A missing `secret_env` variable (or one that isn't valid Unicode) stops start-up (and
+  `--check`), and refuses a reload.
 * The section applies on reload. `secret_env` is read from the environment of the running
   process, so a new value there needs a restart; a new inline `secret` reloads.
 

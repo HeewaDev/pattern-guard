@@ -258,10 +258,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   creates and wishlists; the harness reports when `[bola]` first flagged the attacker,
   and `redteam --benign-bola` measures its false signals on benign customers.
 - **Origin authentication** (`[origin_auth]`): a secret header (default `x-origin-auth`,
-  secret from `secret_env` or `secret`, at least 32 characters) on every request the
-  gateway forwards, so the application can refuse requests that went around the gateway.
-  A client's copy is replaced; the header is removed from responses. Off by default. It
-  applies on a reload; a missing `secret_env` variable stops start-up or refuses the reload.
+  secret from `secret_env` or `secret`: at least 32 visible ASCII characters, 8 or more of
+  them different) on every request the gateway forwards, so the application can refuse
+  requests that went around the gateway. A client's copy is replaced; the header is
+  removed from responses. `TRACE` and `TRACK` requests never carry it (an upstream echoes
+  them in the body, Apache by default, and `[protocol]` refuses them only in prevent mode).
+  With `[response_inspection]` on, a copy of the secret in a buffered text response (a
+  debug page that echoes request headers) is overwritten with `*` and logged as
+  `data_leak:origin_auth_secret`. Header names the gateway, hyper, proxies or frameworks
+  use are refused (`content-*`, `x-forwarded-*`, `expect`, `accept-encoding`, …). Off by
+  default. It applies on a reload; a missing (or non-Unicode) `secret_env` variable stops
+  start-up or refuses the reload. `Debug` of the config shows the secret as `<redacted>`.
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit
   now sets `ExecReload`), or with `pattern_guard_gateway::reload` / `reload_from_path`.
   The whole config, the engine config and its model are validated and compiled before
