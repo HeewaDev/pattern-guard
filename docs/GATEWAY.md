@@ -1237,20 +1237,50 @@ against a live Wazuh manager:
 ## WAF tuning
 
 * `block_score` (default 7) / `log_score` (4): each attack class is scored 0–10.
-* `inspect_body_bytes` (default 65 536): body bytes inspected. In a multipart body the
-  fields count and the files don't, so large uploads are fine: text files are inspected up
-  to 64 KiB each until they reach `inspect_body_bytes` together, and binary files are
-  searched whole for server code.
-* `flag_oversize` (default `true`): a body of parameters longer than `inspect_body_bytes`,
-  a value longer than 64 KiB (or `inspect_body_bytes`, if larger), or more than 256
-  multipart parts gets an `inspection_limit` finding (7, so blocked in prevent mode).
-  Without it, padding a request past the limit hides a payload behind it. Raw file
-  uploads (`image/*`, `audio/*`, `video/*`, `application/octet-stream`, PDF, archives,
-  `text/csv`, `application/vnd.*` other than JSON / XML) are not flagged. If an API takes
-  larger JSON or form bodies, raise `inspect_body_bytes` (CPU grows with it: roughly
-  1.6 ms per 8 KiB of random-looking text, 13 ms for a 64 KiB body of it, and about
-  0.25 ms per 8 KiB of prose; `inspect_bench`) or exempt the route with a `skip_waf` rule.
-  `false` restores the old behaviour. Both keys apply on reload.
+* `inspect_body_bytes` (default 65 536): body bytes inspected, counted as received (invalid
+  UTF-8 or UTF-16 that decodes to longer text doesn't count twice). In a multipart body the
+  fields, part names and file names count and the file content doesn't, so large uploads
+  are fine: text files are inspected up to 64 KiB each until they reach
+  `inspect_body_bytes` together, and binary files are searched whole for server code. A
+  part's header block is read up to 8 KiB; a body may have 256 fields and 1 024 parts.
+* `flag_oversize` (default `true`): input the WAF could not inspect whole gets an
+  `inspection_limit` finding (7, so blocked in prevent mode): a body of parameters longer
+  than `inspect_body_bytes`, a value longer than 64 KiB (or `inspect_body_bytes`, if
+  larger; the finding is at the value's location), multipart fields and names past
+  `inspect_body_bytes`, more than 256 fields or 1 024 parts, or a part header block over
+  8 KiB. Without it, padding a request past the limit hides a payload behind it.
+  * **Parameters or a file?** The content decides, not only the header the client chose.
+    A form, JSON, XML or multipart body is parameters by its type, and so is any body
+    whose content reads as JSON or a form (`{`, `[`, `name=`), whatever its type: Go's
+    `json.NewDecoder(r.Body)`, PHP's `json_decode(file_get_contents('php://input'))` and
+    Flask's `get_json(force=True)` don't look at the type. Anything else (binary content,
+    plain text, CSV, with any other type or none, as `curl -T` sends) is a file: not
+    flagged, its first `inspect_body_bytes` inspected, binary content searched whole for
+    server code. A form body stays a form whatever it holds, because every framework
+    reads `&q=` out of binary or CSV-looking padding too: `curl --data-binary @file`
+    without `-H 'Content-Type: …'` sends `application/x-www-form-urlencoded`, so declare
+    the file's type or use `-T`.
+  * **Why the flag blocks rather than logs.** Logged only, the bypass stays open in the
+    default configuration, and inspecting the tail of the body as well as its head
+    doesn't close it: the attacker moves the payload to the middle, padded on both sides,
+    at no cost. In a probe of 38 padded attacks (JSON, form and multipart bodies of 70 KB
+    and 1 MB, payload at the end or in the middle, seven content types), blocking stops 38;
+    head + tail inspection with a log-only flag would stop 26 (none of the 12 with the
+    payload in the middle). The false positives the flag used to cause came from
+    misreading what a body is, and are fixed: of 19 large legitimate requests in the same
+    probe (Latin-1 and UTF-16 text, raw images and text with no type, CSV, 300 and 1 000
+    photos in one upload, 20 text files of 100 KB), 11 were blocked before and 4 are now:
+    two JSON bodies over 64 KiB (by design: see below) and two raw uploads sent with
+    curl's default form type (one of them, binary, also scores 8 on its content, as it
+    always has).
+  * Such a block **doesn't count towards a ban**: a client whose bodies are too large to
+    inspect is refused each time, not banned.
+  * If an API takes larger JSON or form bodies, raise `inspect_body_bytes` (CPU grows with
+    it: roughly 1.6 ms per 8 KiB of random-looking text, 13 ms for a 64 KiB body of it, and
+    about 0.25 ms per 8 KiB of prose; `inspect_bench`) or exempt the route with a
+    `skip_waf` rule. `exclude_params` can scope a long value (the finding is at its
+    location) but not a long body: the uninspected rest may hold any parameter.
+  * `false` restores the old behaviour. Both keys apply on reload.
 * `exclude_paths`: path prefixes skipped entirely (health checks, webhooks you verify by signature).
 * `exclude_params`: field names whose values are not inspected (rich-text editors, code snippets).
   Applies to query, form, JSON and multipart fields, and to upload file names (`filename:<field>`).

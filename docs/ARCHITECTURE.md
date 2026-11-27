@@ -191,9 +191,12 @@ Runtime: tokio multi-threaded; hyper 1 HTTP/1.1 server and pooled client.
 * **Resource limits:**
   - Body size is limited.
   - WAF values longer than 8 KiB are inspected in overlapping windows up to 64 KiB, and
-    bodies of parameters up to `inspect_body_bytes`. Anything longer gets an
-    `inspection_limit` finding instead of passing unseen (`waf.flag_oversize`); raw file
-    uploads are exempt, and multipart text files share a budget of `inspect_body_bytes`.
+    bodies up to `inspect_body_bytes` (counted as received). A longer body of parameters
+    (form, JSON, XML, multipart, or content that reads as JSON or a form) or value gets an
+    `inspection_limit` finding instead of passing unseen (`waf.flag_oversize`); files
+    (binary, plain text, CSV) are exempt. Multipart: fields and names share
+    `inspect_body_bytes`, text files a budget of the same size; at most 256 fields, 1 024
+    parts and 8 KiB of headers per part.
   - JSON walking stops at depth 64 (deeper → `json_too_deep`), and a request inspects at
     most 8 192 values (more → `inspection_limit`).
   - Every engine table has an LRU cap.

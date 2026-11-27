@@ -506,13 +506,16 @@ pub struct WafConfig {
     #[serde(default = "d_log_score")]
     pub log_score: f64,
     /// Body bytes inspected (the full body is still forwarded). A multipart body is
-    /// parsed whole: its fields count against this, its text files against a budget of
-    /// the same size, and its binary files are searched whole for server code.
+    /// parsed whole: its fields, part names and file names count against this, its text
+    /// files against a budget of the same size, and its binary files are searched whole
+    /// for server code.
     #[serde(default = "d_inspect_body")]
     pub inspect_body_bytes: usize,
-    /// A body or value too long to inspect whole gets an `inspection_limit` finding
-    /// (score 7, so blocked in prevent mode at the default `block_score`). `false`
-    /// inspects only the first `inspect_body_bytes` and lets the rest through unseen.
+    /// A body of parameters or a value too long to inspect whole gets an
+    /// `inspection_limit` finding (score 7, so blocked in prevent mode at the default
+    /// `block_score`; such a block doesn't count towards a ban). Files (binary content,
+    /// plain text, CSV) aren't flagged. `false` inspects only the first
+    /// `inspect_body_bytes` and lets the rest through unseen.
     #[serde(default = "d_true")]
     pub flag_oversize: bool,
     /// Path prefixes not inspected.
@@ -585,11 +588,10 @@ impl WafConfig {
     /// may be one value of that size, so values may be as long (64 KiB at least).
     pub fn inspect_limits(&self) -> InspectLimits {
         let default = InspectLimits::default();
-        InspectLimits {
-            max_value_len: default.max_value_len.max(self.inspect_body_bytes),
-            max_body_len: self.inspect_body_bytes,
-            flag_oversize: self.flag_oversize,
-        }
+        default
+            .with_max_value_len(default.max_value_len.max(self.inspect_body_bytes))
+            .with_max_body_len(self.inspect_body_bytes)
+            .with_flag_oversize(self.flag_oversize)
     }
 }
 

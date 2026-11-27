@@ -93,10 +93,12 @@ interval_secs = 300                    # also saved at a graceful shutdown; 0 = 
 enabled = true
 block_score = 7.0                      # 0–10
 log_score = 4.0
-inspect_body_bytes = 65536             # fields of a multipart body count, its files don't
-                                       # (text files get a budget of the same size)
-flag_oversize = true                   # a longer body or value gets an `inspection_limit`
-                                       # finding (7) instead of passing uninspected
+inspect_body_bytes = 65536             # fields and names of a multipart body count, its
+                                       # files don't (text files get a budget of the same size)
+flag_oversize = true                   # a longer body of parameters (form, JSON, XML, or
+                                       # content that reads as one) or value gets an
+                                       # `inspection_limit` finding (7, no ban) instead of
+                                       # passing uninspected; files aren't flagged
 exclude_paths = ["/healthz"]
 exclude_params = []                    # e.g. ["html_body"] for rich-text editors; a name
                                        # is excluded in every location and on every path

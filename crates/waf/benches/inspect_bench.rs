@@ -8,6 +8,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use pattern_guard_waf::{HttpRequest, Inspector};
 use std::fmt::Write as _;
 use std::hint::black_box;
+use std::io::Write as _;
 
 fn bench(c: &mut Criterion) {
     let w = Inspector::new();
@@ -141,6 +142,65 @@ fn bench_random(c: &mut Criterion) {
                 headers: &[],
                 content_type: Some("multipart/form-data; boundary=XyZ"),
                 body: uploads[i].as_bytes(),
+            }))
+        })
+    });
+    // Part names and file names are header data, not field or file content: a 1 MiB body
+    // of sixteen parts whose `name` and `filename` are 32 KiB of random text each. They
+    // count against the field budget, and a part's header block is cut at 8 KiB, so
+    // this costs about what one 64 KiB body costs (it used to be ~30 ms per part).
+    let names: Vec<String> = (0..4)
+        .map(|_| {
+            let mut body = String::new();
+            for _ in 0..16 {
+                let mut name = || random(32 * 1024).replace(['"', '\\', ';', '='], ".");
+                let (n, f) = (name(), name());
+                let _ = write!(
+                    body,
+                    "--XyZ\r\nContent-Disposition: form-data; name=\"{n}\"; filename=\"{f}\"\r\n\
+                     Content-Type: text/plain\r\n\r\nx\r\n"
+                );
+            }
+            body.push_str("--XyZ--\r\n");
+            body
+        })
+        .collect();
+    let mut i = 0;
+    c.bench_function("1 MiB multipart of random part names, fresh", |b| {
+        b.iter(|| {
+            i = (i + 1) % names.len();
+            black_box(w.inspect(&HttpRequest {
+                path_and_query: "/upload",
+                headers: &[],
+                content_type: Some("multipart/form-data; boundary=XyZ"),
+                body: names[i].as_bytes(),
+            }))
+        })
+    });
+    // A photo album: 300 small binary files in one request (`<input type=file multiple>`).
+    let mut album = Vec::new();
+    for p in 0..300 {
+        let _ = write!(
+            album,
+            "--XyZ\r\nContent-Disposition: form-data; name=\"photos[]\"; filename=\"IMG_{p:04}.jpg\"\r\n\
+             Content-Type: image/jpeg\r\n\r\n"
+        );
+        album.extend((0..2048).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        }));
+        album.extend_from_slice(b"\r\n");
+    }
+    album.extend_from_slice(b"--XyZ--\r\n");
+    c.bench_function("multipart of 300 small photos", |b| {
+        b.iter(|| {
+            black_box(w.inspect(&HttpRequest {
+                path_and_query: "/album",
+                headers: &[],
+                content_type: Some("multipart/form-data; boundary=XyZ"),
+                body: &album,
             }))
         })
     });

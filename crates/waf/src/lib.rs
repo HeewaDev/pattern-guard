@@ -34,18 +34,18 @@ pub fn body_text(body: &[u8], content_type: &str) -> String {
 }
 
 /// The text form fields of a body, the way frameworks read them: URL-encoded (after
-/// charset decoding) or `multipart/*` (parts without a file name). Keys and values are
+/// charset decoding) or `multipart/*` (parts without a file name, or with an empty one, as
+/// Go and ASP.NET Core read them; at most 256). Keys and values are
 /// decoded exactly once (`+` is a space, `%XX` a byte). Empty for other bodies.
 pub fn form_fields(body: &[u8], content_type: &str) -> Vec<(String, String)> {
     let ct = content_type.to_ascii_lowercase();
     if ct.starts_with("multipart/") {
         let parsed = multipart::boundary(content_type).and_then(|b| multipart::parse(body, &b));
         return parsed
-            .map(|m| {
-                m.parts
-                    .iter()
-                    .filter(|p| p.filename.is_none())
-                    .map(|p| (p.name.clone(), String::from_utf8_lossy(p.body).into_owned()))
+            .map(|parts| {
+                parts
+                    .filter(|p| !p.is_file())
+                    .map(|p| (p.name, String::from_utf8_lossy(p.body).into_owned()))
                     .collect()
             })
             .unwrap_or_default();

@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 
 /// One part of a multipart body.
 pub(crate) struct Part<'a> {
@@ -15,16 +15,45 @@ pub(crate) struct Part<'a> {
     pub body: &'a [u8],
 }
 
-/// Parsed body: the parts and the evasion indicators found in their headers.
-pub(crate) struct Multipart<'a> {
-    pub parts: Vec<Part<'a>>,
-    pub anomalies: Vec<(&'static str, f64)>,
-    /// More than `MAX_PARTS` parts: the rest were not parsed.
-    pub truncated: bool,
+impl Part<'_> {
+    /// A file upload. A part whose file name is empty is a field: Go's `mime/multipart`
+    /// and ASP.NET Core give it to the application as an ordinary value (PHP and busboy
+    /// treat it as a file), so it is inspected as one. When `filename*` and `filename`
+    /// disagree on whether there is a name, the stricter reading wins.
+    pub fn is_file(&self) -> bool {
+        self.filename.as_deref().is_some_and(|f| !f.is_empty())
+            && self.alt_filename.as_deref().is_none_or(|f| !f.is_empty())
+    }
 }
 
-const MAX_PARTS: usize = 256;
-const MAX_HEADER_BYTES: usize = 8 * 1024;
+/// Fields (parts that are not files) parsed at most; more are not parsed, and the body
+/// is reported as `truncated`.
+pub(crate) const MAX_FIELDS: usize = 256;
+/// Parts parsed at most, files included (Go's default limit is 1 000, ASP.NET Core's
+/// 1 024): an upload of a few hundred photos is parsed whole.
+pub(crate) const MAX_PARTS: usize = 1024;
+/// A part's header block is read up to this many bytes; a longer one is reported as
+/// `headers_cut`. Field and file names come from it, so they are bounded too.
+pub(crate) const MAX_HEADER_BYTES: usize = 8 * 1024;
+/// Bytes of a `_charset_` field read.
+const MAX_CHARSET_FIELD: usize = 64;
+
+/// The parts of a multipart body, parsed one at a time (nothing is kept from a part once
+/// the caller has moved on), and the evasion indicators found in their headers.
+pub(crate) struct Parts<'a> {
+    body: &'a [u8],
+    delim_len: usize,
+    delims: AhoCorasick,
+    /// Where the next part's raw bytes start (after its delimiter line).
+    next: Option<usize>,
+    parsed: usize,
+    fields: usize,
+    pub anomalies: Vec<(&'static str, f64)>,
+    /// More than `MAX_PARTS` parts or `MAX_FIELDS` fields: the rest were not parsed.
+    pub truncated: bool,
+    /// A part's header block was longer than `MAX_HEADER_BYTES`: only its start was read.
+    pub headers_cut: bool,
+}
 
 /// Charsets a part may declare. Anything else (UTF-7, UTF-16, Shift-JIS, ...) is how
 /// payloads are hidden from WAFs that read the bytes as UTF-8.
@@ -51,44 +80,74 @@ pub(crate) fn boundary(content_type: &str) -> Option<String> {
     })
 }
 
-pub(crate) fn parse<'a>(body: &'a [u8], boundary: &str) -> Option<Multipart<'a>> {
+/// The body's parts, or `None` when it has no delimiter at all (not multipart).
+pub(crate) fn parse<'a>(body: &'a [u8], boundary: &str) -> Option<Parts<'a>> {
     let delim = format!("--{boundary}");
-    let delim = delim.as_bytes();
-    let mut out = Multipart {
-        parts: Vec::new(),
-        anomalies: Vec::new(),
-        truncated: false,
-    };
     // the body can be megabytes (file uploads): find the delimiter with a substring
     // searcher, not byte by byte
-    let delims = AhoCorasick::new([delim]).ok()?;
-    let find_delim = |from: usize| delims.find(&body[from..]).map(|m| m.start() + from);
-    let push = |a: &mut Vec<(&'static str, f64)>, name: &'static str, w: f64| {
-        if !a.iter().any(|(n, _)| *n == name) {
-            a.push((name, w));
-        }
+    let delims = AhoCorasick::new([delim.as_bytes()]).ok()?;
+    let mut parts = Parts {
+        body,
+        delim_len: delim.len(),
+        delims,
+        next: None,
+        parsed: 0,
+        fields: 0,
+        anomalies: Vec::new(),
+        truncated: false,
+        headers_cut: false,
     };
-    let mut pos = find_delim(0)?;
-    loop {
-        let mut start = pos + delim.len();
-        if body[start..].starts_with(b"--") {
-            break; // closing delimiter
+    let first = parts.find_delim(0)?;
+    parts.next = parts.part_start(first);
+    Some(parts)
+}
+
+impl Parts<'_> {
+    fn find_delim(&self, from: usize) -> Option<usize> {
+        self.delims
+            .find(&self.body[from..])
+            .map(|m| m.start() + from)
+    }
+
+    /// Where the part after the delimiter at `at` starts, or `None` for the closing
+    /// delimiter (or a delimiter line that never ends).
+    fn part_start(&self, at: usize) -> Option<usize> {
+        let after = at + self.delim_len;
+        if self.body[after..].starts_with(b"--") {
+            return None; // closing delimiter
         }
         // rest of the delimiter line
-        match find(body, b"\n", start) {
-            Some(nl) => start = nl + 1,
-            None => break,
+        find(self.body, b"\n", after).map(|nl| nl + 1)
+    }
+
+    fn anomaly(&mut self, name: &'static str, w: f64) {
+        if !self.anomalies.iter().any(|(n, _)| *n == name) {
+            self.anomalies.push((name, w));
         }
-        let end = find_delim(start).unwrap_or(body.len());
-        let raw = &body[start..end];
+    }
+}
+
+impl<'a> Iterator for Parts<'a> {
+    type Item = Part<'a>;
+
+    fn next(&mut self) -> Option<Part<'a>> {
+        let start = self.next.take()?;
+        if self.parsed >= MAX_PARTS {
+            // parts past the cap would go to the application uninspected
+            self.truncated = true;
+            return None;
+        }
+        let end = self.find_delim(start);
+        let raw = &self.body[start..end.unwrap_or(self.body.len())];
         // strip the line break that belongs to the next delimiter
         let raw = raw
             .strip_suffix(b"\r\n")
             .or_else(|| raw.strip_suffix(b"\n"))
             .unwrap_or(raw);
-        let (head, content) = split_head(raw);
-        if head.len() > MAX_HEADER_BYTES {
-            push(&mut out.anomalies, "multipart_header_too_large", 5.0);
+        let (head, content, cut) = split_head(raw);
+        if cut {
+            self.headers_cut = true;
+            self.anomaly("multipart_header_too_large", 5.0);
         }
         let mut part = Part {
             name: String::new(),
@@ -106,22 +165,23 @@ pub(crate) fn parse<'a>(body: &'a [u8], boundary: &str) -> Option<Multipart<'a>>
             let Some(colon) = line.iter().position(|&b| b == b':') else {
                 // a header line without a colon: malformed, but also what a part
                 // without headers looks like
-                push(&mut out.anomalies, "multipart_header_malformed", 4.0);
+                self.anomaly("multipart_header_malformed", 4.0);
                 continue;
             };
             let (hname, hval) = (&line[..colon], &line[colon + 1..]);
             // header names are RFC 7230 tokens: no controls, spaces or separators
             if hname.is_empty() || !hname.iter().all(|&b| is_token_byte(b)) {
-                push(&mut out.anomalies, "multipart_header_invalid", 7.0);
+                self.anomaly("multipart_header_invalid", 7.0);
             }
             let hname = String::from_utf8_lossy(hname).trim().to_ascii_lowercase();
-            let hval = String::from_utf8_lossy(hval).trim().to_string();
+            let hval = String::from_utf8_lossy(hval);
+            let hval = hval.trim();
             match hname.as_str() {
                 "content-disposition" => {
                     dispositions += 1;
-                    let (ps, confusing) = params(&hval);
+                    let (ps, confusing) = params(hval);
                     if confusing {
-                        push(&mut out.anomalies, "multipart_parameter_evasion", 7.0);
+                        self.anomaly("multipart_parameter_evasion", 7.0);
                     }
                     if let Some(n) = param(&ps, "name") {
                         part.name = n;
@@ -138,53 +198,71 @@ pub(crate) fn parse<'a>(body: &'a [u8], boundary: &str) -> Option<Multipart<'a>>
                     }
                 }
                 "content-type" => {
-                    if let Some(cs) = param(&params(&hval).0, "charset") {
+                    if let Some(cs) = param(&params(hval).0, "charset") {
                         let cs = cs.to_ascii_lowercase();
                         if !ALLOWED_CHARSETS.contains(&cs.as_str()) {
-                            push(&mut out.anomalies, "multipart_part_charset", 7.0);
+                            self.anomaly("multipart_part_charset", 7.0);
                         }
                     }
                     part.content_type = Some(hval.to_ascii_lowercase());
                 }
                 // deprecated by RFC 7578; some old HTTP client libraries still send it
-                "content-transfer-encoding" => {
-                    push(&mut out.anomalies, "multipart_transfer_encoding", 4.0)
-                }
+                "content-transfer-encoding" => self.anomaly("multipart_transfer_encoding", 4.0),
                 _ => {}
             }
         }
         if dispositions > 1 {
-            push(&mut out.anomalies, "multipart_duplicate_disposition", 5.0);
+            self.anomaly("multipart_duplicate_disposition", 5.0);
         }
         // `_charset_` sets the charset of every other field
         if part.name.eq_ignore_ascii_case("_charset_") {
-            let cs = String::from_utf8_lossy(content).trim().to_ascii_lowercase();
+            let label = content.get(..MAX_CHARSET_FIELD + 1).unwrap_or(content);
+            let cs = String::from_utf8_lossy(label).trim().to_ascii_lowercase();
             if !ALLOWED_CHARSETS.contains(&cs.as_str()) {
-                push(&mut out.anomalies, "multipart_charset_field", 7.0);
+                self.anomaly("multipart_charset_field", 7.0);
             }
         }
-        out.parts.push(part);
-        if end >= body.len() {
-            break;
+        if !part.is_file() {
+            if self.fields >= MAX_FIELDS {
+                self.truncated = true;
+                return None;
+            }
+            self.fields += 1;
         }
-        if out.parts.len() >= MAX_PARTS {
-            // parts past the cap would go to the application uninspected
-            out.truncated = !body[end + delim.len()..].starts_with(b"--");
-            break;
-        }
-        pos = end;
+        self.parsed += 1;
+        self.next = end.and_then(|at| self.part_start(at));
+        Some(part)
     }
-    Some(out)
 }
 
-fn split_head(raw: &[u8]) -> (&[u8], &[u8]) {
-    if let Some(i) = find(raw, b"\r\n\r\n", 0) {
-        return (&raw[..i], &raw[i + 4..]);
+/// Splits a part at the first empty line into its header block and its content. The
+/// header block is cut at `MAX_HEADER_BYTES` (`true` when it was); the content is found
+/// whatever the header block's length.
+fn split_head(raw: &[u8]) -> (&[u8], &[u8], bool) {
+    // no headers at all: the part starts with the empty line
+    if let Some(content) = raw
+        .strip_prefix(b"\r\n")
+        .or_else(|| raw.strip_prefix(b"\n"))
+    {
+        return (&[], content, false);
     }
-    if let Some(i) = find(raw, b"\n\n", 0) {
-        return (&raw[..i], &raw[i + 2..]);
+    static BLANK: OnceLock<AhoCorasick> = OnceLock::new();
+    let blank = BLANK.get_or_init(|| {
+        AhoCorasickBuilder::new()
+            .match_kind(MatchKind::LeftmostFirst)
+            .build(["\n\r\n", "\n\n"])
+            .expect("blank-line patterns compile")
+    });
+    let (head, content) = match blank.find(raw) {
+        // the header block ends before the line break of its last line
+        Some(m) => (&raw[..m.start()], &raw[m.end()..]),
+        None => (raw, &raw[raw.len()..]),
+    };
+    if head.len() > MAX_HEADER_BYTES {
+        (&head[..MAX_HEADER_BYTES], content, true)
+    } else {
+        (head, content, false)
     }
-    (raw, &[])
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -206,66 +284,68 @@ fn is_token_byte(b: u8) -> bool {
 /// parsers disagree on (`;` `=` `"` `\` inside quotes): a classic way to make the WAF
 /// and the application see different field or file names.
 pub(crate) fn params(v: &str) -> (Vec<(String, String)>, bool) {
+    // Byte by byte: every delimiter is ASCII, so each index the scan stops at is a
+    // character boundary of `v`, and nothing is copied but the keys and values.
+    let b = v.as_bytes();
     let mut out = Vec::new();
     let mut confusing = false;
-    let b: Vec<char> = v.chars().collect();
     // skip the disposition type
-    let mut i = b.iter().position(|&c| c == ';').map_or(b.len(), |p| p + 1);
+    let mut i = b.iter().position(|&c| c == b';').map_or(b.len(), |p| p + 1);
     while i < b.len() {
-        while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == ';') {
+        while i < b.len() && matches!(b[i], b' ' | b'\t' | b';') {
             i += 1;
         }
         let ks = i;
-        while i < b.len() && b[i] != '=' && b[i] != ';' {
+        while i < b.len() && b[i] != b'=' && b[i] != b';' {
             i += 1;
         }
-        let key: String = b[ks..i]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_ascii_lowercase();
-        if i >= b.len() || b[i] == ';' {
+        let key = v[ks..i].trim().to_ascii_lowercase();
+        if i >= b.len() || b[i] == b';' {
             continue;
         }
         i += 1; // '='
-        while i < b.len() && b[i] == ' ' {
+        while i < b.len() && b[i] == b' ' {
             i += 1;
         }
         let mut val = String::new();
-        if b.get(i) == Some(&'"') {
+        if b.get(i) == Some(&b'"') {
             i += 1;
             // characters since the last `&` while they could still name an entity
             // (`&auml`, `&#228`), tracked as we go: rescanning `val` at every `;` was
             // quadratic in the value length
             let mut entity: Option<usize> = None;
-            while i < b.len() && b[i] != '"' {
-                if b[i] == '\\' && i + 1 < b.len() {
+            // start of the text not yet copied into `val` (escapes are dropped)
+            let mut run = i;
+            while i < b.len() && b[i] != b'"' {
+                if b[i] == b'\\' && i + 1 < b.len() {
                     confusing = true;
+                    val.push_str(&v[run..i]);
                     i += 1;
+                    run = i;
                 }
                 // (a `;` ending an HTML entity such as `&auml;` is not a trick)
                 let ends_entity = entity.is_some_and(|n| (2..=10).contains(&n));
-                if matches!(b[i], '=' | '"') || (b[i] == ';' && !ends_entity) {
+                if matches!(b[i], b'=' | b'"') || (b[i] == b';' && !ends_entity) {
                     confusing = true;
                 }
                 entity = match (b[i], entity) {
-                    ('&', _) => Some(0),
-                    (c, Some(n)) if c.is_ascii_alphanumeric() || c == '#' => Some(n + 1),
+                    (b'&', _) => Some(0),
+                    (c, Some(n)) if c.is_ascii_alphanumeric() || c == b'#' => Some(n + 1),
                     _ => None,
                 };
-                val.push(b[i]);
                 i += 1;
             }
+            val.push_str(&v[run..i]);
             i += 1; // closing quote
         } else {
-            while i < b.len() && b[i] != ';' {
-                if matches!(b[i], '"' | '=' | '\\') {
+            let vs = i;
+            while i < b.len() && b[i] != b';' {
+                if matches!(b[i], b'"' | b'=' | b'\\') {
                     confusing = true;
                 }
-                val.push(b[i]);
                 i += 1;
             }
-            val = val.trim().to_string();
+            val = v[vs..i].trim().to_string();
         }
         if key.ends_with('*') {
             // RFC 5987: charset'lang'percent-encoded
@@ -364,22 +444,25 @@ pub(crate) fn filename_indicators(name: &str) -> Vec<(&'static str, f64)> {
 }
 
 /// Whether file content is binary (images, archives): those are not text-inspected.
+/// Text with a stray NUL or control byte is still text (one NUL at the start of a file
+/// used to switch its inspection off); binary formats have many of them, or are not
+/// UTF-8 at all.
 pub(crate) fn is_binary(content: &[u8]) -> bool {
     let sample = &content[..content.len().min(4096)];
-    if sample.contains(&0) {
-        return true;
+    // (a character cut at the end of the sample is still text)
+    let utf8 = std::str::from_utf8(sample).map_or_else(|e| e.error_len().is_none(), |_| true);
+    if utf8 {
+        let controls = sample
+            .iter()
+            .filter(|&&b| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c)) || b == 0x7f)
+            .count();
+        return controls * 10 > sample.len();
     }
-    let text = std::str::from_utf8(sample).map(|s| s.chars().count()).ok();
-    match text {
-        Some(_) => false,
-        None => {
-            let printable = sample
-                .iter()
-                .filter(|b| b.is_ascii_graphic() || b.is_ascii_whitespace())
-                .count();
-            printable * 10 < sample.len() * 7
-        }
-    }
+    let printable = sample
+        .iter()
+        .filter(|b| b.is_ascii_graphic() || b.is_ascii_whitespace())
+        .count();
+    printable * 10 < sample.len() * 7
 }
 
 /// Server-side code hidden in an uploaded file, e.g. PHP in an image (polyglot).
@@ -405,6 +488,13 @@ pub(crate) fn embedded_code(content: &[u8]) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    /// Every part and the anomalies of `body`.
+    fn parse_all<'a>(body: &'a [u8], boundary: &str) -> (Vec<Part<'a>>, Vec<&'static str>) {
+        let mut m = parse(body, boundary).unwrap();
+        let parts: Vec<Part> = m.by_ref().collect();
+        (parts, m.anomalies.iter().map(|(n, _)| *n).collect())
+    }
+
     #[test]
     fn entities_in_quoted_parameters_and_long_values() {
         let (_, confusing) = params("form-data; name=\"f\"; filename=\"caf&eacute;.txt\"");
@@ -422,17 +512,13 @@ mod tests {
     #[test]
     fn parses_fields_files_and_anomalies() {
         let body = b"--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nalice\r\n--b\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"me.png\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\x00\x01\r\n--b\r\nContent-Disposition: form-data; name=\"bio\"\r\nContent-Type: text/plain; charset=utf-7\r\n\r\n+ADw-script+AD4-\r\n--b--\r\n";
-        let m = parse(body, "b").unwrap();
-        assert_eq!(m.parts.len(), 3);
-        assert_eq!(m.parts[0].name, "user");
-        assert_eq!(m.parts[0].body, b"alice");
-        assert_eq!(m.parts[1].filename.as_deref(), Some("me.png"));
-        assert!(is_binary(m.parts[1].body));
-        assert!(
-            m.anomalies
-                .iter()
-                .any(|(n, _)| *n == "multipart_part_charset")
-        );
+        let (parts, anomalies) = parse_all(body, "b");
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].name, "user");
+        assert_eq!(parts[0].body, b"alice");
+        assert_eq!(parts[1].filename.as_deref(), Some("me.png"));
+        assert!(is_binary(parts[1].body));
+        assert!(anomalies.contains(&"multipart_part_charset"));
         assert_eq!(
             boundary("multipart/form-data; boundary=\"b\"").as_deref(),
             Some("b")
@@ -442,22 +528,144 @@ mod tests {
     #[test]
     fn invalid_header_names_and_charset_field() {
         let body = b"--b\r\n\x0eContent-Disposition: form-data; name=\"f\"\r\n\r\nx\r\n--b\nContent-disposition: form-data; name=\"_charset_\"\n\nutf-7\n--b--\n";
-        let m = parse(body, "b").unwrap();
-        let names: Vec<_> = m.anomalies.iter().map(|(n, _)| *n).collect();
+        let (_, names) = parse_all(body, "b");
         assert!(names.contains(&"multipart_header_invalid"), "{names:?}");
         assert!(names.contains(&"multipart_charset_field"), "{names:?}");
         // quotes and separators inside parameter values confuse parsers
         let tricky = b"--b\nContent-Disposition: form-data; name=\"f\"; filename=\"te;st.txt\"\n\nx\n--b--\n";
-        let m = parse(tricky, "b").unwrap();
-        assert_eq!(m.parts[0].filename.as_deref(), Some("te;st.txt"));
+        let (parts, anomalies) = parse_all(tricky, "b");
+        assert_eq!(parts[0].filename.as_deref(), Some("te;st.txt"));
+        assert!(anomalies.contains(&"multipart_parameter_evasion"));
+        // `!` and `~` are valid token characters
+        let ok = b"--b\nContent~Disposition: form-data; name=\"f\"\n\nx\n--b--\n";
+        assert!(parse_all(ok, "b").1.is_empty());
+    }
+
+    /// A part's header block is read up to 8 KiB: names are bounded, and a header block
+    /// of megabytes (one huge `name`) costs no more than 8 KiB of parsing.
+    #[test]
+    fn header_blocks_are_cut_at_8_kib() {
+        let mut body = b"--b\r\nContent-Disposition: form-data; name=\"".to_vec();
+        body.extend(std::iter::repeat_n(0xFFu8, 1 << 20));
+        body.extend_from_slice(b"\"\r\n\r\nafter the headers\r\n--b\r\n");
+        body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"q\"\r\n\r\nnext\r\n--b--\r\n",
+        );
+        let mut m = parse(&body, "b").unwrap();
+        let first = m.next().unwrap();
+        // 8 KiB of header, each invalid byte read as U+FFFD (3 bytes)
+        assert!(
+            first.name.len() <= 3 * MAX_HEADER_BYTES,
+            "{}",
+            first.name.len()
+        );
+        assert_eq!(
+            first.body, b"after the headers",
+            "content found past the cut"
+        );
+        assert!(m.headers_cut);
+        let second = m.next().unwrap();
+        assert_eq!((second.name.as_str(), second.body), ("q", &b"next"[..]));
+        assert!(m.next().is_none());
         assert!(
             m.anomalies
                 .iter()
-                .any(|(n, _)| *n == "multipart_parameter_evasion")
+                .any(|(n, _)| *n == "multipart_header_too_large")
         );
-        // `!` and `~` are valid token characters
-        let ok = b"--b\nContent~Disposition: form-data; name=\"f\"\n\nx\n--b--\n";
-        assert!(parse(ok, "b").unwrap().anomalies.is_empty());
+        // an ordinary header block is not cut
+        let (parts, anomalies) = parse_all(
+            b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--b--\r\n",
+            "b",
+        );
+        assert_eq!(parts[0].body, b"x");
+        assert!(anomalies.is_empty());
+        // a part without headers starts with the empty line
+        let (parts, _) = parse_all(b"--b\r\n\r\nno headers\r\n--b--\r\n", "b");
+        assert_eq!(
+            (parts[0].name.as_str(), parts[0].body),
+            ("", &b"no headers"[..])
+        );
+        // LF-only headers end at the first empty line, not at a CRLF CRLF in the content
+        let (parts, _) = parse_all(
+            b"--b\nContent-Disposition: form-data; name=\"a\"\n\nline\r\n\r\nmore\n--b--\n",
+            "b",
+        );
+        assert_eq!(parts[0].body, b"line\r\n\r\nmore");
+    }
+
+    /// Files don't count against the 256-field cap: a few hundred photos parse whole.
+    #[test]
+    fn fields_and_parts_are_capped_separately() {
+        let body = |n: usize, file: bool| {
+            let mut b = String::new();
+            for i in 0..n {
+                let f = if file {
+                    format!("; filename=\"p{i}.jpg\"")
+                } else {
+                    String::new()
+                };
+                b.push_str(&format!(
+                    "--b\r\nContent-Disposition: form-data; name=\"f\"{f}\r\n\r\nx\r\n"
+                ));
+            }
+            b.push_str("--b--\r\n");
+            b
+        };
+        let count = |b: &str| {
+            let mut m = parse(b.as_bytes(), "b").unwrap();
+            let n = m.by_ref().count();
+            (n, m.truncated)
+        };
+        assert_eq!(count(&body(300, true)), (300, false));
+        assert_eq!(count(&body(MAX_PARTS, true)), (MAX_PARTS, false));
+        assert_eq!(count(&body(MAX_PARTS + 1, true)), (MAX_PARTS, true));
+        assert_eq!(count(&body(MAX_FIELDS, false)), (MAX_FIELDS, false));
+        assert_eq!(count(&body(MAX_FIELDS + 1, false)), (MAX_FIELDS, true));
+    }
+
+    #[test]
+    fn empty_file_names_are_fields() {
+        let part = |disposition: &str| {
+            let body = format!(
+                "--b\r\nContent-Disposition: form-data; name=\"q\"{disposition}\r\n\r\nx\r\n--b--\r\n"
+            );
+            let (parts, _) = parse_all(body.as_bytes(), "b");
+            parts[0].is_file()
+        };
+        assert!(part("; filename=\"a.txt\""));
+        assert!(part("; filename*=UTF-8''a.txt"));
+        assert!(!part(""));
+        assert!(!part("; filename=\"\""));
+        // `filename*` and `filename` disagree: the stricter reading (a field) wins
+        assert!(!part("; filename*=UTF-8''; filename=\"a.txt\""));
+        assert!(!part("; filename*=UTF-8''a.txt; filename=\"\""));
+    }
+
+    #[test]
+    fn parameters_with_escapes_and_multibyte_text() {
+        let (ps, confusing) = params("form-data; name=\"Grüße\"; filename=\"a\\\"b é.txt\"");
+        assert!(confusing, "an escaped quote");
+        assert_eq!(param(&ps, "name").as_deref(), Some("Grüße"));
+        assert_eq!(param(&ps, "filename").as_deref(), Some("a\"b é.txt"));
+        let (ps, confusing) = params("form-data; name=plain ; filename=\"\\é\"");
+        assert!(confusing);
+        assert_eq!(param(&ps, "name").as_deref(), Some("plain"));
+        assert_eq!(param(&ps, "filename").as_deref(), Some("é"));
+    }
+
+    #[test]
+    fn a_stray_nul_does_not_make_text_binary() {
+        assert!(!is_binary(b"\0<script>alert(document.cookie)</script>"));
+        assert!(!is_binary("Grüße, O'Brien\n".repeat(400).as_bytes()));
+        assert!(is_binary(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0"));
+        assert!(is_binary(&[0u8; 64]));
+        assert!(is_binary(b"\0\0\x01\0\x01\0\x10\x10\0\0\x01\0\x18\0"));
+        // UTF-16 text without a byte-order mark: half its bytes are NUL
+        let utf16: Vec<u8> = "plain text"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(is_binary(&utf16));
     }
 
     #[test]

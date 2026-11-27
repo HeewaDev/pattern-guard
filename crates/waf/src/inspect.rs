@@ -1,5 +1,6 @@
 //! Walks a request (path, query, headers, cookies, body) and scores every value.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashSet};
@@ -32,9 +33,13 @@ const MAX_VALUES: usize = 8192;
 /// short values, and a payload behind padding is still inspected.
 const WINDOW: usize = 8 * 1024;
 
-/// Bytes shared by neighbouring windows, so a payload shorter than this that straddles a
-/// window boundary is whole in one of them.
+/// Bytes neighbouring windows share at least, so a payload of up to this many bytes that
+/// straddles a window boundary is whole in the next window.
 const OVERLAP: usize = 1024;
+
+/// How much further back a window may start so that it starts at a word: neighbouring
+/// windows share between `OVERLAP` and about `OVERLAP + WORD_SLACK` bytes.
+const WORD_SLACK: usize = 256;
 
 /// Time a request may spend in the combined indicator automaton before its remaining
 /// values are matched one regex at a time (see [`Inspector::indicator_matches`]).
@@ -47,7 +52,11 @@ const MAX_JSON_DEPTH: usize = 64;
 /// Input caps for one request. [`Inspector::inspect`] takes them from the inspector's
 /// fields; [`Inspector::inspect_with`] takes them from the caller, so one inspector (which
 /// is expensive to build) can serve callers whose caps differ or change at run time.
+///
+/// Start from [`InspectLimits::default`] and change what differs, with the `with_*`
+/// methods or by assigning a field: more caps may be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InspectLimits {
     /// See [`Inspector::max_value_len`].
     pub max_value_len: usize,
@@ -67,6 +76,42 @@ impl Default for InspectLimits {
     }
 }
 
+impl InspectLimits {
+    /// These limits with `max_value_len` = `n`.
+    #[must_use]
+    pub fn with_max_value_len(mut self, n: usize) -> Self {
+        self.max_value_len = n;
+        self
+    }
+
+    /// These limits with `max_body_len` = `n`.
+    #[must_use]
+    pub fn with_max_body_len(mut self, n: usize) -> Self {
+        self.max_body_len = n;
+        self
+    }
+
+    /// These limits with `flag_oversize` = `on`.
+    #[must_use]
+    pub fn with_flag_oversize(mut self, on: bool) -> Self {
+        self.flag_oversize = on;
+        self
+    }
+}
+
+/// Why a body was not inspected whole (the `inspection_limit` finding's sample).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyLimit {
+    /// A body of parameters longer than `max_body_len`.
+    Body,
+    /// Multipart fields, part names and file names longer than `max_body_len` together.
+    Fields,
+    /// More multipart fields or parts than the parser reads.
+    Parts,
+    /// A multipart part's header block longer than the parser reads.
+    PartHeaders,
+}
+
 /// Per-request inspection state.
 #[derive(Default)]
 struct Scan {
@@ -75,9 +120,17 @@ struct Scan {
     set_time: Cell<Duration>,
     limited: Cell<bool>,
     too_deep: Cell<bool>,
-    /// A value longer than `max_value_len` or a body longer than `max_body_len`: the rest
-    /// was not inspected.
-    oversize: Cell<Option<&'static str>>,
+    /// The body was not inspected whole.
+    oversize_body: Cell<Option<BodyLimit>>,
+    /// Location of the first value longer than `max_value_len`: the rest of it was not
+    /// inspected.
+    oversize_value: RefCell<Option<String>>,
+    /// The text being inspected may be up to this many times longer than the bytes it was
+    /// decoded from (invalid UTF-8 becomes U+FFFD, 3 bytes; UTF-16 CJK text grows by
+    /// half): `max_value_len` applies to the bytes received, not to their decoded text.
+    expansion: Cell<usize>,
+    /// Inspecting a text file upload's content: files may hold NUL bytes, fields can't.
+    in_file: Cell<bool>,
     /// Bytes of text file uploads inspected so far. They share a budget of
     /// `max_body_len`, so a body of many large text files costs no more than a body of
     /// parameters.
@@ -93,7 +146,14 @@ impl Scan {
     fn new(limits: InspectLimits) -> Self {
         Self {
             limits,
+            expansion: Cell::new(1),
             ..Self::default()
+        }
+    }
+
+    fn body_limit(&self, why: BodyLimit) {
+        if self.oversize_body.get().is_none() {
+            self.oversize_body.set(Some(why));
         }
     }
 }
@@ -170,21 +230,27 @@ pub struct Inspector {
     ssrf: Ssrf,
     /// Findings below this score are dropped.
     pub min_score: f64,
-    /// Longest value inspected (bytes). Values longer than 8 KiB are inspected in
-    /// overlapping windows up to this length; the rest of a longer value is not
-    /// inspected, and the request gets an `inspection_limit` finding (see `flag_oversize`).
-    /// Text file uploads are inspected up to this length without that finding.
+    /// Longest value inspected, in bytes as received (invalid UTF-8 or UTF-16 that
+    /// decodes to longer text doesn't count twice). Values longer than 8 KiB are inspected
+    /// in overlapping windows up to this length; the rest of a longer value is not
+    /// inspected, and the request gets an `inspection_limit` finding at the value's
+    /// location (see `flag_oversize`). Text file uploads are inspected up to this length
+    /// without that finding.
     pub max_value_len: usize,
-    /// Body bytes inspected. Past this, a body that is not multipart is not inspected
-    /// further and the request gets an `inspection_limit` finding (see `flag_oversize`).
-    /// A multipart body is parsed whole: every field is inspected until the fields
-    /// (not the files) reach this size, text files are inspected until they reach this
-    /// size too (a budget of their own; later ones are not inspected and not flagged), and
-    /// every binary file is checked for server code.
+    /// Body bytes inspected. A longer body that is not multipart is inspected up to this
+    /// size. If it is parameters (a form, JSON or XML document, or any body whose content
+    /// reads as JSON or a form: applications parse those whatever the declared type), the
+    /// request gets an `inspection_limit` finding (see `flag_oversize`); if it is a file
+    /// (binary content, plain text, CSV), it is not flagged, and binary content is searched
+    /// whole for server code.
+    /// A multipart body is parsed whole: fields, part names and file names are inspected
+    /// until together they reach this size (past it, `inspection_limit`), text files are
+    /// inspected until they reach this size too (a budget of their own; later ones are not
+    /// inspected and not flagged), and every binary file is checked for server code.
     pub max_body_len: usize,
-    /// Report input that was not inspected because of `max_value_len` or `max_body_len`
-    /// as an `inspection_limit` finding (score 7). Without it, padding a value or a body
-    /// past a limit hides a payload behind it.
+    /// Report input that was not inspected because of `max_value_len`, `max_body_len` or
+    /// a multipart cap as an `inspection_limit` finding (score 7). Without it, padding a
+    /// value or a body past a limit hides a payload behind it.
     pub flag_oversize: bool,
 }
 
@@ -259,7 +325,7 @@ impl Inspector {
     pub fn inspect_value(&self, location: &str, raw: &str, form: bool) -> Option<Finding> {
         let scan = Scan::new(self.limits());
         let found = self.inspect_value_filtered(&scan, location, raw, form, false);
-        if !self.flag_oversize || scan.oversize.get().is_none() {
+        if !self.flag_oversize || scan.oversize_value.borrow().is_none() {
             return found;
         }
         let limit = Finding {
@@ -308,9 +374,13 @@ impl Inspector {
         form: bool,
         jndi_only: bool,
     ) -> Option<Finding> {
-        let inspected = truncate(raw, scan.limits.max_value_len);
-        if inspected.len() < raw.len() {
-            scan.oversize.set(Some("value"));
+        let max = scan
+            .limits
+            .max_value_len
+            .saturating_mul(scan.expansion.get().max(1));
+        let inspected = truncate(raw, max);
+        if inspected.len() < raw.len() && scan.oversize_value.borrow().is_none() {
+            *scan.oversize_value.borrow_mut() = Some(location.to_string());
         }
         windows(inspected)
             .into_iter()
@@ -333,7 +403,10 @@ impl Inspector {
         let text = String::from_utf8_lossy(head);
         // a cut through a character, or invalid bytes, may make the text a little longer
         let text = truncate(&text, scan.limits.max_value_len);
-        self.scan_value(scan, location, text, false)
+        scan.in_file.set(true);
+        let found = self.scan_value(scan, location, text, false);
+        scan.in_file.set(false);
+        found
     }
 
     /// Scores one value of at most about `WINDOW` bytes; each counts against the
@@ -496,8 +569,10 @@ impl Inspector {
                     add(class, name, w);
                 }
             }
-            // Binary upload bodies legitimately contain NUL bytes; parameters never should.
+            // Binary upload bodies and files legitimately contain NUL bytes; parameters
+            // never should.
             if location != "body"
+                && !scan.in_file.get()
                 && (decoded.contains('\0') || raw.to_ascii_lowercase().contains("%00"))
             {
                 add(PathTraversal, "null_byte", 7.0);
@@ -601,33 +676,30 @@ impl Inspector {
                 .and_then(|b| self.inspect_multipart(&scan, req.body, &b, &mut names));
             match multipart {
                 Some(found) => out.findings.extend(found),
-                None if req.body.len() <= limits.max_body_len => {
-                    self.inspect_body(&scan, req.body, &ct, &mut names, &mut out.findings)
-                }
                 None => {
-                    let head = &req.body[..limits.max_body_len];
-                    self.inspect_body(&scan, head, &ct, &mut names, &mut out.findings);
-                    if file_type(&ct) {
-                        // a raw file upload (`PUT` of an image, PDF, CSV): applications
-                        // store it rather than parse parameters from it, so the rest isn't
-                        // flagged; a binary file is checked whole for server code
-                        let code = multipart::is_binary(req.body)
-                            .then(|| multipart::embedded_code(req.body))
-                            .flatten();
-                        if let (Some(indicator), false) = (
-                            code,
-                            out.findings.iter().any(|f| f.class == MaliciousUpload),
-                        ) {
-                            out.findings.push(Finding {
-                                class: MaliciousUpload,
-                                score: 8.0,
-                                location: "body".to_string(),
-                                indicators: vec![indicator],
-                                sample: String::new(),
-                            });
+                    let head = &req.body[..req.body.len().min(limits.max_body_len)];
+                    let parameters =
+                        self.inspect_body(&scan, head, &ct, &mut names, &mut out.findings);
+                    if head.len() < req.body.len() {
+                        if parameters {
+                            // the rest may hold any parameter: flagged, not skipped
+                            scan.body_limit(BodyLimit::Body);
+                        } else if multipart::is_binary(head)
+                            && !out.findings.iter().any(|f| f.class == MaliciousUpload)
+                        {
+                            // a raw file upload (`PUT` of an image, a PDF, an archive):
+                            // applications store it rather than parse parameters from it, so
+                            // the rest isn't flagged, but it is checked whole for server code
+                            if let Some(indicator) = multipart::embedded_code(req.body) {
+                                out.findings.push(Finding {
+                                    class: MaliciousUpload,
+                                    score: 8.0,
+                                    location: "body".to_string(),
+                                    indicators: vec![indicator],
+                                    sample: String::new(),
+                                });
+                            }
                         }
-                    } else {
-                        scan.oversize.set(Some("body"));
                     }
                 }
             }
@@ -644,24 +716,42 @@ impl Inspector {
                 sample: format!("JSON nested deeper than {MAX_JSON_DEPTH}"),
             });
         }
-        if let (true, Some(what)) = (limits.flag_oversize, scan.oversize.get()) {
-            let (location, sample) = match what {
-                "body" => (
-                    "body",
-                    format!("body longer than {} bytes", limits.max_body_len),
-                ),
-                _ => (
-                    "request",
-                    format!("value longer than {} bytes", limits.max_value_len),
-                ),
-            };
-            out.findings.push(Finding {
-                class: ProtocolViolation,
-                score: 7.0,
-                location: location.to_string(),
-                indicators: vec!["inspection_limit"],
-                sample,
-            });
+        if limits.flag_oversize {
+            if let Some(why) = scan.oversize_body.get() {
+                let sample = match why {
+                    BodyLimit::Body => format!("body longer than {} bytes", limits.max_body_len),
+                    BodyLimit::Fields => format!(
+                        "multipart fields and names longer than {} bytes",
+                        limits.max_body_len
+                    ),
+                    BodyLimit::Parts => format!(
+                        "more than {} multipart fields or {} parts",
+                        multipart::MAX_FIELDS,
+                        multipart::MAX_PARTS
+                    ),
+                    BodyLimit::PartHeaders => format!(
+                        "multipart part headers longer than {} bytes",
+                        multipart::MAX_HEADER_BYTES
+                    ),
+                };
+                out.findings.push(Finding {
+                    class: ProtocolViolation,
+                    score: 7.0,
+                    location: "body".to_string(),
+                    indicators: vec!["inspection_limit"],
+                    sample,
+                });
+            }
+            if let Some(location) = scan.oversize_value.take() {
+                // at the value's location, so `exclude_params` can scope it
+                out.findings.push(Finding {
+                    class: ProtocolViolation,
+                    score: 7.0,
+                    location,
+                    indicators: vec!["inspection_limit"],
+                    sample: format!("value longer than {} bytes", limits.max_value_len),
+                });
+            }
         }
         if scan.limited.get() {
             out.findings.push(Finding {
@@ -680,6 +770,12 @@ impl Inspector {
     /// Without a content type, or with one this function doesn't know, the body is still
     /// inspected: many frameworks parse JSON or form bodies whatever the declared type,
     /// so skipping the body would let one header switch the WAF off.
+    ///
+    /// Returns whether the body is parameters rather than a file: a form, JSON, XML or
+    /// multipart body by its declared type, or any body whose content reads as JSON or as a
+    /// form (Go's `json.NewDecoder(r.Body)`, PHP's `json_decode(file_get_contents(
+    /// 'php://input'))` or `parse_str` and Flask's `get_json(force=True)` don't look at the
+    /// type). Binary content, plain text and CSV under any other type are files.
     fn inspect_body(
         &self,
         scan: &Scan,
@@ -687,7 +783,7 @@ impl Inspector {
         ct: &str,
         names: &mut Vec<String>,
         out: &mut Vec<Finding>,
-    ) {
+    ) -> bool {
         let body = body::decode(raw, ct);
         if let Some((indicator, score)) = body.anomaly {
             let charset = body::charset(ct).unwrap_or_default();
@@ -699,20 +795,29 @@ impl Inspector {
                 sample: truncate(&charset, SAMPLE_BYTES).to_string(),
             });
         }
+        // value limits apply to the bytes received, not to their (longer) decoded text
+        scan.expansion.set(match body.text {
+            Cow::Borrowed(_) => 1,
+            Cow::Owned(_) => 3,
+        });
         let text = body.text.as_ref();
-        if ct.starts_with("application/x-www-form-urlencoded") {
-            for (k, v) in form_pairs(text) {
-                names.push(decode_name(k).to_ascii_lowercase());
-                out.extend(self.scan_value(scan, "body-name", k, true));
-                out.extend(self.scan_value(scan, &format!("body:{}", decode_name(k)), v, true));
-            }
+        let lead = text.trim_start();
+        let json_like = lead.starts_with('{') || lead.starts_with('[');
+        let parameters = if ct.starts_with("application/x-www-form-urlencoded") {
+            self.inspect_form(scan, text, names, out);
+            true
         } else if ct.contains("json") {
             if !self.inspect_json(scan, text, names, out) {
                 out.extend(self.scan_value(scan, "body", text, false));
             }
-        } else if ct.contains("xml") || ct.starts_with("text/") || ct.starts_with("multipart/") {
+            true
+        } else if ct.contains("xml") || ct.starts_with("multipart/") {
             out.extend(self.scan_value(scan, "body", text, false));
-        } else if !body.transcoded && multipart::is_binary(raw) {
+            true
+        } else if ct.starts_with("text/") {
+            out.extend(self.scan_value(scan, "body", text, false));
+            json_like || form_like(lead)
+        } else if !body.transcoded && !json_like && multipart::is_binary(raw) {
             // a raw file upload (`PUT /shell.php`): only server code hidden in it
             if let Some(indicator) = multipart::embedded_code(raw) {
                 out.push(Finding {
@@ -723,13 +828,36 @@ impl Inspector {
                     sample: String::new(),
                 });
             }
-        } else {
-            let t = text.trim_start();
-            let json = (t.starts_with('{') || t.starts_with('['))
-                && self.inspect_json(scan, text, names, out);
-            if !json {
+            false
+        } else if json_like {
+            if !self.inspect_json(scan, text, names, out) {
                 out.extend(self.scan_value(scan, "body", text, false));
             }
+            true
+        } else if form_like(lead) {
+            // a form under another type: inspected as one, as `parse_str` reads it
+            self.inspect_form(scan, text, names, out);
+            true
+        } else {
+            out.extend(self.scan_value(scan, "body", text, false));
+            false
+        };
+        scan.expansion.set(1);
+        parameters
+    }
+
+    /// `application/x-www-form-urlencoded` pairs.
+    fn inspect_form(
+        &self,
+        scan: &Scan,
+        text: &str,
+        names: &mut Vec<String>,
+        out: &mut Vec<Finding>,
+    ) {
+        for (k, v) in form_pairs(text) {
+            names.push(decode_name(k).to_ascii_lowercase());
+            out.extend(self.scan_value(scan, "body-name", k, true));
+            out.extend(self.scan_value(scan, &format!("body:{}", decode_name(k)), v, true));
         }
     }
 
@@ -764,10 +892,7 @@ impl Inspector {
         boundary: &str,
         names: &mut Vec<String>,
     ) -> Option<Vec<Finding>> {
-        let m = multipart::parse(body, boundary)?;
-        if m.truncated {
-            scan.oversize.set(Some("body"));
-        }
+        let mut parts = multipart::parse(body, boundary)?;
         let mut out = Vec::new();
         let finding = |class, location: String, inds: Vec<(&'static str, f64)>, sample: &str| {
             let score: f64 = inds.iter().map(|(_, w)| w).sum::<f64>().min(10.0);
@@ -779,53 +904,64 @@ impl Inspector {
                 sample: truncate(sample, SAMPLE_BYTES).to_string(),
             })
         };
-        out.extend(finding(
-            ProtocolViolation,
-            "multipart".to_string(),
-            m.anomalies.clone(),
-            "",
-        ));
         let mut field_bytes = 0usize;
-        for p in &m.parts {
-            // fields (not files) count against the body budget; past it, the remaining
-            // fields are not inspected and the request is oversize
-            if p.filename.is_none() {
+        // names inspected clean: an upload of many files repeats one (`photos[]`)
+        let mut clean_names: HashSet<String> = HashSet::new();
+        for p in parts.by_ref() {
+            let is_file = p.is_file();
+            // Fields count against the body budget, and so do every part's name and file
+            // names (header data the application reads; they cost as much to inspect as
+            // field content). File content doesn't. Past the budget, the remaining parts
+            // are not inspected and the request is oversize.
+            field_bytes += p.name.len()
+                + p.filename.as_ref().map_or(0, String::len)
+                + p.alt_filename.as_ref().map_or(0, String::len);
+            if !is_file {
                 field_bytes += p.body.len();
-                if field_bytes > scan.limits.max_body_len {
-                    scan.oversize.set(Some("body"));
-                    break;
-                }
+            }
+            if field_bytes > scan.limits.max_body_len {
+                scan.body_limit(BodyLimit::Fields);
+                break;
             }
             let field = truncate(&p.name, 64);
             names.push(field.to_ascii_lowercase());
-            out.extend(self.scan_value(scan, "body-name", &p.name, false));
-            let text = || String::from_utf8_lossy(p.body).into_owned();
-            if let Some(file) = &p.filename {
-                let mut inds: Vec<(&'static str, f64)> = Vec::new();
-                // `filename*` is preferred, but a server may store `filename`: check both
-                for name in std::iter::once(file).chain(p.alt_filename.iter()) {
-                    out.extend(self.scan_value(scan, &format!("filename:{field}"), name, false));
-                    let mut found = multipart::filename_indicators(name);
-                    // files a site never accepts by upload (wp-config.php, .bashrc, config.yml)
-                    let stored = format!("/{}", multipart::normalize_filename(name));
-                    if self
-                        .lexicons
-                        .scan("path", &stored)
-                        .iter()
-                        .any(|(_, n, _)| *n == "restricted_file")
-                    {
-                        found.push(("upload_restricted_file", 7.0));
-                    }
-                    for f in found {
-                        if !inds.iter().any(|(n, _)| *n == f.0) {
-                            inds.push(f);
-                        }
+            if !clean_names.contains(&p.name) {
+                match self.scan_value(scan, "body-name", &p.name, false) {
+                    Some(f) => out.push(f),
+                    None => {
+                        clean_names.insert(p.name.clone());
                     }
                 }
-                let shown = match &p.alt_filename {
-                    Some(alt) => format!("{file} / {alt}"),
-                    None => file.clone(),
-                };
+            }
+            // `filename*` is preferred, but a server may store `filename`: check both (an
+            // empty one makes the part a field, but the other may still name a file)
+            let file_names: Vec<&String> = p
+                .filename
+                .iter()
+                .chain(p.alt_filename.iter())
+                .filter(|f| !f.is_empty())
+                .collect();
+            let mut inds: Vec<(&'static str, f64)> = Vec::new();
+            for name in &file_names {
+                out.extend(self.scan_value(scan, &format!("filename:{field}"), name, false));
+                let mut found = multipart::filename_indicators(name);
+                // files a site never accepts by upload (wp-config.php, .bashrc, config.yml)
+                let stored = format!("/{}", multipart::normalize_filename(name));
+                if self
+                    .lexicons
+                    .scan("path", &stored)
+                    .iter()
+                    .any(|(_, n, _)| *n == "restricted_file")
+                {
+                    found.push(("upload_restricted_file", 7.0));
+                }
+                for f in found {
+                    if !inds.iter().any(|(n, _)| *n == f.0) {
+                        inds.push(f);
+                    }
+                }
+            }
+            if is_file {
                 if multipart::is_binary(p.body) {
                     if let Some(n) = multipart::embedded_code(p.body) {
                         inds.push((n, 8.0));
@@ -833,28 +969,58 @@ impl Inspector {
                 } else {
                     out.extend(self.scan_file_text(scan, &format!("body:{field}"), p.body));
                 }
+            } else {
+                // a field: its text as the application reads it (the bytes, so limits are
+                // on raw bytes even when invalid UTF-8 makes the text longer)
+                let text = String::from_utf8_lossy(p.body);
+                scan.expansion.set(match text {
+                    Cow::Borrowed(_) => 1,
+                    Cow::Owned(_) => 3,
+                });
+                let json = p
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|c| c.contains("json"))
+                    .then(|| serde_json::from_slice::<serde_json::Value>(p.body).ok())
+                    .flatten();
+                match json {
+                    Some(v) => self.walk_json(scan, &v, &format!("json.{field}"), &mut out, 0),
+                    None => {
+                        out.extend(self.scan_value(scan, &format!("body:{field}"), &text, false))
+                    }
+                }
+                scan.expansion.set(1);
+            }
+            if !file_names.is_empty() {
+                let shown = file_names
+                    .iter()
+                    .map(|f| f.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
                 out.extend(finding(
                     MaliciousUpload,
                     format!("filename:{field}"),
                     inds,
                     &shown,
                 ));
-            } else if p
-                .content_type
-                .as_deref()
-                .is_some_and(|c| c.contains("json"))
-            {
-                match serde_json::from_slice::<serde_json::Value>(p.body) {
-                    Ok(v) => self.walk_json(scan, &v, &format!("json.{field}"), &mut out, 0),
-                    Err(_) => {
-                        out.extend(self.scan_value(scan, &format!("body:{field}"), &text(), false))
-                    }
-                }
-            } else {
-                out.extend(self.scan_value(scan, &format!("body:{field}"), &text(), false));
             }
         }
-        Some(out)
+        if parts.truncated {
+            scan.body_limit(BodyLimit::Parts);
+        }
+        if parts.headers_cut {
+            scan.body_limit(BodyLimit::PartHeaders);
+        }
+        let mut found: Vec<Finding> = finding(
+            ProtocolViolation,
+            "multipart".to_string(),
+            parts.anomalies.clone(),
+            "",
+        )
+        .into_iter()
+        .collect();
+        found.extend(out);
+        Some(found)
     }
 
     /// A session-id parameter is how an attacker plants a known session on a victim
@@ -1008,33 +1174,22 @@ fn truncate(s: &str, max: usize) -> &str {
     &s[..floor_char(s, max)]
 }
 
-/// Content types of files rather than parameters (lower case). A JSON or XML flavour
-/// (`application/vnd.api+json`) is parameters.
-fn file_type(ct: &str) -> bool {
-    let t = ct.split(';').next().unwrap_or("").trim();
-    if t.contains("json") || t.contains("xml") {
-        return false;
+/// Text that reads as `application/x-www-form-urlencoded`: it starts with a parameter
+/// name and `=` (`a=1&b=2`, `user[name]=x`), as PHP's `parse_str` would read it.
+fn form_like(t: &str) -> bool {
+    let b = t.as_bytes();
+    match b.iter().take(257).position(|&c| c == b'=') {
+        Some(n) if n > 0 => b[..n]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || b"_-.[]%+*~:".contains(&c)),
+        _ => false,
     }
-    ["image/", "audio/", "video/", "font/", "application/vnd."]
-        .iter()
-        .any(|p| t.starts_with(p))
-        || [
-            "application/octet-stream",
-            "application/pdf",
-            "application/zip",
-            "application/gzip",
-            "application/x-gzip",
-            "application/x-tar",
-            "application/x-7z-compressed",
-            "application/wasm",
-            "text/csv",
-        ]
-        .contains(&t)
 }
 
-/// `s` cut into windows of at most `WINDOW` bytes that overlap by up to `OVERLAP` bytes.
-/// A later window starts after a whitespace in the overlap when there is one, so it
-/// begins at a word rather than in the middle of one.
+/// `s` cut into windows of at most `WINDOW` bytes. Neighbouring windows share at least
+/// `OVERLAP` bytes, so a payload of up to `OVERLAP` bytes is whole in one of them wherever
+/// it sits; a later window starts after a whitespace in the `WORD_SLACK` bytes before that
+/// when there is one, so it begins at a word rather than in the middle of one.
 fn windows(s: &str) -> Vec<&str> {
     if s.len() <= WINDOW {
         return vec![s];
@@ -1047,12 +1202,16 @@ fn windows(s: &str) -> Vec<&str> {
         if end >= s.len() {
             return out;
         }
-        let mut next = floor_char(s, end - OVERLAP);
-        if let Some((i, c)) = s[next..end].char_indices().find(|(_, c)| c.is_whitespace()) {
-            next += i + c.len_utf8();
-        }
-        // always make progress, whatever the characters
-        start = if next > start { next } else { end };
+        // Searched backwards from `end - OVERLAP`, so the overlap can only grow: searched
+        // forwards, a whitespace placed at the end of a window made the overlap 0 bytes,
+        // and a payload split there was in neither window whole.
+        let latest = floor_char(s, end - OVERLAP);
+        let earliest = floor_char(s, latest - WORD_SLACK);
+        start = s[earliest..latest]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(latest, |(i, c)| earliest + i + c.len_utf8());
     }
 }
 
@@ -1078,26 +1237,84 @@ fn decode_name(k: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Byte offsets of `s`'s windows: (start, end) of each.
+    fn window_spans(s: &str) -> Vec<(usize, usize)> {
+        windows(s)
+            .iter()
+            .map(|w| {
+                let start = w.as_ptr() as usize - s.as_ptr() as usize;
+                (start, start + w.len())
+            })
+            .collect()
+    }
+
+    /// Checks that the windows of `s` cover every byte, and that neighbours share at
+    /// least `OVERLAP` bytes (and not much more).
+    fn assert_windows_overlap(s: &str) {
+        let spans = window_spans(s);
+        assert!(spans.len() > 1);
+        assert_eq!(spans[0].0, 0);
+        assert_eq!(spans.last().unwrap().1, s.len());
+        for (a, b) in spans.iter().zip(&spans[1..]) {
+            assert!(b.1 - b.0 <= WINDOW && b.1 > b.0);
+            assert!(b.0 > a.0, "no progress");
+            let shared = a.1.saturating_sub(b.0);
+            assert!(
+                (OVERLAP..=OVERLAP + WORD_SLACK + 6).contains(&shared),
+                "windows {a:?} and {b:?} share {shared} bytes"
+            );
+        }
+    }
+
     #[test]
     fn windows_cover_every_byte_with_overlap() {
         let ascii = "word ".repeat(10_000);
         let dense = "x".repeat(50_000);
         let multibyte = "Grüße, 日本語のテキスト。".repeat(2_000);
         for s in [ascii.as_str(), dense.as_str(), multibyte.as_str()] {
-            let w = windows(s);
-            assert!(w.len() > 1);
-            let mut covered = 0;
-            for win in &w {
-                assert!(win.len() <= WINDOW && !win.is_empty());
-                // byte offset of this window inside `s` (slices of `s`)
-                let start = win.as_ptr() as usize - s.as_ptr() as usize;
-                assert!(start <= covered, "gap before byte {start}");
-                assert!(covered - start <= OVERLAP, "overlap {}", covered - start);
-                covered = start + win.len();
-            }
-            assert_eq!(covered, s.len());
+            assert_windows_overlap(s);
         }
         assert_eq!(windows("short"), vec!["short"]);
+    }
+
+    /// The overlap used to shrink to 0 bytes when the only whitespace near a boundary was
+    /// the last byte of a window (`admin' --` with its space at byte 8191 was in neither
+    /// window whole). Whitespace at every offset around the boundary keeps the overlap at
+    /// `OVERLAP` bytes or more, and a payload of up to `OVERLAP` bytes at every offset
+    /// around it is whole in a window.
+    #[test]
+    fn overlap_has_a_lower_bound_wherever_the_whitespace_is() {
+        let boundary = WINDOW;
+        let worst = boundary - OVERLAP - WORD_SLACK - 8..boundary + 8;
+        for ws in worst.clone() {
+            for c in [" ", "\t", "\u{3000}"] {
+                let mut s = "a".repeat(3 * WINDOW);
+                s.replace_range(ws..ws + 1, c);
+                assert_windows_overlap(&s);
+            }
+        }
+        // several whitespaces, one of them at the end of the first window
+        let mut s = "a".repeat(3 * WINDOW);
+        for ws in [
+            boundary - 1,
+            boundary - OVERLAP + 1,
+            boundary - OVERLAP - WORD_SLACK,
+        ] {
+            s.replace_range(ws..ws + 1, " ");
+        }
+        assert_windows_overlap(&s);
+        for len in [9, OVERLAP] {
+            for at in boundary - OVERLAP - 16..boundary + 16 {
+                let mut s = "a".repeat(3 * WINDOW);
+                s.replace_range(at..at + len, &"b".repeat(len));
+                // the payload's own whitespace where the old search would have cut
+                s.replace_range(at + 1..at + 2, " ");
+                let whole = window_spans(&s)
+                    .iter()
+                    .any(|&(start, end)| start <= at && at + len <= end);
+                assert!(whole, "a {len}-byte payload at {at} is split");
+            }
+        }
     }
 
     /// Many large text files cost what one body of parameters costs: they share one
@@ -1122,14 +1339,11 @@ mod tests {
             .unwrap();
         assert!(found.is_empty(), "{found:?}");
         assert_eq!(scan.file_bytes.get(), w.max_body_len);
-        assert!(scan.oversize.get().is_none());
+        assert!(scan.oversize_body.get().is_none());
         // 2 names per file and ~10 windows for the 64 KiB inspected (not ~200 windows)
         assert!(scan.values.get() < 64, "{} values", scan.values.get());
         // a smaller budget is kept to as well
-        let limits = InspectLimits {
-            max_body_len: 4096,
-            ..w.limits()
-        };
+        let limits = w.limits().with_max_body_len(4096);
         let scan = Scan::new(limits);
         w.inspect_multipart(&scan, body.as_bytes(), "XyZ", &mut Vec::new());
         assert_eq!(scan.file_bytes.get(), 4096);

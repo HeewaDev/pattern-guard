@@ -459,8 +459,15 @@ pub async fn handle(
     }
 
     // Repeat offenders get banned (bans and traps don't count, they already are one; nor
-    // does `[bola]`, a user's signal: see `Layer::counts_towards_bans`).
-    if enforce && action == Action::Block && layer.counts_towards_bans() {
+    // does `[bola]`, a user's signal: see `Layer::counts_towards_bans`). Nor does a WAF
+    // block for size alone (`inspection_limit`): a client whose bodies are too large to
+    // inspect is refused each time, but that is no sign of an attack.
+    let size_only = layer == Layer::Waf
+        && findings
+            .iter()
+            .filter(|f| f.score >= c.cfg.waf.block_score)
+            .all(|f| f.indicators == ["inspection_limit"]);
+    if enforce && action == Action::Block && layer.counts_towards_bans() && !size_only {
         if let Some(d) = c
             .bans
             .record_block(&state.learned.offenders, ip, &state.learned.intel)

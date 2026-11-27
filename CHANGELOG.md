@@ -420,27 +420,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded that part went unread. A payload behind 9 000 junk characters in a form or
   JSON field, or behind 64 KiB of padding in the body, scored 0. Multipart bodies past 256
   parts were cut the same way. Now:
-  - values longer than 8 KiB are inspected in overlapping 8 KiB windows up to
+  - values longer than 8 KiB are inspected in 8 KiB windows that share at least 1 KiB (a
+    window starts at a word where one starts in the 256 bytes before that), up to
     `Inspector::max_value_len` (64 KiB, or `inspect_body_bytes` if larger in the gateway);
-  - the gateway hands the inspector the whole body. A body of parameters past
-    `inspect_body_bytes`, a longer value, or more than 256 multipart parts gives an
-    `inspection_limit` finding (7, class `protocol`), which blocks in prevent mode;
-  - multipart bodies are parsed whole: fields after a large file are inspected, files
-    don't count against `inspect_body_bytes`, and every binary file (multipart or raw)
-    is searched whole for server code (it used to stop at the first 64 KiB of the body).
-    Text files are inspected up to 64 KiB each while together they stay within a budget
-    of `inspect_body_bytes` of their own, so a body of many large text files costs no
-    more than a body of parameters; later text files are not inspected and not flagged;
-  - raw file uploads (`image/*`, `audio/*`, `video/*`, `application/octet-stream`, PDF,
-    archives, `text/csv`, `application/vnd.*` other than JSON / XML) larger than
-    `inspect_body_bytes` aren't flagged; their first `inspect_body_bytes` are still
-    inspected;
+  - the gateway hands the inspector the whole body. Limits apply to the bytes received:
+    invalid UTF-8 (read as U+FFFD, 3 bytes) and UTF-16 text that decodes to longer text
+    don't count twice;
+  - a body longer than `inspect_body_bytes` is inspected up to that size. If it is
+    **parameters**, the request gets an `inspection_limit` finding (7, class `protocol`),
+    which blocks in prevent mode. Parameters are a form, JSON, XML or multipart body by
+    its declared type, and any body whose content reads as JSON or as a form, whatever
+    the type: the client picks the header, and Go's `json.NewDecoder(r.Body)`, PHP's
+    `json_decode(file_get_contents('php://input'))` and Flask's `get_json(force=True)`
+    don't look at it (a padded JSON body sent as `image/png` used to pass). A small body
+    that reads as a form under another type is inspected as a form;
+  - a body that is a **file** (binary content, plain text or CSV under any type but form,
+    JSON or XML, including none: `curl -T`) is not flagged; its first
+    `inspect_body_bytes` are inspected, and binary content is searched whole for server
+    code. A form body is a form whatever it holds: frameworks read `&q=` out of binary or
+    CSV-looking padding too, so `curl --data-binary @file` without a type (it sends
+    `application/x-www-form-urlencoded`) is flagged past the limit; send the file's own
+    type, or `-T`;
+  - multipart bodies are parsed whole and part by part (nothing is kept from a part once
+    it has been inspected): fields after a large file are inspected; fields, part names
+    and file names count against `inspect_body_bytes` (past it, `inspection_limit`), file
+    content doesn't; a part's header block is read up to 8 KiB (longer: `inspection_limit`);
+    at most 256 fields and 1 024 parts in all (more: `inspection_limit`), so an upload of a
+    few hundred photos is parsed whole. Every binary file (multipart or raw) is searched
+    whole for server code. Text files are inspected up to 64 KiB each while together they
+    stay within a budget of `inspect_body_bytes` of their own, so a body of many large
+    text files costs no more than a body of parameters; later text files are not
+    inspected and not flagged;
+  - a part with an empty file name (`filename=""`) is a field: Go and ASP.NET Core give it
+    to the application as an ordinary value. A file with a stray NUL byte is still text
+    (one leading NUL used to make it binary, so only server code was looked for);
+  - a value longer than `max_value_len` gets the finding at its own location, so
+    `exclude_params` can scope it; a body over the limit gets it at `body`;
+  - a WAF block for `inspection_limit` alone doesn't count towards a ban: a client whose
+    bodies are too large to inspect is refused each time, not banned;
   - new key `[waf] flag_oversize` (default `true`). **Migration:** if your application
     accepts bodies of parameters larger than 64 KiB (bulk JSON APIs, large rich-text
-    posts), raise `inspect_body_bytes` for them, or set `flag_oversize = false` to keep
-    the old behaviour (only the first `inspect_body_bytes` inspected, the rest unseen).
+    posts, base64 images in JSON), raise `inspect_body_bytes` for them, exempt the route
+    with a `skip_waf` rule (`exclude_params` can't: the rest of the body may hold any
+    parameter), or set `flag_oversize = false` to keep the old behaviour (only the first
+    `inspect_body_bytes` inspected, the rest unseen);
   - `inspect_body_bytes` and `flag_oversize` change on a reload like every `[waf]` key.
-  New library fields `Inspector::max_body_len` and `Inspector::flag_oversize`, and
+  New library type `InspectLimits` (`#[non_exhaustive]`: start from `default()` and use the
+  `with_*` methods), fields `Inspector::max_body_len` and `Inspector::flag_oversize`, and
   `Inspector::inspect_with(&request, InspectLimits)` for callers that share one inspector
   while their caps differ or change (the gateway does); `max_value_len` now defaults to
   64 KiB (was 8 KiB).

@@ -86,8 +86,11 @@ call chains with grep or by reading the code. Run `graphify update .` again afte
 ## Invariants (do not break without an explicit decision)
 
 - **Bounded memory.** Every table keyed by actor, IP, route, account or value is an LRU
-  with a cap. Inputs are truncated: WAF values at 8 KiB, JSON depth 32 × 1 000 items, 256 multipart
-  parts, and inspected bodies at `inspect_body_bytes`. New state must be bounded too.
+  with a cap. Inputs are bounded: WAF values are inspected in 8 KiB windows up to 64 KiB
+  (`max_value_len`), JSON to depth 64, at most 8 192 values per request; a body up to
+  `inspect_body_bytes`, except multipart, which is parsed whole, one part at a time (256 fields,
+  1 024 parts, 8 KiB of headers per part; fields and names share `inspect_body_bytes`, text
+  files a budget of the same size). Past a cap: `inspection_limit`. New state must be bounded too.
 - **The request path never waits on slow I/O it doesn't need.** The decision log uses
   `try_send` and drops lines under pressure. Console output is limited to one line per second.
 - **Client identity.** Only `client_ip.trusted_proxies` may set the client-IP header,

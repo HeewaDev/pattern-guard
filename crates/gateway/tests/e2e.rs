@@ -169,7 +169,7 @@ async fn send(
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
-    body: &str,
+    body: impl AsRef<[u8]>,
 ) -> Resp {
     let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
     let mut b = Request::builder()
@@ -179,7 +179,10 @@ async fn send(
         b = b.header(*k, *v);
     }
     let resp = client
-        .request(b.body(Full::new(Bytes::from(body.to_string()))).unwrap())
+        .request(
+            b.body(Full::new(Bytes::copy_from_slice(body.as_ref())))
+                .unwrap(),
+        )
         .await
         .unwrap();
     let status = resp.status();
@@ -382,6 +385,48 @@ async fn padded_bodies_cannot_hide_payloads() {
         r.body
     );
 
+    // The content decides, not the declared type: a padded JSON body sent as a file type
+    // is flagged, a filename="" part is a field (Go and ASP.NET Core read it as a value),
+    // and real files of any type, or none (`curl -T`), are not flagged.
+    let octets = [("content-type", "application/octet-stream")];
+    let body = format!(r#"{{"pad":"{pad}","q":"{sqli}"}}"#);
+    let r = send(gw.addr, "POST", "/api", &octets, &body).await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "JSON as octets: {}",
+        r.body
+    );
+    let body = format!(
+        "--XyZ\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"\r\n\
+         Content-Type: text/plain\r\n\r\n{}\r\n\
+         --XyZ\r\nContent-Disposition: form-data; name=\"q\"; filename=\"\"\r\n\r\n{sqli}\r\n--XyZ--\r\n",
+        "note ".repeat(15_000)
+    );
+    let r = send(gw.addr, "POST", "/upload", &ct, &body).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "filename=\"\": {}", r.body);
+    let gw = start_gateway("[waf]\ninspect_body_bytes = 4096").await;
+    let image: Vec<u8> = (0..20_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    for (types, what) in [
+        (&[][..], "no type"),
+        (&octets[..], "octets"),
+        (&[("content-type", "image/jpeg")][..], "image"),
+    ] {
+        let r = send(gw.addr, "PUT", "/files/photo.jpg", types, &image).await;
+        assert_eq!(r.status, StatusCode::OK, "raw image, {what}: {}", r.body);
+    }
+    let r = send(
+        gw.addr,
+        "PUT",
+        "/files/notes.txt",
+        &[],
+        "Notes from O'Brien. ".repeat(1000),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "raw text, no type: {}", r.body);
+
     // `flag_oversize = false`: only the first `inspect_body_bytes` are inspected. Like
     // every `[waf]` key, it changes on a reload (the shared inspector takes its limits
     // per request).
@@ -436,6 +481,40 @@ async fn origin_auth_secret_reaches_upstream_only() {
     pattern_guard_gateway::reload(&gw.state, cfg).unwrap();
     let r = send(gw.addr, "GET", "/echo-origin", &[], "").await;
     assert_eq!(r.body, format!("origin={rotated}"));
+}
+
+/// The default limits apply to the bytes received: a Latin-1 body under 64 KiB used to be
+/// flagged because its decoded text was longer, and 300 photos in one upload because the
+/// 256-part cap counted files.
+#[tokio::test]
+async fn large_legitimate_bodies_pass_the_default_limits() {
+    let gw = start_gateway("").await;
+    let latin1: Vec<u8> = "Caf\u{e9} cr\u{e8}me, O'Brien's notes. "
+        .repeat(1700)
+        .chars()
+        .map(|c| c as u32 as u8)
+        .collect();
+    assert!(latin1.len() < 65_536);
+    let ct = [("content-type", "text/plain; charset=iso-8859-1")];
+    let r = send(gw.addr, "POST", "/notes", &ct, &latin1).await;
+    assert_eq!(r.status, StatusCode::OK, "Latin-1: {}", r.body);
+    let mut album = Vec::new();
+    for i in 0..300u32 {
+        album.extend_from_slice(
+            format!(
+                "--XyZ\r\nContent-Disposition: form-data; name=\"photos[]\"; filename=\"IMG_{i:04}.jpg\"\r\n\
+                 Content-Type: image/jpeg\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        album.extend_from_slice(b"\xff\xd8\xff\xe0");
+        album.extend((0..150u32).map(|j| (i * 31 + j * 7) as u8));
+        album.extend_from_slice(b"\r\n");
+    }
+    album.extend_from_slice(b"--XyZ--\r\n");
+    let ct = [("content-type", "multipart/form-data; boundary=XyZ")];
+    let r = send(gw.addr, "POST", "/album", &ct, &album).await;
+    assert_eq!(r.status, StatusCode::OK, "300 photos: {}", r.body);
 }
 
 #[tokio::test]
@@ -928,6 +1007,17 @@ async fn repeat_offenders_and_trap_visitors_get_banned() {
         send(gw.addr, "GET", "/shop", &[attacker], "").await.status,
         StatusCode::FORBIDDEN
     );
+    // bodies too large to inspect are refused each time, but that is no sign of an attack:
+    // those blocks don't ban
+    let poster = ("x-forwarded-for", "203.0.113.52");
+    let json = ("content-type", "application/json");
+    let big = format!(r#"{{"body":"{}"}}"#, "word ".repeat(14_000));
+    for _ in 0..4 {
+        let r = send(gw.addr, "POST", "/api/posts", &[poster, json], &big).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    }
+    let list = send(gw.admin, "GET", "/bans", &[], "").await;
+    assert!(!list.body.contains("203.0.113.52"), "{}", list.body);
     // one visit to a trap → banned at once
     let prober = ("x-forwarded-for", "203.0.113.51");
     assert_eq!(

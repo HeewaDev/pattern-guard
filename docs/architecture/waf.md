@@ -18,6 +18,7 @@ Detection results and their history are in [../FEATURES.md](../FEATURES.md) and
 | `Inspector::inspect_value(location, raw, form) -> Option<Finding>` | Score a single value (`form = true`: `+` means space) |
 | `Inspector.min_score` (3.0) | Findings below it are dropped |
 | `Inspector.max_value_len` (64 KiB), `.max_body_len` (64 KiB), `.flag_oversize` (true); `Inspector::limits()` | The caps `inspect` uses (see [Input caps](#performance)). Past one, the request gets an `inspection_limit` finding unless `flag_oversize` is off |
+| `InspectLimits` (`#[non_exhaustive]`) | The same caps as a value: `InspectLimits::default().with_max_body_len(n)` (also `with_max_value_len`, `with_flag_oversize`); fields can be read and assigned |
 | `HttpRequest { path_and_query, headers, content_type, body }` | What the inspector needs. Borrowed; pass the whole body, the inspector keeps to `max_body_len` itself |
 | `Finding { class, score, location, indicators, sample }` | `score` is 0–10; `sample` is the decoded value, truncated to 160 bytes |
 | `Inspection::{max_score, top}` | Helpers |
@@ -61,7 +62,7 @@ Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaul
 ## The per-value pipeline (`inspect_value_filtered`)
 
 ```
-raw ─► cut at max_value_len (64 KiB; longer → inspection_limit) ─► 8 KiB windows, 1 KiB overlap, each:
+raw ─► cut at max_value_len (64 KiB as received; longer → inspection_limit) ─► 8 KiB windows sharing ≥ 1 KiB, each:
      ─► decode: URL ×≤4 · %uXXXX · HTML entities · JS escapes · lowercase · collapse whitespace
      │
      ├─ variants:  [comments removed] [comments → space] [Log4j lookups resolved ×≤3] [decoded]
@@ -105,27 +106,35 @@ Scoring rules:
 
 ## Multipart
 
-`multipart::parse` takes the whole body (the delimiter is found with a substring searcher, so a
-multi-megabyte upload is cheap), enforces 256 parts (more → `inspection_limit`) and 8 KiB of headers
-per part, and records **structural
-anomalies** that parsers disagree on: duplicate `Content-Disposition`, invalid or malformed
-header names, parameter evasions (quotes, encodings), part charsets, `_charset_` fields,
+`multipart::parse` takes the whole body and yields its parts one at a time (the delimiter is found
+with a substring searcher, so a multi-megabyte upload is cheap, and nothing is kept from a part once
+it has been inspected). It reads at most 256 fields and 1 024 parts in all (more → `inspection_limit`;
+files don't count against the 256, so an upload of a few hundred photos parses whole) and each part's
+header block up to 8 KiB (longer → `inspection_limit` and `multipart_header_too_large`; the content
+after the real end of the headers is still found), so field and file names are bounded. It records
+**structural anomalies** that parsers disagree on: duplicate `Content-Disposition`, invalid or
+malformed header names, parameter evasions (quotes, encodings), part charsets, `_charset_` fields,
 `Content-Transfer-Encoding`. These anomalies are scored as `ProtocolViolation` at location `multipart`.
 
 Per part:
 - The field name is inspected (`body-name`), and its value as `body:<field>`. A JSON part is walked as JSON.
+- **File or field.** A part is a file when it has a non-empty file name. `filename=""` (or an empty
+  `filename*` beside a `filename`) is a field: Go's `mime/multipart` and ASP.NET Core give it to the
+  application as an ordinary value.
 - **Files.** The file name is inspected as a value (`filename:<field>`) and also checked by
   `filename_indicators`: server scripts (7), double extensions (6), server config files
   (8), PHP session files (7), absolute paths, traversal, NUL bytes, executables. Names
   matching the CRS restricted-files list add `upload_restricted_file` (7).
-- **Binary files** are not scanned as text. They are searched whole for embedded server code
+- **Binary files** (many NUL or control bytes in the first 4 KiB, or not UTF-8; a stray NUL doesn't
+  make text binary) are not scanned as text. They are searched whole for embedded server code
   (`upload_embedded_php`, `upload_embedded_server_code`: 8; one case-insensitive Aho-Corasick
   pass, no copy). Text files are inspected like any other value, up to `max_value_len` each,
   while the request's text files stay within `max_body_len` together; later ones are not
   inspected and not flagged, so a body of many large text files costs no more than a body of
-  parameters.
-- **Fields** count against `max_body_len`. Past it, the remaining parts are not inspected and
-  the request gets an `inspection_limit` finding.
+  parameters. NUL bytes in a text file don't score `null_byte` (they do in a field).
+- **Fields, part names and file names** count against `max_body_len` (names are header data that
+  costs as much to inspect as field content: 86 parts with 60 KB names used to cost 5.4 s). Past it,
+  the remaining parts are not inspected and the request gets an `inspection_limit` finding.
 
 A body that fails to parse as multipart falls back to whole-body inspection.
 
@@ -151,14 +160,20 @@ A body that fails to parse as multipart falls back to whole-body inspection.
 - The number of distinct variants drives the cost: each one is another matching pass. Decoders that run
   only when a trigger is present (base64 needs ≥ 12 base64 characters including a digit or upper-case
   letter; UTF-7 needs `+…-`) keep the common case cheap.
-- Input caps: `max_value_len` per value (64 KiB, inspected in 8 KiB windows that each count as a value),
-  `max_body_len` of a body of parameters (gateway: `inspect_body_bytes`, 64 KiB; multipart fields count,
-  files don't, text files have a budget of the same size), JSON depth, 8 192 values, multipart part count
-  and header size, base64 candidates ≤ 16 KiB.
+- Input caps: `max_value_len` per value (64 KiB, inspected in 8 KiB windows that each count as a value
+  and share at least 1 KiB, so a payload of up to 1 KiB is whole in one window wherever it sits),
+  `max_body_len` of a body (gateway: `inspect_body_bytes`, 64 KiB; multipart fields and names count,
+  file content doesn't, text files have a budget of the same size), JSON depth 64, 8 192 values,
+  multipart fields (256), parts (1 024) and part headers (8 KiB), base64 candidates ≤ 16 KiB. Caps
+  are on the bytes received: text decoded from invalid UTF-8 (U+FFFD is 3 bytes) or UTF-16 may be up
+  to 3 times longer and is still inspected whole.
   Input past a cap gives an `inspection_limit` finding (7) when `flag_oversize` is on (the default), so
-  padding can't hide a payload. Raw file uploads (`image/*`, `application/octet-stream`, PDF, archives,
-  `text/csv`, …) past `max_body_len` are exempt: their head is inspected and binary ones are searched
-  whole for server code.
+  padding can't hide a payload: at the value's location for a long value, at `body` otherwise. A body
+  past `max_body_len` is flagged when it is parameters: a form, JSON, XML or multipart body by its
+  type, or any body whose content reads as JSON or a form (applications parse those whatever the
+  type says). A file (binary content, plain text, CSV under another type or none) is not flagged:
+  its head is inspected and binary content is searched whole for server code. Why a block rather
+  than a log line, with the numbers: [GATEWAY.md](../GATEWAY.md#waf-tuning).
 
 ## Testing
 
