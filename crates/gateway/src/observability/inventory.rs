@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+use crate::hardening::classify::{self, Class};
 use crate::observability::apispec::ApiSpec;
 use crate::util::now_secs;
 
@@ -171,6 +172,10 @@ pub struct Route {
     pub params: BTreeMap<String, ParamStat>,
     /// A shadow-API alert was raised for it.
     pub shadow_reported: bool,
+    /// Sensitive data its sampled responses held (bits of [`Class`]), and how many were
+    /// classified (`[api] classify_one_in`).
+    pub data_classes: u8,
+    pub responses_classified: u64,
     /// The operation documenting it in the spec of this id, if any.
     spec_match: Option<(u64, Option<usize>)>,
 }
@@ -500,6 +505,51 @@ impl Inventory {
         alerts
     }
 
+    /// Records what a sampled response of `route` held (bits of [`Class`]). A route not
+    /// recorded yet is added (its request is recorded right after), unless the table is
+    /// full.
+    pub(crate) fn label(&self, route: &str, classes: u8) {
+        let mut g = self.lock();
+        let t = &mut *g;
+        if !t.routes.contains_key(route) {
+            if t.routes.len() >= MAX_ROUTES {
+                return;
+            }
+            let now = now_secs();
+            let stats = RouteStat {
+                first_seen: now,
+                last_seen: now,
+                ..Default::default()
+            };
+            t.routes.insert(
+                route.to_string(),
+                Route {
+                    stats,
+                    ..Default::default()
+                },
+            );
+            self.len.store(t.routes.len(), Relaxed);
+        }
+        if let Some(r) = t.routes.get_mut(route) {
+            r.data_classes |= classes & classify::ALL_BITS;
+            r.responses_classified += 1;
+        }
+    }
+
+    /// The most sensitive kind of data `route` (`METHOD /template`, see [`route_key`]) has
+    /// returned in a sampled response: what risk scoring and BOLA detection read.
+    pub fn sensitivity(&self, route: &str) -> Option<Class> {
+        let g = self.lock();
+        Class::most_sensitive(g.routes.get(route).map_or(0, |r| r.data_classes))
+    }
+
+    /// [`Inventory::sensitivity`] of the route a request goes to: its method and path (the
+    /// query is ignored), templated as discovery does (`/api/cards/7` → `/api/cards/{n}`).
+    pub fn sensitivity_of(&self, method: &str, path: &str) -> Option<Class> {
+        let template = crate::observability::discovery::template(path);
+        self.sensitivity(&route_key(method, &template))
+    }
+
     /// Routes recorded.
     pub fn len(&self) -> usize {
         self.len.load(Relaxed)
@@ -557,6 +607,8 @@ impl Inventory {
                 auth_with: r.auth_with,
                 auth_schemes: r.auth_schemes,
                 shadow_reported: r.shadow_reported,
+                data_classes: r.data_classes,
+                responses_classified: r.responses_classified,
                 params: r
                     .params
                     .into_iter()
@@ -618,6 +670,8 @@ impl Inventory {
                 auth_with: s.auth_with.min(s.sampled),
                 auth_schemes: s.auth_schemes,
                 shadow_reported: s.shadow_reported,
+                data_classes: s.data_classes & classify::ALL_BITS,
+                responses_classified: s.responses_classified,
                 ..Default::default()
             };
             for p in s.params {
@@ -699,6 +753,10 @@ struct SavedRoute {
     auth_schemes: u8,
     #[serde(default)]
     shadow_reported: bool,
+    #[serde(default)]
+    data_classes: u8,
+    #[serde(default)]
+    responses_classified: u64,
     #[serde(default, deserialize_with = "capped_params")]
     params: Vec<SavedParam>,
 }
@@ -993,6 +1051,31 @@ mod tests {
     }
 
     #[test]
+    fn labels_and_sensitivity() {
+        let inv = Inventory::default();
+        assert_eq!(inv.sensitivity_of("GET", "/api/cards/7"), None);
+        // a label may arrive before its request is recorded
+        inv.label("GET /api/cards/{n}", Class::Email.bit());
+        inv.observe(&obs("GET", "/api/cards/{n}", 200), None, 100);
+        assert_eq!(inv.sensitivity("GET /api/cards/{n}"), Some(Class::Email));
+        inv.label("GET /api/cards/{n}", Class::Card.bit());
+        inv.label("GET /api/cards/{n}", 0);
+        assert_eq!(
+            inv.sensitivity_of("GET", "/api/cards/7?x=1"),
+            Some(Class::Card),
+            "sticky, most sensitive"
+        );
+        assert_eq!(
+            inv.sensitivity_of("POST", "/api/cards/7"),
+            None,
+            "per method"
+        );
+        let (_, r) = &inv.snapshot()[0];
+        assert_eq!((r.responses_classified, r.stats.requests), (3, 1));
+        assert_eq!(inv.len(), 1);
+    }
+
+    #[test]
     fn alert_lines_are_budgeted() {
         let inv = Inventory::default();
         let spec = ApiSpec::from_json_str(r#"{"openapi": "3.0.0", "paths": {}}"#).unwrap();
@@ -1066,6 +1149,7 @@ mod tests {
         let mut o = obs("POST", "/users", 201);
         o.params = Some((&p, auth::BASIC));
         inv.observe(&o, None, 100);
+        inv.label("POST /users", Class::Email.bit() | Class::Card.bit());
         let saved = serde_json::to_string(&inv.export()).unwrap();
         let back = Inventory::default();
         let parsed: Persisted = serde_json::from_str(&saved).unwrap();
@@ -1075,6 +1159,8 @@ mod tests {
         assert_eq!(r.params["json:user.email"].main_type(), ValueType::Email);
         assert_eq!(r.auth_schemes, auth::BASIC);
         assert_eq!(back.len(), 1);
+        assert_eq!(back.sensitivity("POST /users"), Some(Class::Card));
+        assert_eq!(r.responses_classified, 1);
 
         // caps are applied again to what a file holds, and junk is dropped
         let mut v: serde_json::Value = serde_json::from_str(&saved).unwrap();

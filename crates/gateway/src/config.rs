@@ -124,6 +124,10 @@ pub struct ApiConfig {
     /// an API change (where the spec doesn't declare the route's parameters).
     #[serde(default = "d_learn_requests")]
     pub learn_requests: u64,
+    /// Classify the JSON of 1 in N responses for sensitive data (cards, IBANs, secrets,
+    /// national ids, phone numbers, e-mail addresses) and label the route with it. 0: never.
+    #[serde(default = "d_classify_one_in")]
+    pub classify_one_in: u64,
 }
 
 impl Default for ApiConfig {
@@ -137,6 +141,9 @@ fn d_zombie_days() -> u64 {
 }
 fn d_learn_requests() -> u64 {
     100
+}
+fn d_classify_one_in() -> u64 {
+    10
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -963,7 +970,7 @@ fn d_login_action() -> OperationAction {
     OperationAction::Challenge
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
     /// JSON-lines decision log (EVE/ECS-like). Unset = stderr summary only.
@@ -972,6 +979,16 @@ pub struct LogConfig {
     /// Also log allowed requests (verbose).
     #[serde(default)]
     pub include_allowed: bool,
+    /// Mask card numbers, IBANs, e-mail addresses, secrets, national ids and phone numbers
+    /// in logged values (`http.url`, WAF `sample` and `location`, reasons, user agent).
+    #[serde(default = "d_true")]
+    pub mask: bool,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
 }
 
 fn d_listen() -> SocketAddr {
@@ -1149,6 +1166,9 @@ impl GatewayConfig {
             return Err(
                 "api: zombie_after_days must be 1 to 3650 and learn_requests at least 1".into(),
             );
+        }
+        if self.api.classify_one_in > 1_000_000 {
+            return Err("api.classify_one_in must be 0 (off) to 1000000".into());
         }
         if self.challenge.difficulty > 28 {
             return Err(
@@ -1408,6 +1428,10 @@ mod tests {
         assert!(cfg("spec = \"openapi.yaml\"\nzombie_after_days = 7").is_ok());
         assert!(cfg("zombie_after_days = 0").is_err());
         assert!(cfg("learn_requests = 0").is_err());
+        assert_eq!(cfg("").unwrap().api.classify_one_in, 10);
+        assert!(cfg("classify_one_in = 0").is_ok());
+        assert!(cfg("classify_one_in = 1000001").is_err());
+        assert!(c.log.mask, "masking is on by default");
         assert!(cfg("specs = \"x\"").is_err(), "unknown keys are refused");
         let dir = std::env::temp_dir().join(format!("pg-cfg-api-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -30,6 +30,7 @@ use pattern_guard::waf::Inspector;
 use crate::challenge::Challenger;
 use crate::config::GatewayConfig;
 use crate::geo::{GeoDb, GeoPolicy};
+use crate::hardening::classify::Classifier;
 use crate::hardening::headers::SecurityHeaders;
 use crate::hardening::leaks::LeakInspector;
 use crate::intel::IntelStore;
@@ -108,6 +109,8 @@ pub struct Compiled {
     pub deception: Option<Deception>,
     /// `[api] spec`, read again by every reload.
     pub api_spec: Option<Arc<ApiSpec>>,
+    /// Picks responses to classify (`[api] classify_one_in`).
+    pub classifier: Option<Classifier>,
 }
 
 impl Compiled {
@@ -152,6 +155,7 @@ impl Compiled {
             geo_db,
             geo_policy: GeoPolicy::new(&cfg.geo),
             deception: Deception::compile(&cfg.deception),
+            classifier: Classifier::new(&cfg),
             api_spec: (cfg.api.spec.as_deref().map(ApiSpec::load))
                 .transpose()?
                 .map(Arc::new),
@@ -169,7 +173,8 @@ pub struct Learned {
     pub offenders: Offenders,
     pub rate_buckets: Buckets,
     pub operations: OperationCaches,
-    pub inventory: Inventory,
+    /// Shared with the response classifier, which labels routes after the response.
+    pub inventory: Arc<Inventory>,
     /// Subnets, fingerprints and accounts marked by a decoy touch.
     pub decoy_marks: Marks,
 }
@@ -187,7 +192,7 @@ impl Learned {
             offenders: Offenders::default(),
             rate_buckets: Buckets::default(),
             operations: OperationCaches::default(),
-            inventory: Inventory::default(),
+            inventory: Arc::new(Inventory::default()),
             decoy_marks: Marks::default(),
         }
     }

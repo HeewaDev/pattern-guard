@@ -2,7 +2,9 @@
 //!
 //! Client-controlled values are truncated before they are logged (a request head may
 //! be ~400 KB), so a line stays a few KiB whatever the request looks like. A truncated
-//! value ends in `…`; the field names never change.
+//! value ends in `…`; the field names never change. With `log.mask` (the default), card
+//! numbers, IBANs, e-mail addresses, secrets, national ids and phone numbers in them are
+//! masked first (`hardening::classify`), so a cut never leaves half a card number.
 
 use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
@@ -12,6 +14,7 @@ use pattern_guard::Assessment;
 use pattern_guard::waf::Finding;
 
 use super::{Action, Layer};
+use crate::hardening::classify;
 use crate::intel::IntelEntry;
 use crate::observability::eventlog::rfc3339_now;
 use crate::state::State;
@@ -101,6 +104,14 @@ pub(super) struct LogCtx<'a> {
     pub(super) country: Option<&'a str>,
     /// How an enforced block was answered (`[block_response]`); `None` otherwise.
     pub(super) response_mode: Option<&'static str>,
+    /// Mask sensitive values (`log.mask`).
+    pub(super) mask: bool,
+}
+
+/// `s` masked by `f` when `mask` is set, then cut to `max` bytes.
+fn shown(mask: bool, s: &str, f: fn(&str) -> Cow<'_, str>, max: usize) -> String {
+    let m = if mask { f(s) } else { Cow::Borrowed(s) };
+    clip(&m, max).into_owned()
 }
 
 /// The decision-log JSON line. Field names are a public contract (SIEM rules, Wazuh
@@ -114,14 +125,23 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
     let waf: Vec<_> = kept
         .into_iter()
         .map(|f| {
+            let sample = if c.mask {
+                classify::mask_evidence(super::param_name(&f.location).unwrap_or(""), &f.sample)
+            } else {
+                Cow::Borrowed(f.sample.as_str())
+            };
             serde_json::json!({
                 "class": f.class.as_str(), "score": f.score,
-                "location": clip(&f.location, MAX_LOCATION),
-                "indicators": f.indicators, "sample": clip(&f.sample, MAX_SAMPLE),
+                "location": shown(c.mask, &f.location, classify::mask_text, MAX_LOCATION),
+                "indicators": f.indicators, "sample": clip(&sample, MAX_SAMPLE),
             })
         })
         .collect();
-    let reasons: Vec<_> = c.reasons.iter().map(|r| clip(r, MAX_REASON)).collect();
+    let reasons: Vec<_> = c
+        .reasons
+        .iter()
+        .map(|r| shown(c.mask, r, classify::mask_text, MAX_REASON))
+        .collect();
     let mut line = serde_json::json!({
         "timestamp": rfc3339_now(),
         "event_type": if c.action > Action::Allow || !c.findings.is_empty() { "alert" } else { "http" },
@@ -130,9 +150,9 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
         "peer_ip": c.peer.ip().to_string(),
         "http": {
             "hostname": header_str(&parts.headers, "host").map(|h| clip(h, MAX_HOST)),
-            "url": parts.uri.path_and_query().map(|p| clip(p.as_str(), MAX_URL)),
+            "url": parts.uri.path_and_query().map(|p| shown(c.mask, p.as_str(), classify::mask_url, MAX_URL)),
             "http_method": parts.method.as_str(),
-            "http_user_agent": header_str(&parts.headers, "user-agent").map(|u| clip(u, MAX_USER_AGENT)),
+            "http_user_agent": header_str(&parts.headers, "user-agent").map(|u| shown(c.mask, u, classify::mask_text, MAX_USER_AGENT)),
             "status": status,
         },
         "pattern_guard": {
@@ -177,9 +197,14 @@ pub(super) fn log_decision(
             },
             c.ip,
             parts.method,
-            clip(parts.uri.path(), MAX_CONSOLE),
+            shown(c.mask, parts.uri.path(), classify::mask_url, MAX_CONSOLE),
             c.layer.as_str(),
-            clip(&c.reasons.join(" | "), MAX_CONSOLE)
+            shown(
+                c.mask,
+                &c.reasons.join(" | "),
+                classify::mask_text,
+                MAX_CONSOLE
+            )
         );
     }
     if let Some(log) = &state.runtime.log {
@@ -244,6 +269,7 @@ mod tests {
             enforced: true,
             country: None,
             response_mode: Some("uniform"),
+            mask: true,
         };
         let l = line(&parts, &ctx, 403);
         assert!(l.len() < 12 * 1024, "line of {} bytes", l.len());
@@ -263,6 +289,77 @@ mod tests {
         assert!(v["pattern_guard"].get("waf_omitted").is_none());
         assert_eq!(v["pattern_guard"]["response_mode"], "uniform");
         assert_eq!(v["http"]["status"], 403);
+    }
+
+    #[test]
+    fn sensitive_values_are_masked() {
+        let parts =
+            hyper::Request::get("/pay?card=4111111111111111&email=jane%40example.com&q=O%27Brien")
+                .header("user-agent", "agent jane@example.com")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+        let guard = Guard::from_toml_str("").unwrap();
+        let assessment = guard.assess(&Event::new(
+            "ip:203.0.113.1",
+            "GET",
+            "/",
+            std::time::SystemTime::now(),
+        ));
+        let findings = vec![Finding {
+            class: AttackClass::SqlInjection,
+            score: 9.0,
+            location: "query:card".into(),
+            indicators: vec!["sql_tautology"],
+            sample: "4111111111111111' OR '1'='1".into(),
+        }];
+        let reasons = vec!["waf:sqli at query:card (score 9.0)".to_string()];
+        let mut ctx = LogCtx {
+            id: "1-1",
+            ip: "203.0.113.1".parse().unwrap(),
+            peer: "127.0.0.1:1".parse().unwrap(),
+            assessment: &assessment,
+            findings: &findings,
+            intel: None,
+            reasons: &reasons,
+            action: Action::Block,
+            layer: Layer::Waf,
+            enforced: true,
+            country: None,
+            mask: true,
+            response_mode: None,
+        };
+        let v: serde_json::Value = serde_json::from_str(&line(&parts, &ctx, 403)).unwrap();
+        assert_eq!(
+            v["http"]["url"],
+            "/pay?card=4111********1111&email=j***@example.com&q=O%27Brien"
+        );
+        assert_eq!(v["http"]["http_user_agent"], "agent j***@example.com");
+        let f = &v["pattern_guard"]["waf"][0];
+        assert_eq!(
+            f["sample"], "4111********1111' OR '1'='1",
+            "the attack stays readable"
+        );
+        assert_eq!(f["location"], "query:card");
+        assert_eq!(
+            v["pattern_guard"]["reasons"][0],
+            "waf:sqli at query:card (score 9.0)"
+        );
+        assert!(!v.to_string().contains("4111111111111111"));
+        // off: as before
+        ctx.mask = false;
+        let v: serde_json::Value = serde_json::from_str(&line(&parts, &ctx, 403)).unwrap();
+        assert!(
+            v["http"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("card=4111111111111111")
+        );
+        assert_eq!(
+            v["pattern_guard"]["waf"][0]["sample"],
+            "4111111111111111' OR '1'='1"
+        );
     }
 
     fn finding(score: f64, location: String) -> Finding {

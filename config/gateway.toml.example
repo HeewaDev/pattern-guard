@@ -88,6 +88,7 @@ poll_secs = 10
 [log]
 decisions = "decisions.jsonl"          # EVE/ECS-like JSON lines for Wazuh / Elastic / Splunk
 include_allowed = false
+mask = true                            # mask card numbers, IBANs, e-mails, secrets, ids, phones in logged values
 
 # ---- Custom rules: evaluated in order; the first allow/block/challenge/delay wins.
 # Conditions (all optional, AND-ed): path, path_regex, methods, hosts, ips, not_ips,
@@ -271,6 +272,7 @@ action = "block"
 # spec = "openapi.yaml"                # OpenAPI 3.x / Swagger 2.0, JSON or YAML; relative: next to this file
 zombie_after_days = 30
 learn_requests = 100                   # clean requests before a route's new parameter is a change (where the spec doesn't say)
+classify_one_in = 10                   # label routes by the sensitive data in 1 in N JSON responses; 0 = off
 
 # ---- Country access control. database = CSV of start_ip,end_ip,country_code, e.g.
 # DB-IP "IP to Country Lite" (CC BY 4.0, attribution required): https://db-ip.com/db/lite.php

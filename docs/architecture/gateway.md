@@ -23,10 +23,10 @@ learning layers.
 | `proxy/verdict.rs` | Fusion: `Action`, `Layer` (the logged layer names), `Signal`, `Respond`, `Verdict` |
 | `proxy/blocking.rs` | `[block_response]`: how an enforced block is answered (`standard`, `uniform`, `tarpit` with its capped `Drip` body, `fake_success`, `shadow` via `forward_to` the sandbox: capped, its whole answer read within `shadow_timeout_secs` and made uncacheable, credentials stripped, login and operation routes answered `fake_success`) |
 | `proxy/client_ip.rs` | Real client IP behind trusted proxies |
-| `proxy/forward.rs` | Upstream request (header hygiene, timeout), response headers, response leak inspection |
+| `proxy/forward.rs` | Upstream request (header hygiene, timeout), response headers, response leak inspection, response sampling for classification |
 | `proxy/verify.rs` | `/.pattern-guard/verify`: checks a proof-of-work solution, sets the clearance cookie |
 | `proxy/responses.rs` | Block page, 429 with `Retry-After`, error responses, header helpers |
-| `proxy/decision_log.rs` | Decision-log JSON line and the rate-limited console line |
+| `proxy/decision_log.rs` | Decision-log JSON line and the rate-limited console line, with sensitive values masked (`log.mask`) |
 | `policy/path.rs` | `PathView`: raw and canonical path; protections match either, exemptions need both |
 | `policy/rules.rs` | `[[rules]]`: ordered custom rules (allow / block / challenge / delay / log / skip_waf) |
 | `policy/rate_limit.rs` | `[[rate_limits]]`: `Limits` (definitions) and `Buckets` (token buckets per IP, IP + route, or header value) |
@@ -46,6 +46,7 @@ learning layers.
 | `hardening/headers.rs` | Security headers added to responses, fingerprinting headers removed |
 | `hardening/leaks.rs` | Response signatures: SQL / PHP / Java / Python / .NET / Node errors, directory listings, private keys, AWS keys |
 | `hardening/decoys.rs` | Puts the decoys into HTML pages (a small tokenizer that never inserts into comments, tags or raw text) and robots.txt; buffers at most `max_body_bytes` for one second |
+| `hardening/classify.rs` | Sensitive data: `Class` (email < phone < iban < secret < national_id < card), recognisers by look and field name (Luhn and scheme, IBAN mod 97, secret formats shared with `leaks.rs`, entropy under credential names), `classify_json` for sampled responses, `Classifier` / `Sample` / `Tee` (1 in `classify_one_in` responses copied as they stream, classified on a blocking thread, ≤ 64 at a time), and the decision-log masks (`mask_url`, `mask_evidence`, `mask_text`) |
 | `observability/metrics.rs` | Prometheus text exposition (atomics plus small mutex maps) |
 | `observability/eventlog.rs` | Async JSON-lines writer (bounded channel → file) |
 | `observability/inventory.rs` | API inventory (`Inventory`): per route the request, block, served and status counts, parameters with counts per inferred type, credential kinds, the use of the spec's operations; shadow / change alerts (`observe`), zombie alerts (`zombies`), the alert-line budget, export and capped restore for persistence |
@@ -222,7 +223,12 @@ Response from the upstream:
    type. Up to `max_bytes` is buffered and scanned with a `RegexSet`. In prevent mode with
    `action = "block"`, the response is replaced by a neutral **500** page. Otherwise the buffered
    prefix is re-joined with the rest of the stream (`Rejoin`), so large responses still stream.
-3. Decoys (`[deception]`), after leak inspection: a `200 text/html` page that is uncompressed,
+3. Classification (`[api] classify_one_in`, decided before the request is sent, only for
+   requests the inventory records): an uncompressed JSON response's first `max_bytes` are
+   copied as they stream past (`Tee`, or the prefix leak inspection buffered) and walked on
+   a blocking thread (`classify_json`); the route's labels (`Inventory::label`) gain every
+   class found. At most 64 responses are in progress; others are not sampled.
+4. Decoys (`[deception]`), after leak inspection: a `200 text/html` page that is uncompressed,
    UTF-8 and complete within `max_body_bytes` and one second gets the hidden link, the comment
    and the honeypot fields (`hardening::decoys::inject`), with `Content-Length` fixed; `GET
    /robots.txt` (requested from the upstream without `Accept-Encoding`) gets the
@@ -364,7 +370,10 @@ on 4 vCPUs shared with the client and the upstream (`examples/loadtest.rs`).
    "country":null,"reputation":null,"response_mode":"standard"}}
 ```
 
-`event_type` is `alert` when the request was mitigated or had findings, and `http` otherwise. `src_ip` and
+`event_type` is `alert` when the request was mitigated or had findings, and `http` otherwise.
+With `log.mask` (default), card numbers, IBANs, e-mail addresses, secrets, national ids and
+phone numbers in `http.url`, `http_user_agent`, WAF `location` / `sample` and `reasons` are
+masked before they are truncated (`hardening/classify.rs`). `src_ip` and
 `srcip` are both present for Suricata-style and Wazuh-style consumers. These fields are a
 public contract. `pattern_guard.response_mode` (`standard`, `uniform`, `tarpit`,
 `fake_success`, `shadow`) is present only for an enforced block, and `waf_omitted` only when

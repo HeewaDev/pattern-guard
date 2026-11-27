@@ -3211,3 +3211,99 @@ async fn api_discovery_reports_shadow_apis_and_changes_and_exports_a_draft() {
     assert!(e.contains("api.spec"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn sensitive_responses_label_routes_and_the_log_is_masked() {
+    use pattern_guard_gateway::hardening::classify::Class;
+    // streamed (no response inspection) and buffered (response inspection on)
+    for (name, extra) in [
+        ("classify-streamed", "[api]\nclassify_one_in = 1\n"),
+        (
+            "classify-buffered",
+            "[api]\nclassify_one_in = 1\n[response_inspection]\nenabled = true\naction = \"log\"\n",
+        ),
+    ] {
+        let dir = test_dir(name);
+        let (gw, log) = start_api_gateway(&dir, extra).await;
+        let client = ("x-forwarded-for", "198.51.100.30");
+        let r = send(gw.addr, "GET", "/api/cards/7", &[client], "").await;
+        assert_eq!(r.status, StatusCode::OK, "{name}");
+        assert!(
+            r.body.contains("4111 1111 1111 1111"),
+            "the response itself is untouched"
+        );
+        send(gw.addr, "GET", "/api/orders/5", &[client], "").await;
+        let inv = &gw.state.learned.inventory;
+        wait_for("the card label", || {
+            inv.sensitivity("GET /api/cards/{n}") == Some(Class::Card)
+        })
+        .await;
+        assert_eq!(
+            inv.sensitivity_of("GET", "/api/cards/9?x=1"),
+            Some(Class::Card)
+        );
+        // an order number that passes Luhn and a request UUID are not sensitive
+        let doc = || -> serde_json::Value {
+            let routes = inv.snapshot();
+            let r = routes.iter().find(|(k, _)| k == "GET /api/orders/{n}");
+            serde_json::json!(r.map(|(_, r)| (r.responses_classified, r.data_classes)))
+        };
+        wait_for("the orders response classified", || doc()[0] == 1).await;
+        assert_eq!(doc()[1], 0, "{name}");
+        assert_eq!(inv.sensitivity("GET /api/orders/{n}"), None);
+
+        let v: serde_json::Value =
+            serde_json::from_str(&send(gw.admin, "GET", "/inventory", &[], "").await.body).unwrap();
+        let cards = inventory_route(&v, "GET /api/cards/{n}");
+        assert_eq!(cards["data"]["sensitivity"], "card");
+        assert_eq!(cards["data"]["classified"], 1);
+        assert!(inventory_route(&v, "GET /api/orders/{n}")["data"]["sensitivity"].is_null());
+        let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+        assert!(
+            m.contains("pattern_guard_responses_classified_total 2"),
+            "{m}"
+        );
+        assert!(
+            m.contains("pattern_guard_sensitive_responses_total{class=\"card\"} 1"),
+            "{m}"
+        );
+        let draft = send(gw.admin, "GET", "/inventory/openapi.json", &[], "")
+            .await
+            .body;
+        let d: serde_json::Value = serde_json::from_str(&draft).unwrap();
+        assert_eq!(
+            d["paths"]["/api/cards/{n}"]["get"]["x-pattern-guard"]["data"]["sensitivity"],
+            "card"
+        );
+
+        // a logged request: the card number in its query is masked, the attack is not
+        let r = send(
+            gw.addr,
+            "GET",
+            "/api/search?card=4111111111111111&q=%3Cscript%3Ealert(1)%3C/script%3E",
+            &[client],
+            "",
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "detect mode");
+        let is_search = |v: &serde_json::Value| {
+            v["http"]["url"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("/api/search"))
+        };
+        let lines = log_lines_where(&log, 1, is_search).await;
+        let line = lines.iter().find(|v| is_search(v)).unwrap();
+        assert_eq!(
+            line["http"]["url"],
+            "/api/search?card=4111********1111&q=%3Cscript%3Ealert(1)%3C/script%3E"
+        );
+        assert_eq!(line["pattern_guard"]["waf"][0]["location"], "query:q");
+        assert!(
+            !std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("4111111111111111"),
+            "no raw card number anywhere in the log"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

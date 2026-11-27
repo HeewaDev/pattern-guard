@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is forwarded, with the reason `trap-log:<prefix> (<why>)` (action allow) in the decision
   log; scanners and scripts are banned as before. A scanner that sends the same signs
   walks past the trap. No config change.
+- **Decision-log values are masked by default** (`[log] mask = true`): card numbers,
+  IBANs, e-mail addresses, secrets, national ids and phone numbers in `http.url`,
+  `http.http_user_agent`, WAF `sample` / `location` and `reasons` (and on the console
+  line) appear as `4111********1111`, `j***@example.com`, `********`. Field names and
+  meanings are unchanged; a SIEM rule that matched such raw values needs `mask = false`.
+- **Gateway library API**: `Learned::inventory` is an `Arc<Inventory>` (the response
+  classifier labels routes after the response); method calls are unchanged.
 
 - **Engine API** (`pattern-guard`): `Guard::config()` and `Guard::model()` return
   `Arc<Config>` / `Arc<Model>` instead of references, because a reload can replace them
@@ -115,6 +122,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attacker that reads robots.txt, links, comments and forms like an autonomous agent and
   solves proof-of-work), an orders operation keyed by the customer's token, and decoys on in
   its `gateway.toml`.
+- **Sensitive-data classification per endpoint, and masking in the decision log**
+  (gateway). The JSON of 1 in `[api] classify_one_in` responses (new key, default 10, 0 =
+  off) is copied as it passes (at most `response_inspection.max_bytes`, 64 responses at a
+  time) and walked on a background thread, so forwarding waits for nothing. Recognisers
+  (`hardening/classify.rs`, sharing the private-key and AWS-key patterns of `leaks.rs`):
+  card numbers (Luhn, real scheme prefix and length, plus a card-like field name or
+  grouped digits; never under an id-like name), IBANs (country length, mod 97), national
+  ids and phone numbers (field name needed), secrets (JWTs, AWS, GitHub, GitLab, Slack,
+  Stripe and Google keys, private keys; passwords, card codes and entropy-checked tokens
+  under credential names) and e-mail addresses. Each route is labelled with every class
+  found: `/inventory` routes gain `data` (`classified`, `classes`, `sensitivity`), the
+  draft OpenAPI `x-pattern-guard.data`; persisted with the inventory; new metrics
+  `pattern_guard_responses_classified_total` and
+  `pattern_guard_sensitive_responses_total{class}`; library accessor
+  `Inventory::sensitivity(route)` / `sensitivity_of(method, path)` returning
+  `hardening::classify::Class`. New key `[log] mask` (default on): `http.url` query
+  values and path segments, WAF `sample` and `location`, `reasons`,
+  `http.http_user_agent` and the console line are masked before they are cut
+  (`4111********1111`, `j***@example.com`, `password=********`); field names and the rest
+  of each line are unchanged.
 - **API discovery against the OpenAPI spec** (gateway). The inventory now records, per
   `METHOD /template` (API version segments such as `v1` kept), the parameters (query, form,
   multipart and JSON body fields) with counts per inferred type (integer, number, boolean,

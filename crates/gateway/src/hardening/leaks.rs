@@ -7,6 +7,12 @@ use regex::RegexSet;
 
 use crate::config::{LeakAction, ResponseInspectionConfig};
 
+/// A PEM private key header (also a recogniser of `classify`).
+pub(crate) const PRIVATE_KEY: &str =
+    r"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----";
+/// An AWS access key id (also a recogniser of `classify`).
+pub(crate) const AWS_ACCESS_KEY: &str = r"\b(AKIA|ASIA)[0-9A-Z]{16}\b";
+
 const SIGNATURES: &[(&str, &str)] = &[
     (
         "sql_error",
@@ -33,11 +39,8 @@ const SIGNATURES: &[(&str, &str)] = &[
         "directory_listing",
         r"(?i)<title>index of /|<h1>directory listing for /",
     ),
-    (
-        "private_key",
-        r"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
-    ),
-    ("aws_access_key", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("private_key", PRIVATE_KEY),
+    ("aws_access_key", AWS_ACCESS_KEY),
 ];
 
 pub struct LeakInspector {

@@ -19,6 +19,7 @@ use super::Body;
 use super::client_ip::forwarding_chain;
 use super::responses::{full, respond};
 use crate::config::{LeakAction, Mode};
+use crate::hardening::classify::Sample;
 use crate::hardening::decoys::inject;
 use crate::hardening::leaks::LeakInspector;
 use crate::state::{Compiled, State};
@@ -53,7 +54,8 @@ impl CloneHead for hyper::http::request::Parts {
     }
 }
 
-/// Forwards the request. `peer` is the TCP peer, `ip` the resolved client.
+/// Forwards the request. `peer` is the TCP peer, `ip` the resolved client. `classify`:
+/// the response may be sampled for sensitive data (`[api] classify_one_in`).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn forward(
     state: &State,
@@ -64,12 +66,17 @@ pub(super) async fn forward(
     ip: IpAddr,
     id: &str,
     assessment: Option<&Assessment>,
+    classify: bool,
 ) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
     let to = (&c.upstream_scheme, &c.upstream_authority);
-    forward_to(state, c, to, parts, body, peer, ip, id, assessment).await
+    forward_to(
+        state, c, to, parts, body, peer, ip, id, assessment, classify,
+    )
+    .await
 }
 
-/// [`forward`] to another upstream (`[block_response]` shadow mode: the sandbox).
+/// [`forward`] to another upstream (`[block_response]` shadow mode: the sandbox, whose
+/// answers are never sampled for classification: `classify` false).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn forward_to(
     state: &State,
@@ -81,12 +88,18 @@ pub(super) async fn forward_to(
     ip: IpAddr,
     id: &str,
     assessment: Option<&Assessment>,
+    classify: bool,
 ) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
     let pq = parts
         .uri
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/");
+    let sample = c
+        .classifier
+        .as_ref()
+        .filter(|_| classify)
+        .and_then(|cl| cl.sample(state, parts.method.as_str(), pq));
     let uri = match Uri::builder()
         .scheme(scheme.clone())
         .authority(authority.clone())
@@ -173,10 +186,19 @@ pub(super) async fn forward_to(
             let (mut rp, b) = resp.into_parts();
             strip_hop_by_hop(&mut rp.headers);
             c.security_headers.apply(&mut rp.headers);
+            let sample = sample.filter(|_| Sample::wants(&rp.headers));
             let (resp, status, leak) =
                 match c.leaks.as_ref().filter(|l| l.should_inspect(&rp.headers)) {
-                    None => (Response::from_parts(rp, b.boxed()), status, None),
-                    Some(insp) => inspect_response(state, c, insp, rp, b, status, html, id).await,
+                    None => {
+                        let b = match sample {
+                            Some(s) => s.tee(b).boxed(),
+                            None => b.boxed(),
+                        };
+                        (Response::from_parts(rp, b), status, None)
+                    }
+                    Some(insp) => {
+                        inspect_response(state, c, insp, rp, b, status, html, id, sample).await
+                    }
                 };
             match decoys {
                 // after leak inspection, so a decoy can't look like a leak
@@ -236,6 +258,7 @@ fn strip_hop_by_hop(h: &mut HeaderMap) {
 
 /// Buffers up to `max_bytes` of a text response, scans it for data leaks and either
 /// replaces it (block, prevent mode) or passes it on unchanged (prefix + rest of stream).
+/// A sampled response is classified from the same prefix.
 #[allow(clippy::too_many_arguments)]
 async fn inspect_response(
     state: &State,
@@ -246,6 +269,7 @@ async fn inspect_response(
     status: u16,
     html: bool,
     id: &str,
+    sample: Option<Sample>,
 ) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
     let mut chunks: VecDeque<Bytes> = VecDeque::new();
     let mut total = 0usize;
@@ -283,6 +307,9 @@ async fn inspect_response(
     let mut buf = Vec::with_capacity(total);
     for c in &chunks {
         buf.extend_from_slice(c);
+    }
+    if let Some(s) = sample {
+        s.finish(Bytes::copy_from_slice(&buf));
     }
     let leak = insp.scan(&buf[..buf.len().min(insp.max_bytes)]);
     if let Some(sig) = leak {

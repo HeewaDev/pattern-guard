@@ -101,18 +101,22 @@ pub async fn handle(
         .unwrap_or_else(|| "/".into());
 
     if any_contains(&c.allow, ip) {
-        return Ok(forward(&state, &c, parts, body, peer.ip(), ip, &id, None)
-            .await
-            .0);
+        return Ok(
+            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false)
+                .await
+                .0,
+        );
     }
 
     // ---- custom rules (an `allow` rule bypasses inspection like the allow list) ----
     let country = c.geo_db.as_ref().and_then(|g| g.lookup(ip));
     let rule = c.rules.evaluate(ip, &parts, country);
     if matches!(rule.terminal, Some((RuleAction::Allow, _))) {
-        return Ok(forward(&state, &c, parts, body, peer.ip(), ip, &id, None)
-            .await
-            .0);
+        return Ok(
+            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false)
+                .await
+                .0,
+        );
     }
     let limit = c.rate_limits.check(&state.learned.rate_buckets, ip, &parts);
     // business operations and logins (settled with the upstream status below)
@@ -452,6 +456,7 @@ pub async fn handle(
         enforced: enforce,
         country,
         response_mode: None,
+        mask: c.cfg.log.mask,
     };
 
     // ---- enforce ----
@@ -531,6 +536,7 @@ pub async fn handle(
         ip,
         &id,
         Some(&assessment),
+        violation.is_none(),
     )
     .await;
     op_ticket.complete(status);

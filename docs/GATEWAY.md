@@ -641,6 +641,7 @@ blocks anything.
 spec = "openapi.yaml"      # OpenAPI 3.0 / 3.1 or Swagger 2.0, JSON or YAML; relative to this file
 zombie_after_days = 30     # 1–3650
 learn_requests = 100       # ≥ 1
+classify_one_in = 10       # classify the JSON of 1 in N responses for sensitive data; 0 = off
 ```
 
 **Per route** (`METHOD /template`): the engine's route template (`/api/orders/{n}`,
@@ -718,6 +719,59 @@ In the simulator (`cargo run --release -p pattern-guard-redteam --bin discovery`
 draft documents 100 % of the routes the application served, and a draft exported halfway
 through already documents 99.9 % of the routes first seen afterwards.
 
+## Sensitive data: endpoint labels and log masking
+
+**Labels.** The JSON of 1 in `[api] classify_one_in` responses (default 10; 0 = off) is
+classified: its first `response_inspection.max_bytes` (256 KiB) are copied as they pass,
+and walked on a background thread once they are in, so forwarding waits for nothing
+(with `[response_inspection]` on, the prefix it already buffers is used). An unsampled
+response costs one atomic increment. At most 64 responses are buffered or being
+classified at a time; beyond that, responses aren't sampled. Compressed responses are
+skipped. Classifying costs about 4 µs per KiB of JSON (~1 ms for a full 256 KiB of user
+records), on a blocking thread: for a high-volume API with large responses, raise
+`classify_one_in`. The route gets every class found, and keeps it:
+
+| Class | Recognised by its look | Field name needed |
+|---|---|---|
+| `card` | 13–19 digits passing Luhn with the prefix and length of a real scheme (Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay, Mir) | a card-like name (`card_number`, `pan`, `cc`, `card.number`), or written in groups (`4111 1111 1111 1111`). Never under an id-like name (`id`, `order_number`, `reference`, `sku`, `tracking`, …) |
+| `national_id` | 5–24 characters with at least 5 digits | `ssn`, `national_id`, `tax_id`, `passport`, `nin`, `bsn`, `cpf`, … |
+| `secret` | a JWT, an AWS access key, a private key, GitHub / GitLab / Slack / Stripe / Google keys | or under a credential name: any real password (not `********` or `[REDACTED]`), a card code or PIN (3–4 digits), a token, API key or session value of a token alphabet with two character kinds and ≥ 3 bits of entropy per character. Names that describe a credential (`password_policy`, `token_type`, `expires_at`), cursors and CSRF tokens don't count |
+| `iban` | the country's IBAN length and mod 97 | no; not under an id-like name |
+| `phone` | 7–15 digits with `+ ( ) - .` and spaces | `phone`, `mobile`, `tel`, `msisdn`, `fax` |
+| `email` | `local@domain.tld`, not a file name (`logo@2x.png`) | no |
+
+Sensitivity runs from `card` (most) down to `email`. `/inventory` shows per route
+`data: {"classified": n, "classes": [...], "sensitivity": "card" | null}`, the draft OpenAPI
+the same under `x-pattern-guard.data`, and the labels are persisted with the inventory.
+Metrics: `pattern_guard_responses_classified_total` and
+`pattern_guard_sensitive_responses_total{class}`. In Rust,
+`state.learned.inventory.sensitivity("GET /api/cards/{n}")` or
+`.sensitivity_of("GET", "/api/cards/7")` returns the most sensitive class
+(`hardening::classify::Class`).
+
+Order numbers pass Luhn one time in ten, UUIDs and base64 ids have a token's entropy, and a
+page cursor is base64 JSON: so a bare number is a card only under a card-like name, an id
+name rules a card out, and entropy counts only under a credential name. A response that
+returns an order number `4000000000000002` and a request id UUID isn't labelled.
+
+**Masking** (`[log] mask`, default on). Before values are cut to their log lengths, the
+decision log and the console line mask:
+
+- `http.url`: query values by their name and look (`card=4111********1111`,
+  `email=j***@example.com`, `password=********`, `ssn=***-**-**89`, `api_key=f3Kq********`,
+  `iban=DE89**************3000`), and path segments by their look (`/cards/4111********1111`,
+  `/users/j***@example.com`; a number after an id-like segment such as `/orders/` stays).
+  A masked value is shown decoded; everything else is logged as received;
+- WAF `sample`: card numbers, IBANs, e-mail addresses and known secret formats in it, and
+  values a credential name marks (`cvv`, `api_key`, `sid`). An attack in a password
+  field stays readable: it is the evidence;
+- WAF `location`, `reasons` and `http.http_user_agent`: card numbers, IBANs, e-mail
+  addresses and known secret formats.
+
+Without a field name, a card-like number is masked whatever it is: a masked order number
+costs a little debugging, an unmasked card number a PCI finding. Field names, types and
+the rest of each line are unchanged. `mask = false` logs values as received.
+
 ## Country access control
 
 `[geo]` loads an IP-to-country CSV in the format `start_ip,end_ip,country_code`, IPv4
@@ -762,7 +816,9 @@ then also blocked from the web app.
 object per mitigated (or WAF-flagged) request using EVE/ECS-style fields (`timestamp`,
 `event_type`, `src_ip`, `srcip`, `http.url`, `http.http_user_agent`, `http.status`) plus a
 `pattern_guard` object (`action`, `layer`, `enforced`, `risk`, `bot_score`, `reasons`, `waf`,
-`reputation`, and `response_mode` for an enforced block). Wazuh can read it with
+`reputation`, and `response_mode` for an enforced block), with sensitive values masked
+(`log.mask`). API discovery alerts are lines of their own, `event_type: "api"` (see
+[API discovery](#api-discovery)). Wazuh can read it with
 `<localfile><log_format>json</log_format><location>/path/decisions.jsonl</location></localfile>`
 and a rule on `pattern_guard.action`. An example rule follows; it has not been tested
 against a live Wazuh manager:
@@ -1057,9 +1113,12 @@ attacker-sized value:
 | HTML pages and robots.txt being rewritten (`[deception]`) | `deception.max_body_bytes` each (default 512 KiB), for at most one second | the response body |
 | Reputation store: each external source (every CrowdSec origin, Suricata, Wazuh) | `limits.max_intel_entries_per_source` (default 500 000); the source's entry closest to expiry is dropped, entries without expiry last | ~350 bytes (≈ 170 MiB for a full source) |
 | API inventory | 10 000 routes (new routes are ignored once full); 32 parameters per route and 100 000 in all; 16 status codes per route; 20 000 tracked spec operations | method + template, cut at 512 bytes; parameter names of at most 128 bytes with 11 type counters, never a value; `[protocol]` rejects are not recorded; `/inventory` copies the table 256 routes per hold of its lock and serialises it afterwards. Full: ~37 MiB |
+| Responses being classified (`[api] classify_one_in`) | 64 at a time; more are not sampled | the first `response_inspection.max_bytes` (256 KiB) of the body: ≤ 16 MiB in all |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 
-**Decision log under pressure.** The request path never waits for the disk: when the
+**Decision log under pressure.** With `log.mask` on, sensitive values are masked before
+they are truncated (see [Sensitive data](#sensitive-data-endpoint-labels-and-log-masking)).
+The request path never waits for the disk: when the
 writer is 10 000 lines or `decision_log_queue_bytes` behind (a slow, full or hung disk),
 new lines are dropped and counted in `pattern_guard_decision_log_dropped_total`. Values a
 client controls are truncated before they are logged, so a ~400 KB request head can't

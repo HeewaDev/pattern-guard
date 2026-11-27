@@ -134,7 +134,10 @@ reload drops no connections; `docker compose up` protects a demo app in ≤ 10 m
       (`/inventory/openapi.json`; parameters with inferred types, never values; persisted).
       Simulator (`--bin discovery`): 100 % of served routes covered, 99.9 % out of sample.
 - [ ] Broken-object-level-authorization signals: an authenticated actor touching many other users' object ids.
-- [ ] Response inspection: data leakage (card numbers, API keys, stack traces), with masking in logs.
+- [x] Response inspection: data leakage (card numbers, API keys, stack traces), with masking in logs.
+      Stack traces and keys: `[response_inspection]`; cards, IBANs, national ids, secrets,
+      phones and e-mails label each route (sampled JSON responses) and are masked in the
+      decision log (`[log] mask`).
 - [x] Business operations (`[[operations]]`): per-account budgets, allowed sources, replay and
       race protection on unique values. [ ] Learned per-operation baselines, spend / volume alerts.
 

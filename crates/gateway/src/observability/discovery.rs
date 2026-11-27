@@ -27,6 +27,7 @@ use hyper::header::HeaderMap;
 use hyper::http::request::Parts;
 use serde_json::{Map, Value, json};
 
+use crate::hardening::classify::Class;
 use crate::observability::apispec::ApiSpec;
 use crate::observability::eventlog::rfc3339_now;
 use crate::observability::inventory::{
@@ -571,6 +572,20 @@ fn param_json(key: &str, p: &ParamStat) -> Value {
     })
 }
 
+/// What the sampled responses of a route held: `classified` responses, the `classes`
+/// found (least sensitive first) and the most sensitive one (`sensitivity`, or null).
+fn data_json(r: &Route) -> Value {
+    let classes: Vec<&str> = Class::in_bits(r.data_classes)
+        .into_iter()
+        .map(Class::as_str)
+        .collect();
+    json!({
+        "classified": r.responses_classified,
+        "classes": classes,
+        "sensitivity": Class::most_sensitive(r.data_classes).map(Class::as_str),
+    })
+}
+
 /// The inventory as JSON: `routes` (most requested first) and `count`, and with a spec,
 /// each route's `spec` status and the spec's operations and zombies.
 pub(crate) fn inventory_document(inv: &Inventory, spec: Option<&ApiSpec>) -> Value {
@@ -592,6 +607,7 @@ pub(crate) fn inventory_document(inv: &Inventory, spec: Option<&ApiSpec>) -> Val
                     "schemes": auth::names(r.auth_schemes),
                 },
                 "params": r.params.iter().map(|(k, p)| param_json(k, p)).collect::<Vec<_>>(),
+                "data": data_json(r),
             });
             if let Some(spec) = spec {
                 let op = r
@@ -845,6 +861,9 @@ fn operation(
     }
     if !content.is_empty() {
         op["requestBody"] = json!({"content": content});
+    }
+    if r.data_classes != 0 {
+        op["x-pattern-guard"]["data"] = data_json(r);
     }
     if r.auth_with > 0 {
         let mut security: Vec<Value> = auth::names(r.auth_schemes)

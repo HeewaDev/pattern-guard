@@ -38,7 +38,14 @@ jq -c 'select(.pattern_guard.reasons[]? | startswith("trap:decoy:"))' $L | head
 jq -r '.pattern_guard.reasons[]? | select(startswith("trap-log:"))' $L | sort | uniq -c
 # would-be mitigations while in detect mode
 jq -c 'select(.pattern_guard.enforced == false and .pattern_guard.action != "allow")' $L | head
+# API discovery alerts (shadow, zombie, change): lines of their own, without an action
+jq -r 'select(.event_type == "api") | .pattern_guard.api | "\(.kind) \(.route) \(.param // "")"' $L | sort | uniq -c
 ```
+
+Card numbers, IBANs, e-mail addresses, secrets, national ids and phone numbers in logged
+values are masked (`4111********1111`, `j***@example.com`; `[log] mask`, on by default).
+Which routes return such data: `curl -s localhost:9901/inventory | jq -r '.routes[] |
+select(.data.sensitivity) | "\(.data.sensitivity) \(.route)"'`.
 
 ## Fixing a false positive
 

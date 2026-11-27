@@ -5,6 +5,7 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+use crate::hardening::classify::Class;
 use crate::observability::inventory::AlertKind;
 
 #[derive(Default)]
@@ -66,6 +67,9 @@ pub struct Metrics {
     pub api_routes: AtomicU64,
     /// API discovery alerts by kind (shadow, zombie, change).
     api_alerts: [AtomicU64; 3],
+    /// Responses classified, and those holding each class of sensitive data.
+    responses_classified: AtomicU64,
+    sensitive: [AtomicU64; 6],
     waf: Mutex<HashMap<&'static str, u64>>,
     blocked_by: Mutex<HashMap<String, u64>>,
     feeds: Mutex<HashMap<&'static str, u64>>,
@@ -114,6 +118,14 @@ impl Metrics {
 
     pub fn inc_api_alert(&self, kind: AlertKind) {
         self.api_alerts[kind as usize].fetch_add(1, Relaxed);
+    }
+
+    /// One classified response holding the classes in `bits`.
+    pub fn inc_classified(&self, bits: u8) {
+        self.responses_classified.fetch_add(1, Relaxed);
+        for c in Class::in_bits(bits) {
+            self.sensitive[c as usize].fetch_add(1, Relaxed);
+        }
     }
 
     pub fn inc_feed(&self, source: &'static str) {
@@ -318,6 +330,29 @@ impl Metrics {
             "# HELP pattern_guard_api_routes Routes in the API inventory.\n# TYPE pattern_guard_api_routes gauge\npattern_guard_api_routes {}",
             self.api_routes.load(Relaxed)
         );
+        c(
+            &mut s,
+            "pattern_guard_responses_classified_total",
+            "Sampled JSON responses classified for sensitive data ([api] classify_one_in).",
+        );
+        let _ = writeln!(
+            s,
+            "pattern_guard_responses_classified_total {}",
+            self.responses_classified.load(Relaxed)
+        );
+        c(
+            &mut s,
+            "pattern_guard_sensitive_responses_total",
+            "Classified responses that held sensitive data, by class.",
+        );
+        for class in Class::ALL {
+            let _ = writeln!(
+                s,
+                "pattern_guard_sensitive_responses_total{{class=\"{}\"}} {}",
+                class.as_str(),
+                self.sensitive[class as usize].load(Relaxed)
+            );
+        }
         c(
             &mut s,
             "pattern_guard_state_saves_total",
