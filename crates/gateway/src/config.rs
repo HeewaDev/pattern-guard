@@ -629,15 +629,22 @@ pub struct BlockResponseConfig {
     /// Blocked requests at the sandbox at once; beyond it, the standard answer.
     #[serde(default = "d_shadow_max")]
     pub shadow_max: u32,
-    /// How long the sandbox may take to answer in full, body included; then
-    /// `fake_success` (before its headers) or the body is cut off.
+    /// How long the sandbox may take to answer in full, body included; otherwise
+    /// `fake_success`.
     #[serde(default = "d_shadow_timeout_secs")]
     pub shadow_timeout_secs: f64,
-    /// Send the client's `Cookie`, `Authorization` and the headers `[[operations]]` /
-    /// `[[logins]]` read identities from to the sandbox. Off: they are removed, so a
-    /// person blocked by mistake never hands their session to the honeypot.
+    /// Send the client's credentials to the sandbox as they are: `Cookie`,
+    /// `Authorization`, the `[[operations]]` / `[[logins]]` identities (headers and query
+    /// parameters), the `shadow_strip_headers`, and the bodies of login and operation
+    /// requests; and pass the sandbox's `Set-Cookie` on. Off: all of that is removed, and
+    /// login and operation requests get `fake_success` without reaching the sandbox, so a
+    /// person blocked by mistake never hands their session or password to the honeypot.
     #[serde(default)]
     pub shadow_forward_credentials: bool,
+    /// More headers that carry credentials, removed before the sandbox (unless
+    /// `shadow_forward_credentials`).
+    #[serde(default = "d_shadow_strip_headers")]
+    pub shadow_strip_headers: Vec<String>,
 }
 
 impl Default for BlockResponseConfig {
@@ -657,6 +664,19 @@ fn d_shadow_max() -> u32 {
 }
 fn d_shadow_timeout_secs() -> f64 {
     5.0
+}
+fn d_shadow_strip_headers() -> Vec<String> {
+    [
+        "x-api-key",
+        "api-key",
+        "x-auth-token",
+        "x-access-token",
+        "x-csrf-token",
+        "x-xsrf-token",
+        "private-token",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -1133,6 +1153,13 @@ impl GatewayConfig {
         if !shadow_ok {
             return Err("block_response.shadow_timeout_secs must be above 0 and at most 60".into());
         }
+        if let Some(h) = (b.shadow_strip_headers.iter())
+            .find(|h| hyper::header::HeaderName::from_bytes(h.as_bytes()).is_err())
+        {
+            return Err(format!(
+                "block_response.shadow_strip_headers: {h:?} is not a header name"
+            ));
+        }
         if let Some(u) = &b.shadow_upstream {
             let uri = (u
                 .starts_with("http://")
@@ -1233,6 +1260,17 @@ mod tests {
         assert_eq!(c.block_response.shadow_max, 64);
         assert_eq!(c.block_response.shadow_timeout_secs, 5.0);
         assert!(!c.block_response.shadow_forward_credentials);
+        assert!(
+            c.block_response
+                .shadow_strip_headers
+                .contains(&"x-api-key".to_string())
+        );
+        assert!(bad(
+            "[block_response]\nshadow_strip_headers = [\"x api key\"]"
+        ));
+        assert!(!bad(
+            "[block_response]\nshadow_strip_headers = [\"X-Session\"]"
+        ));
         assert!(bad("[block_response]\nshadow_max = 0"));
         assert!(bad("[block_response]\nshadow_timeout_secs = 0"));
         assert!(bad("[block_response]\nshadow_timeout_secs = 61"));

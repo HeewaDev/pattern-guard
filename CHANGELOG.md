@@ -54,11 +54,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block), `tarpit` (the uniform answer dripped out over `tarpit_secs`, at most
   `tarpit_max` at once, then uniform at once), `fake_success` (a plausible 200: an empty
   HTML page, `[]` or `{}`), `shadow` (forwarded to a sandbox `shadow_upstream`;
-  `fake_success` without one, when it fails or after `shadow_timeout_secs` (5 s, which
-  also cuts off a body still arriving); at most `shadow_max` (64) at once, beyond that the
-  standard answer; the client's `Cookie`, `Authorization` and `[[operations]]` /
-  `[[logins]]` header identifiers are kept from the sandbox unless
-  `shadow_forward_credentials = true`). `standard_layers` keeps the standard
+  `fake_success` without one, when it fails, when its whole answer doesn't arrive within
+  `shadow_timeout_secs` (5 s) or is larger than 512 KiB, beyond `shadow_max` (64) at once,
+  and on `[[logins]]` / `[[operations]]` routes; its answer is read whole before it goes
+  out, with `Cache-Control: no-store` and without its caching headers; unless
+  `shadow_forward_credentials = true`, the client's `Cookie`, `Authorization`,
+  `shadow_strip_headers` (common token headers by default) and `[[operations]]` /
+  `[[logins]]` header and query identities are kept from the sandbox, and its
+  `Set-Cookie` from the client). `standard_layers` keeps the standard
   answer for some layers (e.g. `rate_limit`'s 429 for API clients). Challenges, delays and
   detect mode are unchanged. **Decision log (public contract, additive):**
   `pattern_guard.response_mode` on enforced blocks; `layer` and `http.status` keep the real

@@ -327,6 +327,29 @@ impl Operations {
         out
     }
 
+    /// The query parameters the `query:` identifiers of every operation and login read
+    /// (kept from a shadow sandbox, like [`credential_headers`](Self::credential_headers)).
+    pub fn credential_query_params(&self) -> Vec<&str> {
+        let ops = self.ops.iter().filter_map(|op| op.account.as_ref());
+        let fields = ops.chain(self.logins.iter().map(|l| &l.account));
+        let mut out: Vec<&str> = Vec::new();
+        for f in fields {
+            if let Field::Query(q) = f {
+                if !out.contains(&q.as_str()) {
+                    out.push(q);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a request is on the route of an operation or a login, whose body holds
+    /// a password, payment details or a transfer.
+    pub fn covers(&self, parts: &Parts) -> bool {
+        self.ops.iter().any(|op| op.route.matches(parts))
+            || self.logins.iter().any(|l| l.route.matches(parts))
+    }
+
     /// Checks a request. The returned ticket must be completed with the upstream
     /// status once the request has been forwarded.
     pub fn check<'a>(

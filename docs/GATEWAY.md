@@ -61,9 +61,11 @@ standard_layers = []        # layers that keep the standard answer, e.g. ["rate_
 tarpit_secs = 10            # tarpit: how long the answer takes
 tarpit_max = 256            # tarpit: at most this many at once; beyond it, the uniform answer at once
 # shadow_upstream = "http://127.0.0.1:9000"   # shadow: a sandbox; fake_success without one
-shadow_max = 64             # shadow: at most this many at the sandbox at once; beyond it, standard
+shadow_max = 64             # shadow: at most this many at the sandbox at once; beyond it, fake_success
 shadow_timeout_secs = 5     # shadow: the sandbox's whole answer must arrive within this
-shadow_forward_credentials = false   # shadow: send Cookie, Authorization and header tokens to it
+shadow_forward_credentials = false   # shadow: send credentials and login bodies to it
+shadow_strip_headers = ["x-api-key", "api-key", "x-auth-token", "x-access-token",
+                        "x-csrf-token", "x-xsrf-token", "private-token"]   # shadow: never sent
 ```
 
 | Mode | The client gets |
@@ -72,12 +74,12 @@ shadow_forward_credentials = false   # shadow: send Cookie, Authorization and he
 | `uniform` | The same for every block: 403, the block page (HTML for browsers, JSON otherwise), the same headers, the same body length (the request id is padded to its longest form) |
 | `tarpit` | The uniform answer, its headers at once and its body dripped out over `tarpit_secs` |
 | `fake_success` | A plausible 200: an empty HTML page for browsers; for other clients `[]` when a `GET` asks for what looks like a collection (the last path segment is a plural word, `/api/orders`), `{}` otherwise. Security headers and `Cache-Control: no-store`, so no cache keeps it |
-| `shadow` | The request goes to `shadow_upstream`, a sandbox (a copy of the app with fake data, a honeypot), and its answer is passed on. Without a sandbox, or when it fails (502 / 504) or doesn't answer within `shadow_timeout_secs`, `fake_success`. With `shadow_max` requests at the sandbox already, the standard answer |
+| `shadow` | The request goes to `shadow_upstream`, a sandbox (a copy of the app with fake data, a honeypot), and its whole answer is passed on with `Cache-Control: no-store`. `fake_success` instead without a sandbox, when it fails (502 / 504), when its whole answer doesn't arrive within `shadow_timeout_secs` or is larger than 512 KiB, with `shadow_max` requests at the sandbox already, and for a request on a `[[logins]]` or `[[operations]]` route |
 
 Whatever the mode, the decision log keeps the real layer and the decided status
 (`http.status`, e.g. 429 for a rate limit), and adds `pattern_guard.response_mode` with the
 answer actually used (a tarpit over its cap is logged `uniform`, a shadow that fell back
-`fake_success`, a shadow over its cap `standard`). The behavioural engine is told the
+or was over its cap `fake_success`). The behavioural engine is told the
 decided status too, so it learns the same in every mode.
 `pattern_guard_block_responses_total{mode}` counts the answers,
 `pattern_guard_tarpit_active` the tarpits in progress and `pattern_guard_shadow_active`
@@ -100,22 +102,34 @@ pipeline (413, 408, 503, the in-flight 429) are unchanged.
   replayed transaction: `standard_layers = ["rate_limit", "operation"]` keeps those, at the
   cost of telling an attacker where the limits are.
 - A tarpit holds a connection per tarpitted request for `tarpit_secs`; `tarpit_max` caps
-  them, and `limits.max_connections_per_ip` caps them per client.
-- `shadow` sends every enforced block to the sandbox, a flood of rate-limited or banned
-  requests too (unless their layers are in `standard_layers`). `shadow_max` caps the
-  requests at the sandbox at once (`pattern_guard_shadow_active`); beyond it a block gets
-  the standard answer, which tells an attacker it was blocked, so size the cap for your
-  sandbox. `shadow_timeout_secs` bounds how long a sandbox can hold a request, its body
-  included: a body still arriving then is cut off (the client sees the connection close).
-- The sandbox never gets the client's `Cookie`, `Authorization` or the headers
-  `[[operations]]` / `[[logins]]` read identities from, unless
-  `shadow_forward_credentials = true`: a person blocked by mistake would otherwise hand
-  their real session to the honeypot. The sandbox can't check a real session anyway, so it
-  only loses the ability to tell a logged-in attacker from an anonymous one; set the key
-  if yours fakes that from the cookie. A graceful shutdown
+  them, and `limits.max_connections_per_ip` caps them per client. A graceful shutdown
   waits for a tarpit in progress like for any response, at most
   `limits.shutdown_grace_secs` (7 s), so with `tarpit_secs` above that a stop while an
   attacker is tarpitted takes the whole grace period.
+- `shadow` sends every enforced block to the sandbox, a flood of rate-limited or banned
+  requests too (unless their layers are in `standard_layers`). `shadow_max` caps the
+  requests at the sandbox at once (`pattern_guard_shadow_active`); beyond it a block gets
+  `fake_success`, which costs nothing and keeps the deception. The sandbox's answer is
+  read whole (at most 512 KiB) within `shadow_timeout_secs` before any of it goes to the
+  client, so a slow or hung sandbox holds a request for that long at most, a client never
+  gets a page cut short, and a client that stops reading holds only the buffered answer,
+  not the slot or the sandbox connection.
+- No cache may keep a sandbox's answer: it gets `Cache-Control: no-store`, and its
+  `Expires`, `ETag`, `Last-Modified`, `Age`, `Vary`, `Surrogate-Control` and
+  `CDN-Cache-Control` are removed. Otherwise a CDN in front of the gateway could store the
+  honeypot's home page, fetched by a banned client, and serve it to everyone.
+- Unless `shadow_forward_credentials = true`, a person blocked by mistake doesn't hand
+  their credentials to the honeypot: the sandbox never gets `Cookie`, `Authorization`, the
+  `shadow_strip_headers`, the headers and query parameters `[[operations]]` /
+  `[[logins]]` read identities from, nor any request on a login or operation route (those
+  get `fake_success`: their bodies hold passwords, payment details or transfers, and
+  without them the sandbox would answer as no real login does). Its `Set-Cookie` is
+  dropped too, so its fresh session doesn't replace the person's real one. A credential
+  the gateway doesn't know of (a form field on another route, a header not listed) still
+  reaches the sandbox: list such headers in `shadow_strip_headers`. The sandbox can't
+  check a real session anyway, so it only loses the ability to tell a logged-in attacker
+  from an anonymous one; set `shadow_forward_credentials` if yours fakes that from the
+  cookie.
 - Measured with the red-team harness (`--block-mode`, seed 7): `uniform` changed nothing for
   its attacker, which only needs to know that it was blocked. A 1 s `tarpit` left the
   request counts as they were and stretched the time to the first bypass (residential-proxy

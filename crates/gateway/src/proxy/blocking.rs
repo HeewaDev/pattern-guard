@@ -12,11 +12,15 @@
 //! * `fake_success`: a plausible 200 (an empty HTML page for browsers; `[]` for a `GET`
 //!   of what looks like a collection, `{}` otherwise), with the security headers and
 //!   `Cache-Control: no-store`.
-//! * `shadow`: the request is forwarded to `shadow_upstream`, a sandbox; without one, or
-//!   when it fails or takes longer than `shadow_timeout_secs`, `fake_success`. At most
-//!   `shadow_max` at once (a flood of blocks must not tie up the sandbox); beyond that,
-//!   the standard answer. The sandbox's body is cut off at the same deadline, and it never
-//!   gets the client's credentials unless `shadow_forward_credentials` is set.
+//! * `shadow`: the request is forwarded to `shadow_upstream`, a sandbox, and its whole
+//!   answer (at most 512 KiB, within `shadow_timeout_secs`) passed on with
+//!   `Cache-Control: no-store`; otherwise, without a sandbox, beyond `shadow_max` at once
+//!   or on a login or operation route, `fake_success`. Unless `shadow_forward_credentials`
+//!   is set, the credentials the gateway knows of are removed first (`Cookie`,
+//!   `Authorization`, the `[[operations]]` / `[[logins]]` identities, the
+//!   `shadow_strip_headers`) and the sandbox's `Set-Cookie` dropped. A credential it
+//!   doesn't know of (a form field on another route, an unlisted header) still reaches
+//!   the sandbox.
 //!
 //! `standard_layers` keeps the standard answer for the layers named there.
 
@@ -37,7 +41,7 @@ use hyper::{Method, Response, StatusCode};
 use pattern_guard::Assessment;
 
 use super::forward::{CloneHead, forward_to};
-use super::responses::{block_body, respond, standard, wants_html};
+use super::responses::{block_body, full, respond, standard, wants_html};
 use super::{Body, Layer, Respond};
 use crate::config::{BlockMode, BlockResponseConfig};
 use crate::observability::metrics::Metrics;
@@ -110,87 +114,143 @@ async fn shadow(
     assessment: &Assessment,
 ) -> (Response<Body>, BlockMode) {
     let cfg = &c.cfg.block_response;
+    let fake = || (fake_success(c, parts), BlockMode::FakeSuccess);
     let sandbox = (cfg.shadow_upstream.as_deref())
         .and_then(|u| u.parse::<hyper::Uri>().ok())
         .and_then(|u| Some((u.scheme().cloned()?, u.authority().cloned()?)));
     let Some((scheme, authority)) = sandbox else {
-        return (fake_success(c, parts), BlockMode::FakeSuccess);
+        return fake();
     };
-    // a flood of blocks (a rate limit, a ban) must not tie up the sandbox
+    let keep = cfg.shadow_forward_credentials;
+    // a login's or an operation's body holds a password, payment details or a transfer:
+    // the sandbox never gets it (an empty body would get an answer no real login does)
+    if !keep && c.operations.covers(parts) {
+        return fake();
+    }
+    // a flood of blocks (a rate limit, a ban) must not tie up the sandbox: beyond the
+    // cap, the answer that costs nothing and keeps the deception
     let Some(slot) = Slot::take(&state.runtime.metrics, Gauge::Shadow, cfg.shadow_max) else {
-        return (
-            standard(b.respond, &parts.headers, b.id),
-            BlockMode::Standard,
-        );
+        return fake();
     };
     let mut head = parts.clone_head();
-    if !cfg.shadow_forward_credentials {
-        // someone blocked by mistake keeps their session out of the honeypot
-        for name in ["cookie", "authorization"]
-            .into_iter()
-            .chain(c.operations.credential_headers())
-        {
-            head.headers.remove(name);
-        }
+    if !keep {
+        strip_credentials(&mut head, c);
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(cfg.shadow_timeout_secs);
     let to = (&scheme, &authority);
-    let forwarded = forward_to(
-        state,
-        c,
-        to,
-        head,
-        body,
-        b.peer.ip(),
-        b.ip,
-        b.id,
-        Some(assessment),
+    // The whole answer, read within the deadline: a client never gets a page cut short,
+    // and the slot and the sandbox connection are free before the client reads (a client
+    // that stops reading holds only the buffered answer).
+    let answer = tokio::time::timeout_at(deadline, async {
+        let (resp, status, _) = forward_to(
+            state,
+            c,
+            to,
+            head,
+            body,
+            b.peer.ip(),
+            b.ip,
+            b.id,
+            Some(assessment),
+        )
+        .await;
+        if matches!(status, 502 | 504) {
+            return None;
+        }
+        let (head, body) = resp.into_parts();
+        let bytes = http_body_util::Limited::new(body, SHADOW_MAX_BYTES)
+            .collect()
+            .await
+            .ok()?
+            .to_bytes();
+        Some((head, bytes))
+    })
+    .await;
+    drop(slot);
+    match answer {
+        Ok(Some((mut head, bytes))) => {
+            sanitise(&mut head.headers, keep);
+            (Response::from_parts(head, full(bytes)), BlockMode::Shadow)
+        }
+        // the sandbox is down, failing, slow or too large: never a gateway error page
+        _ => fake(),
+    }
+}
+
+/// The largest sandbox answer passed on; a larger one gets `fake_success`.
+const SHADOW_MAX_BYTES: usize = 512 * 1024;
+
+/// A sandbox's caching headers: its answer is for one client, so no cache may keep it
+/// (a CDN in front would otherwise serve the honeypot's page to everyone).
+const SANDBOX_CACHING: &[&str] = &[
+    "expires",
+    "etag",
+    "last-modified",
+    "age",
+    "vary",
+    "surrogate-control",
+    "cdn-cache-control",
+    "cloudflare-cdn-cache-control",
+];
+
+/// Makes a sandbox's answer safe to pass on: `Cache-Control: no-store` and none of its
+/// caching headers; without `keep` (`shadow_forward_credentials`), none of its cookies,
+/// which would replace the real session of a person blocked by mistake. Its length is
+/// set again from the body.
+fn sanitise(h: &mut hyper::HeaderMap, keep: bool) {
+    for name in SANDBOX_CACHING.iter().chain(&["content-length"]) {
+        h.remove(*name);
+    }
+    if !keep {
+        h.remove(hyper::header::SET_COOKIE);
+    }
+    h.insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
     );
-    match tokio::time::timeout_at(deadline, forwarded).await {
-        // the sandbox is down, failing or slow: never show a gateway error page
-        Err(_) | Ok((_, 502 | 504, _)) => (fake_success(c, parts), BlockMode::FakeSuccess),
-        Ok((resp, _, _)) => {
-            let (head, body) = resp.into_parts();
-            let body = Deadline {
-                inner: body,
-                deadline: Box::pin(tokio::time::sleep_until(deadline)),
-                _slot: slot,
-            };
-            (Response::from_parts(head, body.boxed()), BlockMode::Shadow)
-        }
+}
+
+/// Removes what the gateway knows to be credentials from a request for the sandbox:
+/// `Cookie`, `Authorization`, the `[[operations]]` / `[[logins]]` identities (headers and
+/// query parameters) and `shadow_strip_headers`.
+fn strip_credentials(head: &mut Parts, c: &Compiled) {
+    let listed = c
+        .cfg
+        .block_response
+        .shadow_strip_headers
+        .iter()
+        .map(String::as_str);
+    let names = ["cookie", "authorization"]
+        .into_iter()
+        .chain(c.operations.credential_headers())
+        .chain(listed);
+    for name in names {
+        head.headers.remove(name);
+    }
+    let params = c.operations.credential_query_params();
+    if let Some(uri) = without_params(&head.uri, &params) {
+        head.uri = uri;
     }
 }
 
-/// A sandbox's body, ended at the deadline (one still arriving is cut off, and the
-/// connection closes), holding its slot until it is done or dropped.
-struct Deadline {
-    inner: Body,
-    deadline: Pin<Box<tokio::time::Sleep>>,
-    _slot: Slot,
-}
-
-impl hyper::body::Body for Deadline {
-    type Data = Bytes;
-    type Error = hyper::Error;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let this = self.get_mut();
-        if this.deadline.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(None);
-        }
-        Pin::new(&mut this.inner).poll_frame(cx)
+/// `uri` (path and query) without the query parameters named `names`; `None` when it
+/// has none of them.
+fn without_params(uri: &hyper::Uri, names: &[&str]) -> Option<hyper::Uri> {
+    let query = uri.query()?;
+    let named = |pair: &str| {
+        let key = pair.split_once('=').map_or(pair, |(k, _)| k);
+        names.iter().any(|n| crate::util::form_decode(key) == *n)
+    };
+    if !query.split('&').any(named) {
+        return None;
     }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
-    }
+    let kept: Vec<&str> = query.split('&').filter(|p| !named(p)).collect();
+    let target = if kept.is_empty() {
+        uri.path().to_string()
+    } else {
+        format!("{}?{}", uri.path(), kept.join("&"))
+    };
+    target.parse().ok()
 }
 
 /// The same 403 for every block: the block page (HTML or JSON by `Accept`), padded so
@@ -428,38 +488,64 @@ mod tests {
         assert_eq!(metrics.tarpit_active.load(Relaxed), 0);
     }
 
-    /// One chunk, then nothing (a sandbox that hangs halfway through its body).
-    struct Stalled(Option<Bytes>);
-
-    impl hyper::body::Body for Stalled {
-        type Data = Bytes;
-        type Error = hyper::Error;
-        fn poll_frame(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-        ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-            match self.get_mut().0.take() {
-                Some(b) => Poll::Ready(Some(Ok(Frame::data(b)))),
-                None => Poll::Pending,
-            }
+    #[test]
+    fn sandbox_answers_are_kept_out_of_caches_and_cookie_jars() {
+        let mut h = hyper::HeaderMap::new();
+        for (k, v) in [
+            ("cache-control", "public, max-age=600"),
+            ("expires", "Thu, 01 Jan 2099 00:00:00 GMT"),
+            ("etag", "\"v1\""),
+            ("last-modified", "Wed, 01 Jan 2025 00:00:00 GMT"),
+            ("age", "30"),
+            ("vary", "Accept-Encoding"),
+            ("surrogate-control", "max-age=600"),
+            ("cdn-cache-control", "max-age=600"),
+            ("content-length", "999"),
+            ("set-cookie", "session=sandbox; Path=/"),
+            ("content-type", "text/html"),
+        ] {
+            h.append(
+                hyper::header::HeaderName::from_static(k),
+                hyper::header::HeaderValue::from_static(v),
+            );
         }
+        let mut kept = h.clone();
+        sanitise(&mut h, false);
+        let names: Vec<&str> = h.keys().map(|k| k.as_str()).collect();
+        assert_eq!(names, ["cache-control", "content-type"], "{h:?}");
+        assert_eq!(h["cache-control"], "no-store");
+        // with the credentials forwarded, the sandbox's cookies go back too
+        sanitise(&mut kept, true);
+        assert!(kept.contains_key("set-cookie") && !kept.contains_key("etag"));
+        assert_eq!(kept["cache-control"], "no-store");
+    }
+
+    #[test]
+    fn query_identities_are_taken_out_of_the_target() {
+        let uri = |s: &str| s.parse::<hyper::Uri>().unwrap();
+        let names = ["api_key", "user"];
+        let out = |s: &str| without_params(&uri(s), &names).map(|u| u.to_string());
+        assert_eq!(
+            out("/s?q=%3Cx%3E&api_key=secret&x=1").as_deref(),
+            Some("/s?q=%3Cx%3E&x=1")
+        );
+        assert_eq!(out("/s?api%5Fkey=secret").as_deref(), Some("/s"));
+        assert_eq!(out("/s?user=bob&user=eve").as_deref(), Some("/s"));
+        assert_eq!(out("/s?q=1"), None, "nothing to take out");
+        assert_eq!(out("/s"), None);
     }
 
     #[tokio::test]
-    async fn a_sandbox_body_ends_at_the_deadline_and_gives_its_slot_back() {
-        let metrics = Arc::new(Metrics::default());
-        let slot = Slot::take(&metrics, Gauge::Shadow, 1).unwrap();
-        assert!(Slot::take(&metrics, Gauge::Shadow, 1).is_none(), "capped");
-        let started = std::time::Instant::now();
-        let body = Deadline {
-            inner: Stalled(Some(Bytes::from_static(b"<p>half"))).boxed(),
-            deadline: Box::pin(tokio::time::sleep(Duration::from_millis(50))),
-            _slot: slot,
-        };
-        let got = body.collect().await.unwrap().to_bytes();
-        assert_eq!(got, Bytes::from_static(b"<p>half"));
-        let took = started.elapsed();
-        assert!(took >= Duration::from_millis(40) && took < Duration::from_secs(2));
-        assert_eq!(metrics.shadow_active.load(Relaxed), 0, "slot given back");
+    async fn a_sandbox_answer_is_read_whole_or_not_at_all() {
+        let small = full(Bytes::from(vec![b'x'; 1000]));
+        let read = http_body_util::Limited::new(small, SHADOW_MAX_BYTES)
+            .collect()
+            .await;
+        assert_eq!(read.unwrap().to_bytes().len(), 1000);
+        let big = full(Bytes::from(vec![b'x'; SHADOW_MAX_BYTES + 1]));
+        let read = http_body_util::Limited::new(big, SHADOW_MAX_BYTES)
+            .collect()
+            .await;
+        assert!(read.is_err(), "too large: fake_success instead");
     }
 }

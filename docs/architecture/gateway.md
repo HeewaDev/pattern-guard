@@ -21,7 +21,7 @@ learning layers.
 | `reload.rs` | Hot reload: `reload`, `reload_from_path`, `watch_sighup` (Unix), `RESTART_ONLY` |
 | `proxy/mod.rs` | `handle`: the request pipeline and enforcement |
 | `proxy/verdict.rs` | Fusion: `Action`, `Layer` (the logged layer names), `Signal`, `Respond`, `Verdict` |
-| `proxy/blocking.rs` | `[block_response]`: how an enforced block is answered (`standard`, `uniform`, `tarpit` with its capped `Drip` body, `fake_success`, `shadow` via `forward_to` the sandbox: capped, its `Deadline` body cut off at `shadow_timeout_secs`, credentials stripped) |
+| `proxy/blocking.rs` | `[block_response]`: how an enforced block is answered (`standard`, `uniform`, `tarpit` with its capped `Drip` body, `fake_success`, `shadow` via `forward_to` the sandbox: capped, its whole answer read within `shadow_timeout_secs` and made uncacheable, credentials stripped, login and operation routes answered `fake_success`) |
 | `proxy/client_ip.rs` | Real client IP behind trusted proxies |
 | `proxy/forward.rs` | Upstream request (header hygiene, timeout), response headers, response leak inspection |
 | `proxy/verify.rs` | `/.pattern-guard/verify`: checks a proof-of-work solution, sets the clearance cookie |
