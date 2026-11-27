@@ -51,7 +51,7 @@ pub struct Metrics {
     /// HTML pages and robots.txt files that got the `[deception]` decoys.
     pub decoys_injected_html: AtomicU64,
     pub decoys_injected_robots: AtomicU64,
-    /// By (decoy, outcome).
+    /// By (decoy, result).
     decoy_touches: Mutex<HashMap<(&'static str, &'static str), u64>>,
     /// Tarpitted block answers being dripped right now (`[block_response]`); also what
     /// `tarpit_max` is enforced on.
@@ -85,14 +85,14 @@ impl Metrics {
     }
 
     /// A request touched a `[deception]` decoy (`link`, `endpoint`, `robots`, `key`,
-    /// `field`); `outcome`: `banned` (a trap hit), or `logged` (a browser fetching for a
+    /// `field`); `result`: `banned` (a trap hit), or `logged` (a browser fetching for a
     /// page, which bans nothing).
-    pub fn inc_decoy_touch(&self, decoy: &'static str, outcome: &'static str) {
+    pub fn inc_decoy_touch(&self, decoy: &'static str, result: &'static str) {
         *self
             .decoy_touches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .entry((decoy, outcome))
+            .entry((decoy, result))
             .or_default() += 1;
     }
 
@@ -230,15 +230,15 @@ impl Metrics {
         c(
             &mut s,
             "pattern_guard_decoy_touches_total",
-            "Requests that touched a [deception] decoy, by decoy and outcome (banned, or logged: a browser fetching for a page).",
+            "Requests that touched a [deception] decoy, by decoy and result (banned, or logged: a browser fetching for a page).",
         );
-        for ((k, o), v) in (self.decoy_touches.lock())
+        for ((k, r), v) in (self.decoy_touches.lock())
             .unwrap_or_else(|e| e.into_inner())
             .iter()
         {
             let _ = writeln!(
                 s,
-                "pattern_guard_decoy_touches_total{{decoy=\"{k}\",outcome=\"{o}\"}} {v}"
+                "pattern_guard_decoy_touches_total{{decoy=\"{k}\",result=\"{r}\"}} {v}"
             );
         }
         c(

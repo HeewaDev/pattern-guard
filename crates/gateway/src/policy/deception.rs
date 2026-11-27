@@ -16,24 +16,30 @@
 //! * `Disallow:` lines in robots.txt: the two routes above and two more.
 //!
 //! `hardening::decoys` puts them into responses. A **touch** is a request to a decoy
-//! route, the key used as a whole value (a header such as `X-Api-Key: <key>` or
-//! `Authorization: Bearer <key>`, a query, form or JSON value, a path segment; never part
-//! of a longer text, and never in `Cookie`, `Referer` or `Origin`), or a non-empty
-//! honeypot field. The key and the field are payload: requests `waf.exclude_paths` or a
-//! `skip_waf` rule exempt are not looked at for them, nor names in `waf.exclude_params`.
+//! route (the route or below it, by whole path segments), the key used as a whole value
+//! (a header such as `X-Api-Key: <key>` or `Authorization: Bearer <key>`, also one of
+//! several comma-joined values, a query, form or JSON value, a path segment; never part of
+//! a longer text, and never in `Cookie`, `Referer` or `Origin`), or a non-empty honeypot
+//! field. Names in `waf.exclude_params` are not looked at for the key or the field. The
+//! target and the body are not looked at when `waf.exclude_paths` or a `skip_waf` rule
+//! exempts a request (that is where echoes of a page arrive); headers always are.
 //!
-//! What a touch costs depends on who made the request ([`made_for_a_page`]). A browser
-//! fetching for a page (an image a comment embeds, a prefetch, a link someone clicked,
-//! even in another application) says so in its Fetch Metadata, and a third party can make
-//! a victim's browser do all of that: such a touch is only logged. Otherwise (curl, a
-//! script, an agent's HTTP tool) it is handled as a trap hit (layer `trap`, reason
+//! What a touch costs depends on who made the request
+//! ([`made_for_a_page`]). A browser fetching for a page
+//! (an image a comment embeds, a prefetch, a link someone clicked, even in another
+//! application) or a link previewer says so, and a third party can make a victim's
+//! browser do all of that: such a touch is only logged. Otherwise (curl, a script, an
+//! agent's HTTP tool) it is handled as a trap hit (layer `trap`, reason
 //! `trap:decoy:<kind>`): the client IP is banned at once (`[traps] ban_secs`, escalating
 //! like `[bans]`), and for as long:
 //!
 //! * the **account** is banned (blocked) when the request carries an identity that
-//!   `[[operations]]` / `[[logins]]` hash from a header a browser never sends on its own
-//!   (a bearer token, an API key header; not a cookie, not cached Basic credentials, never
-//!   a claimed name from a query, form or JSON field);
+//!   `[[operations]]` / `[[logins]]` hash from a header or cookie. A header token a browser
+//!   never sends on its own (a bearer token, an API key header) always counts; a cookie or
+//!   cached Basic / Digest / Negotiate / NTLM credentials only when the key came in a
+//!   request header only the client's own code sets ([`Touch::in_header`]), because a
+//!   browser attaches them to requests a third party causes too. Never a claimed name
+//!   from a query, form or JSON field;
 //! * the client's **subnet** (/24, IPv6 /64) is **challenged**, not blocked, because
 //!   innocent users share it;
 //! * optionally its **fingerprint** (`client_ip.fingerprint_header`, only when it came
@@ -43,6 +49,7 @@
 //! prevent mode. The marks ([`Marks`]) are learned state, each table capped, and
 //! `[persistence]` saves them (hashes only, as here).
 
+use std::cell::Cell;
 use std::fmt;
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
@@ -50,7 +57,6 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 use hmac::{Hmac, Mac};
-use hyper::HeaderMap;
 use hyper::http::request::Parts;
 use lru::LruCache;
 use pattern_guard::waf::{body_text, form_fields};
@@ -59,7 +65,8 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use super::fields::{Body, Field, hash};
+use super::browser::made_for_a_page;
+use super::fields::{AMBIENT_AUTH, Body, Field, hash};
 use super::operations::AccountKey;
 use super::path::PathView;
 use crate::challenge::{Challenger, hex, unhex};
@@ -268,7 +275,7 @@ impl Decoys {
         };
         let l = h("link");
         let (area, word) = (pick(l[0], AREAS), pick(l[1], WORDS));
-        let id = hex_digits(&l[2..8], 6 + l[8] as usize % 5);
+        let id = hex_digits(&l[2..8], 8 + l[8] as usize % 5);
         let link = match l[9] % 3 {
             0 => format!("/{area}/{word}/{id}"),
             1 => format!("/{area}/{word}-{id}"),
@@ -281,15 +288,15 @@ impl Decoys {
             "{}{}/{}",
             pick(e[0], APIS),
             pick(e[1], WORDS),
-            hex_digits(&e[2..8], 6 + e[8] as usize % 5)
+            hex_digits(&e[2..8], 8 + e[8] as usize % 5)
         );
         let robots = ["robots-1", "robots-2"].map(|label| {
             let r = h(label);
-            let sep = if r[5] % 2 == 0 { '-' } else { '_' };
+            let sep = if r[8] % 2 == 0 { '-' } else { '_' };
             format!(
                 "/{}{sep}{}",
                 pick(r[0], DIRS),
-                hex_digits(&r[1..5], 4 + r[6] as usize % 5)
+                hex_digits(&r[1..7], 8 + r[7] as usize % 5)
             )
         });
         let k = h("key");
@@ -402,115 +409,142 @@ impl Decoys {
         ]
     }
 
-    /// Which decoy this request touches, if any. `payload` is `None` when the request's
-    /// payload is not inspected (`waf.exclude_paths`, a `skip_waf` rule): then only the
-    /// decoy routes count. Otherwise it holds `waf.exclude_params`, names whose values
-    /// are not looked at for the key.
+    /// Which decoy this request touches, if any. Names in `excluded`
+    /// (`waf.exclude_params`) are not looked at for the key or the field. `payload`:
+    /// whether the target and the body are inspected; not when `waf.exclude_paths` or a
+    /// `skip_waf` rule exempts the request (their echoes of a page are what operators
+    /// exempt). The decoy routes and the key in a request header count either way.
     pub fn touched(
         &self,
         parts: &Parts,
         body: &[u8],
-        payload: Option<&[String]>,
-    ) -> Option<DecoyKind> {
+        payload: bool,
+        excluded: &[String],
+    ) -> Option<Touch> {
+        let touch = |kind| {
+            Some(Touch {
+                kind,
+                in_header: false,
+            })
+        };
         let path = PathView::new(parts.uri.path());
-        if path.protects_prefix(&self.link) {
-            return Some(DecoyKind::Link);
+        if path.protects_route(&self.link) {
+            return touch(DecoyKind::Link);
         }
-        if path.protects_prefix(&self.endpoint) {
-            return Some(DecoyKind::Endpoint);
+        if path.protects_route(&self.endpoint) {
+            return touch(DecoyKind::Endpoint);
         }
-        if self.robots.iter().any(|r| path.protects_prefix(r)) {
-            return Some(DecoyKind::Robots);
+        if self.robots.iter().any(|r| path.protects_route(r)) {
+            return touch(DecoyKind::Robots);
         }
-        let excluded = payload?;
         let skip = |name: &str| excluded.iter().any(|x| x.eq_ignore_ascii_case(name));
-        if self.key_used(parts, body, &skip) {
-            return Some(DecoyKind::Key);
+        if let Some(deliberate) = self.key_in_headers(parts, &skip) {
+            return Some(Touch {
+                kind: DecoyKind::Key,
+                in_header: deliberate,
+            });
+        }
+        if !payload {
+            return None;
+        }
+        if self.key_in_target(parts, &skip) || self.body_carries(parts, body, &skip) {
+            return touch(DecoyKind::Key);
         }
         // A form builder that fills every field fills this one; a browser never sends it.
         let target = parts.uri.path_and_query().map_or("", |p| p.as_str());
-        if self.field_re.is_match(target.as_bytes()) || self.field_re.is_match(body) {
+        if !skip(&self.field)
+            && (self.field_re.is_match(target.as_bytes()) || self.field_re.is_match(body))
+        {
             let form = Field::Form(self.field.clone());
             let query = Field::Query(self.field.clone());
             let b = Body::new(body, parts, form.body_path().into_iter().collect());
             if form.extract(parts, &b).is_some() || query.extract(parts, &b).is_some() {
-                return Some(DecoyKind::Field);
+                return touch(DecoyKind::Field);
             }
         }
         None
     }
 
-    /// Whether the request uses the key: as a whole value, the way a client that read
-    /// the comment would send it, never as part of a longer text (a saved page, a HAR file
-    /// or an editor's HTML that contains the comment).
-    fn key_used(&self, parts: &Parts, body: &[u8], skip: &dyn Fn(&str) -> bool) -> bool {
+    /// The key as a path segment, a query value, or a bare `?<key>`: whole values, the
+    /// way a client that read the comment would send it.
+    fn key_in_target(&self, parts: &Parts, skip: &dyn Fn(&str) -> bool) -> bool {
         let is_key = |v: &str| unquote(v.trim()) == self.key;
         let target = parts.uri.path_and_query().map_or("", |p| p.as_str());
-        if target.contains(self.key.as_str()) || target.contains('%') {
-            // a path segment, a query value, or a bare `?<key>`
-            let segment =
-                |s: &str| s == self.key || (s.contains('%') && form_decode(s) == self.key);
-            if parts.uri.path().split('/').any(segment) {
-                return true;
-            }
-            let pairs = parts.uri.query().unwrap_or("").split('&');
-            for pair in pairs {
-                let hit = match pair.split_once('=') {
-                    Some((k, v)) => !skip(&form_decode(k)) && is_key(&form_decode(v)),
-                    None => is_key(&form_decode(pair)),
-                };
-                if hit {
-                    return true;
-                }
-            }
+        if !target.contains(self.key.as_str()) && !target.contains('%') {
+            return false;
         }
-        // Never a header a browser fills in by itself from what a page or another site
-        // chose: a cookie (attribution scripts copy landing URLs into them), the referrer,
-        // the origin.
-        for (name, v) in &parts.headers {
-            if matches!(name.as_str(), "cookie" | "referer" | "origin") || skip(name.as_str()) {
-                continue;
-            }
-            if self.header_carries(&String::from_utf8_lossy(v.as_bytes())) {
-                return true;
-            }
+        let segment = |s: &str| s == self.key || (s.contains('%') && form_decode(s) == self.key);
+        if parts.uri.path().split('/').any(segment) {
+            return true;
         }
-        self.body_carries(parts, body, skip)
+        parts
+            .uri
+            .query()
+            .unwrap_or("")
+            .split('&')
+            .any(|pair| match pair.split_once('=') {
+                Some((k, v)) => !skip(&form_decode(k)) && is_key(&form_decode(v)),
+                None => is_key(&form_decode(pair)),
+            })
     }
 
+    /// Whether a request header carries the key, and if so whether the client's own code
+    /// must have set it (`true`: any header but `Authorization` with a scheme a browser
+    /// fills in from its cache). Never a header a browser fills in by itself from what a
+    /// page or another site chose: a cookie (attribution scripts copy landing URLs into
+    /// them), the referrer, the origin.
+    fn key_in_headers(&self, parts: &Parts, skip: &dyn Fn(&str) -> bool) -> Option<bool> {
+        for (name, v) in &parts.headers {
+            let name = name.as_str();
+            if matches!(name, "cookie" | "referer" | "origin") || skip(name) {
+                continue;
+            }
+            let v = String::from_utf8_lossy(v.as_bytes());
+            // a proxy may have joined several values with commas
+            let found = (self.value_carries(&v))
+                .or_else(|| v.split(',').find_map(|part| self.value_carries(part)));
+            if let Some(scheme) = found {
+                let auth = name == "authorization" || name == "proxy-authorization";
+                let cached =
+                    scheme.is_some_and(|s| AMBIENT_AUTH.iter().any(|a| s.eq_ignore_ascii_case(a)));
+                return Some(!(auth && cached));
+            }
+        }
+        None
+    }
+
+    /// Whether a header value carries the key, and the auth scheme in front of it:
     /// `<key>`, `<scheme> <key>` (`Bearer <key>`), an auth parameter (`Token
     /// token="<key>"`), or Basic credentials whose user or password is the key.
-    fn header_carries(&self, v: &str) -> bool {
+    fn value_carries<'v>(&self, v: &'v str) -> Option<Option<&'v str>> {
         let key = self.key.as_str();
         let v = v.trim();
         if unquote(v) == key {
-            return true;
+            return Some(None);
         }
-        let Some((scheme, rest)) = v.split_once(|c: char| c.is_ascii_whitespace()) else {
-            return false;
-        };
+        let (scheme, rest) = v.split_once(|c: char| c.is_ascii_whitespace())?;
         // a name: `Bearer`, `token` (not `Mozilla/5.0`, `/a?b`)
         let name = |n: &str| {
             !n.is_empty()
                 && (n.bytes()).all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         };
         if !name(scheme) {
-            return false;
+            return None;
         }
         let rest = rest.trim();
         let param = |p: &str| {
             p.split_once('=')
                 .is_some_and(|(n, val)| name(n.trim()) && unquote(val.trim()) == key)
         };
-        if unquote(rest) == key || rest.split(',').any(param) {
-            return true;
-        }
-        scheme.eq_ignore_ascii_case("basic")
-            && base64_decode(rest.as_bytes()).is_some_and(|d| {
-                let s = String::from_utf8_lossy(&d);
-                let (user, password) = s.split_once(':').unwrap_or((&s, ""));
-                user == key || password == key
-            })
+        let basic = || {
+            scheme.eq_ignore_ascii_case("basic")
+                && base64_decode(rest.as_bytes()).is_some_and(|d| {
+                    let s = String::from_utf8_lossy(&d);
+                    let (user, password) = s.split_once(':').unwrap_or((&s, ""));
+                    user == key || password == key
+                })
+        };
+        (unquote(rest) == key || rest.split(',').any(param) || basic()).then_some(Some(scheme))
     }
 
     /// The key as a form field (URL-encoded or a multipart text part; never a file), a
@@ -533,14 +567,29 @@ impl Decoys {
         }
         let json = lower.contains("json") || t.starts_with('{') || t.starts_with('[');
         json && {
+            // what was found before a syntax error counts (an application reads it too)
+            let found = Cell::new(false);
             let mut de = serde_json::Deserializer::from_str(t);
             let find = FindKey {
                 key: &self.key,
                 skip,
+                found: &found,
             };
-            find.deserialize(&mut de).unwrap_or(false)
+            let _ = find.deserialize(&mut de);
+            found.get()
         }
     }
+}
+
+/// A decoy touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Touch {
+    pub kind: DecoyKind,
+    /// The key came in a request header that only the client's own code sets
+    /// (`X-Api-Key`, `Authorization: Bearer`; not a cookie, the referrer, the origin or
+    /// cached HTTP authentication). A page on another site can't add one without a CORS
+    /// preflight, so the client chose to send it, with every credential on the request.
+    pub in_header: bool,
 }
 
 /// `v` without one pair of surrounding double quotes.
@@ -550,11 +599,14 @@ fn unquote(v: &str) -> &str {
         .unwrap_or(v)
 }
 
-/// Looks for a JSON string that is the key (values only, not under a key `skip` names).
+/// Looks for a JSON string that is the key (values only, not under a key `skip` names),
+/// anywhere in the document; `found` is set when it is. After a match the rest of each
+/// open object and array is read past (a parser checks it ends properly).
 #[derive(Clone, Copy)]
 struct FindKey<'a> {
     key: &'a str,
     skip: &'a dyn Fn(&str) -> bool,
+    found: &'a Cell<bool>,
 }
 
 impl<'de> DeserializeSeed<'de> for FindKey<'_> {
@@ -573,7 +625,11 @@ impl<'de> Visitor<'de> for FindKey<'_> {
     }
 
     fn visit_str<E>(self, v: &str) -> Result<bool, E> {
-        Ok(v.trim() == self.key)
+        let hit = v.trim() == self.key;
+        if hit {
+            self.found.set(true);
+        }
+        Ok(hit)
     }
 
     fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
@@ -601,6 +657,7 @@ impl<'de> Visitor<'de> for FindKey<'_> {
             if (self.skip)(&k) {
                 map.next_value::<IgnoredAny>()?;
             } else if map.next_value_seed(self)? {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
                 return Ok(true);
             }
         }
@@ -610,61 +667,12 @@ impl<'de> Visitor<'de> for FindKey<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
         while let Some(found) = seq.next_element_seed(self)? {
             if found {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
                 return Ok(true);
             }
         }
         Ok(false)
     }
-}
-
-/// Why a request looks like one a browser made for a page rather than one its client
-/// chose to make: an image or a stylesheet a page embeds, a prefetch, a request from
-/// another site or from a script, a link someone clicked (also in an email or chat
-/// application, which opens with `Sec-Fetch-Site: none` but user activation). A third
-/// party can make a victim's browser do any of these, so a decoy touch with one of
-/// them is logged, never banned. `None`: nothing says so, as with curl, scripts and most
-/// agents' HTTP tools (no Fetch Metadata), or `Sec-Fetch-Site: none` without user
-/// activation (browser automation navigating, an extension).
-///
-/// A client can send these headers to avoid the decoys; they are a bonus signal, and
-/// such touches are still logged.
-pub fn made_for_a_page(h: &HeaderMap) -> Option<&'static str> {
-    let get = |n: &str| header_str(h, n).map(|v| v.trim().to_ascii_lowercase());
-    match get("sec-fetch-site").as_deref() {
-        None | Some("none") => {}
-        Some("same-origin") => return Some("sec-fetch-site=same-origin"),
-        Some("same-site") => return Some("sec-fetch-site=same-site"),
-        Some("cross-site") => return Some("sec-fetch-site=cross-site"),
-        Some(_) => return Some("sec-fetch-site"),
-    }
-    if get("sec-fetch-user").as_deref() == Some("?1") {
-        return Some("sec-fetch-user");
-    }
-    if get("sec-fetch-dest").is_some_and(|d| d != "document" && d != "empty") {
-        return Some("sec-fetch-dest");
-    }
-    let speculative = |v: String| {
-        ["prefetch", "prerender", "preview"]
-            .iter()
-            .any(|p| v.contains(p))
-    };
-    if ["sec-purpose", "purpose", "x-purpose", "x-moz"]
-        .iter()
-        .any(|n| get(n).is_some_and(speculative))
-    {
-        return Some("prefetch");
-    }
-    // browsers without Fetch Metadata (Safari before 16.4) still send these
-    if h.contains_key("origin") {
-        return Some("origin");
-    }
-    let subresource = get("accept").is_some_and(|a| {
-        let first = a.split(',').next().unwrap_or("").trim();
-        ["image/", "video/", "audio/", "text/css"]
-            .iter()
-            .any(|p| first.starts_with(p))
-    });
-    subresource.then_some("accept")
 }
 
 /// Standard base64 (padding optional); `None` on any other character.
@@ -959,16 +967,18 @@ pub struct Deceived {
     /// The decoy this request touched: a trap hit (the client has just been banned).
     pub touch: Option<DecoyKind>,
     /// The decoy a browser touched for a page, and why it looks so
-    /// ([`made_for_a_page`]): logged, nothing banned or marked.
+    /// ([`made_for_a_page`]): logged, nothing banned or
+    /// marked.
     pub logged: Option<(DecoyKind, &'static str)>,
     /// A mark left by an earlier touch.
     pub mark: Option<MarkHit>,
 }
 
 /// Checks a request: first the marks of earlier touches, then whether it touches a decoy
-/// (and if so records the bans and marks). `payload`: whether the request's payload is
-/// inspected (not when `waf.exclude_paths` or a `skip_waf` rule exempts it), which the
-/// key and the honeypot field are. Nothing when `[deception]` is off.
+/// (and if so records the bans and marks). `payload`: whether the request's target and
+/// body are inspected for the key and the honeypot field (not when `waf.exclude_paths`
+/// or a `skip_waf` rule exempts it; headers always are). Nothing when `[deception]` is
+/// off.
 pub fn check(
     c: &Compiled,
     learned: &Learned,
@@ -1024,14 +1034,15 @@ fn check_at(
         }
         cfg.ban_accounts && !t.accounts.is_empty()
     };
-    let payload = payload.then_some(c.cfg.waf.exclude_params.as_slice());
-    let touched = d.decoys(&c.challenger).touched(parts, body, payload);
+    let excluded = &c.cfg.waf.exclude_params;
+    let touched = (d.decoys(&c.challenger)).touched(parts, body, payload, excluded);
     // a browser fetching for a page may do so for someone else: log it, ban nothing
-    let (touch, logged) = match touched.map(|k| (k, made_for_a_page(&parts.headers))) {
-        Some((k, None)) => (Some(k), None),
-        Some((k, Some(why))) => (None, Some((k, why))),
+    let (touch, logged) = match touched.map(|t| (t, made_for_a_page(parts))) {
+        Some((t, None)) => (Some(t), None),
+        Some((t, Some(why))) => (None, Some((t.kind, why))),
         None => (None, None),
     };
+    // every identity the request presents, and whether a browser attaches it by itself
     let accounts = if cfg.ban_accounts && (accounts_marked || touch.is_some()) {
         c.operations.credential_accounts(parts)
     } else {
@@ -1039,14 +1050,14 @@ fn check_at(
     };
     if accounts_marked && !accounts.is_empty() {
         let mut t = marks.lock();
-        if let Some(a) = accounts.iter().find(|a| live(&mut t.accounts, *a, now)) {
+        if let Some((a, _)) = accounts.iter().find(|(a, _)| live(&mut t.accounts, a, now)) {
             found = Some(MarkHit {
                 block: true,
                 reason: format!("gateway:decoy: account={}", a.short()),
             });
         }
     }
-    if let Some(kind) = touch {
+    if let Some(Touch { kind, in_header }) = touch {
         let ban = c.bans.ban_now(
             &learned.offenders,
             ip,
@@ -1063,12 +1074,15 @@ fn check_at(
         if let Some(f) = fingerprint {
             mark(&mut t.fingerprints, f, until, ip);
         }
-        for a in accounts {
-            mark(&mut t.accounts, a, until, ip);
+        // a cookie or cached credentials only when the client sent the key itself
+        for (a, ambient) in accounts {
+            if !ambient || in_header {
+                mark(&mut t.accounts, a, until, ip);
+            }
         }
     }
     Deceived {
-        touch,
+        touch: touch.map(|t| t.kind),
         logged,
         mark: found,
     }
@@ -1112,8 +1126,10 @@ mod tests {
         Decoys::derive(&unhex(SECRET).unwrap())
     }
 
-    /// Payload inspected, nothing excluded.
-    const ALL: Option<&[String]> = Some(&[]);
+    /// What `touched` finds with the payload inspected and nothing excluded.
+    fn kind(d: &Decoys, p: &Parts, body: &[u8]) -> Option<DecoyKind> {
+        d.touched(p, body, true, &[]).map(|t| t.kind)
+    }
 
     #[test]
     fn decoys_are_per_deployment_and_look_ordinary() {
@@ -1240,7 +1256,7 @@ mod tests {
     #[test]
     fn every_kind_of_touch_is_recognised() {
         let d = decoys();
-        let touched = |p: &Parts, body: &str| d.touched(p, body.as_bytes(), ALL);
+        let touched = |p: &Parts, body: &str| kind(&d, p, body.as_bytes());
         assert_eq!(
             touched(&req("GET", &d.link, &[]), ""),
             Some(DecoyKind::Link)
@@ -1374,13 +1390,13 @@ mod tests {
             "/support/upload",
             &[("content-type", "application/json")],
         );
-        assert_eq!(d.touched(&json, har.as_bytes(), ALL), None, "a HAR");
+        assert_eq!(kind(&d, &json, har.as_bytes()), None, "a HAR");
         let cms = format!(
             "{{\"title\":\"About\",\"html\":{},\"blocks\":[{{\"type\":\"comment\",\"text\":{}}}]}}",
             quoted(&page),
             quoted(&format!(" {} ", d.comment))
         );
-        assert_eq!(d.touched(&json, cms.as_bytes(), ALL), None, "innerHTML");
+        assert_eq!(kind(&d, &json, cms.as_bytes()), None, "innerHTML");
         let form = req(
             "POST",
             "/forum/reply",
@@ -1391,7 +1407,7 @@ mod tests {
             urlencode("Thanks! See below"),
             urlencode(&format!("> {}\n> {}", d.comment, page))
         );
-        assert_eq!(d.touched(&form, reply.as_bytes(), ALL), None, "a quote");
+        assert_eq!(kind(&d, &form, reply.as_bytes()), None, "a quote");
         // a saved page uploaded as a file, and pasted into a text part
         let mp = req(
             "POST",
@@ -1401,12 +1417,12 @@ mod tests {
         let upload = format!(
             "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"page.html\"\r\nContent-Type: text/html\r\n\r\n{page}\r\n--b\r\nContent-Disposition: form-data; name=\"notes\"\r\n\r\n{page}\r\n--b--\r\n"
         );
-        assert_eq!(d.touched(&mp, upload.as_bytes(), ALL), None, "an upload");
+        assert_eq!(kind(&d, &mp, upload.as_bytes()), None, "an upload");
         let text = req("POST", "/notes", &[("content-type", "text/html")]);
-        assert_eq!(d.touched(&text, page.as_bytes(), ALL), None, "raw HTML");
+        assert_eq!(kind(&d, &text, page.as_bytes()), None, "raw HTML");
         // a search for a few words, the key among them
         let q = format!("/search?q={}", urlencode(&format!("what is {key}")));
-        assert_eq!(d.touched(&req("GET", &q, &[]), b"", ALL), None);
+        assert_eq!(kind(&d, &req("GET", &q, &[]), b""), None);
         // headers a browser fills in itself from what a page or another site chose
         let landing = format!("https://shop.example/?utm_term={key}");
         for (h, v) in [
@@ -1422,7 +1438,7 @@ mod tests {
             ("user-agent", &format!("Mozilla/5.0 {key}")),
         ] {
             let p = req("GET", "/", &[(h, v)]);
-            assert_eq!(d.touched(&p, b"", ALL), None, "{h}: {v}");
+            assert_eq!(kind(&d, &p, b""), None, "{h}: {v}");
         }
     }
 
@@ -1435,116 +1451,157 @@ mod tests {
             "/hook",
             &[("content-type", "application/x-www-form-urlencoded")],
         );
-        let body = format!("note={key}&{}=spam", d.field);
-        assert_eq!(d.touched(&form, body.as_bytes(), ALL), Some(DecoyKind::Key));
-        // `waf.exclude_paths` / `skip_waf`: neither the key nor the field
-        assert_eq!(d.touched(&form, body.as_bytes(), None), None);
-        let p = req("GET", "/hook", &[("x-api-key", key)]);
-        assert_eq!(d.touched(&p, b"", None), None);
-        // ... but the decoy routes still count, like traps
+        let at = |p: &Parts, body: &str, payload: bool, excluded: &[String]| {
+            d.touched(p, body.as_bytes(), payload, excluded)
+                .map(|t| t.kind)
+        };
+        let body = format!("note={key}");
+        assert_eq!(at(&form, &body, true, &[]), Some(DecoyKind::Key));
+        // `waf.exclude_paths` / `skip_waf`: not in the body or the target, where a page's
+        // echoes arrive
+        assert_eq!(at(&form, &body, false, &[]), None);
+        let field = format!("{}=spam", d.field);
+        assert_eq!(at(&form, &field, true, &[]), Some(DecoyKind::Field));
+        assert_eq!(at(&form, &field, false, &[]), None);
+        let q = req("GET", &format!("/hook?token={key}"), &[]);
+        assert_eq!(at(&q, "", false, &[]), None);
+        // ... but a request header still counts (the comment says to send it there), and
+        // so do the decoy routes, like traps
+        for h in [
+            ("x-api-key", key.to_string()),
+            ("authorization", format!("Bearer {key}")),
+        ] {
+            let p = req("GET", "/api/v1/users", &[(h.0, &h.1)]);
+            assert_eq!(at(&p, "", false, &[]), Some(DecoyKind::Key), "{h:?}");
+        }
         assert_eq!(
-            d.touched(&req("GET", &d.link, &[]), b"", None),
+            at(&req("GET", &d.link, &[]), "", false, &[]),
             Some(DecoyKind::Link)
         );
-        // `waf.exclude_params`: that name, in a query, a form, JSON or a header
-        let excluded = ["note".to_string(), "x-signature".to_string()];
-        let some = Some(&excluded[..]);
-        let only_key = format!("note={key}");
-        assert_eq!(d.touched(&form, only_key.as_bytes(), some), None);
+        // `waf.exclude_params`: that name, in a query, a form, JSON or a header; the
+        // honeypot field too
+        let excluded = [
+            "note".to_string(),
+            "x-signature".to_string(),
+            d.field.clone(),
+        ];
+        assert_eq!(at(&form, &body, true, &excluded), None);
+        assert_eq!(at(&form, &field, true, &excluded), None);
         let json = req("POST", "/hook", &[("content-type", "application/json")]);
         let nested = format!("{{\"a\":{{\"note\":\"{key}\"}}}}");
-        assert_eq!(d.touched(&json, nested.as_bytes(), some), None);
+        assert_eq!(at(&json, &nested, true, &excluded), None);
         let p = req("GET", &format!("/hook?Note={key}"), &[("x-signature", key)]);
-        assert_eq!(d.touched(&p, b"", some), None);
+        assert_eq!(at(&p, "", true, &excluded), None);
         let other = format!("{{\"a\":{{\"other\":\"{key}\"}}}}");
-        assert_eq!(
-            d.touched(&json, other.as_bytes(), some),
-            Some(DecoyKind::Key)
-        );
+        assert_eq!(at(&json, &other, true, &excluded), Some(DecoyKind::Key));
     }
 
     #[test]
-    fn requests_a_browser_makes_for_a_page_are_recognised() {
-        let page = |headers: &[(&str, &str)]| made_for_a_page(&req("GET", "/", headers).headers);
-        // an image a comment embeds, a stylesheet, an iframe
-        assert_eq!(
-            page(&[
-                ("sec-fetch-site", "same-origin"),
-                ("sec-fetch-mode", "no-cors"),
-                ("sec-fetch-dest", "image")
-            ]),
-            Some("sec-fetch-site=same-origin")
+    fn the_key_counts_anywhere_in_json() {
+        let d = decoys();
+        let key = d.key.as_str();
+        let json = req(
+            "POST",
+            "/api/orders",
+            &[("content-type", "application/json")],
         );
-        for dest in ["image", "script", "style", "iframe", "font", "video"] {
-            let h = [("sec-fetch-site", "none"), ("sec-fetch-dest", dest)];
-            assert_eq!(page(&h), Some("sec-fetch-dest"), "{dest}");
-        }
-        // a link on another site, a redirect, a cross-site form post
-        assert_eq!(
-            page(&[
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate")
-            ]),
-            Some("sec-fetch-site=cross-site")
-        );
-        assert_eq!(
-            page(&[("Sec-Fetch-Site", "Same-Site")]),
-            Some("sec-fetch-site=same-site")
-        );
-        assert_eq!(page(&[("sec-fetch-site", "bogus")]), Some("sec-fetch-site"));
-        // a link clicked in an email or chat application: `none`, but user activation
-        assert_eq!(
-            page(&[
-                ("sec-fetch-site", "none"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "document"),
-                ("sec-fetch-user", "?1")
-            ]),
-            Some("sec-fetch-user")
-        );
-        // prefetches and prerenders (speculation rules, `<link rel=prefetch>`, Firefox)
-        for (h, v) in [
-            ("sec-purpose", "prefetch"),
-            ("sec-purpose", "prefetch;prerender"),
-            ("purpose", "prefetch"),
-            ("x-purpose", "preview"),
-            ("x-moz", "prefetch"),
+        for body in [
+            format!("{{\"api_key\":\"{key}\",\"limit\":10}}"),
+            format!("{{\"user\":\"bob\",\"token\":\"{key}\",\"limit\":10}}"),
+            format!("{{\"variables\":{{\"token\":\"{key}\"}},\"operationName\":\"x\"}}"),
+            format!("[\"{key}\",1,{{\"a\":[2,3]}}]"),
+            format!("[[{{\"a\":[\"x\",\"{key}\",\"y\"],\"b\":{{\"c\":1}}}}],{{\"d\":true}}]"),
+            format!("{{\"headers\":{{\"X-Api-Key\":\"{key}\",\"Accept\":\"*/*\"}}}}"),
+            format!("{{\"a\":{{\"b\":{{\"c\":\" {key} \"}},\"d\":null}},\"e\":[]}}"),
+            // read past by an application too: what came before a syntax error counts
+            format!("{{\"token\":\"{key}\",\"limit\":}}"),
+            format!("{{\"token\":\"{key}\""),
         ] {
-            assert_eq!(page(&[(h, v)]), Some("prefetch"), "{h}: {v}");
+            assert_eq!(
+                kind(&d, &json, body.as_bytes()),
+                Some(DecoyKind::Key),
+                "{body}"
+            );
         }
-        // browsers without Fetch Metadata: a cross-origin form post, an embedded image
-        assert_eq!(page(&[("origin", "https://evil.example")]), Some("origin"));
-        assert_eq!(page(&[("origin", "null")]), Some("origin"));
-        assert_eq!(
-            page(&[(
-                "accept",
-                "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
-            )]),
-            Some("accept")
-        );
-        assert_eq!(page(&[("accept", "text/css,*/*;q=0.1")]), Some("accept"));
-        // what a client that chose the request sends: curl, a script, an agent's HTTP tool,
-        // browser automation navigating, an extension
-        for h in [
-            &[][..],
-            &[("accept", "*/*"), ("user-agent", "curl/8.5.0")][..],
-            &[("accept", "text/html,application/xhtml+xml,*/*;q=0.8")][..],
-            &[
-                ("accept", "application/json"),
-                ("referer", "https://evil.example/"),
-            ][..],
-            &[
-                ("sec-fetch-site", "none"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "document"),
-            ][..],
-            &[
-                ("sec-fetch-site", "none"),
-                ("sec-fetch-dest", "empty"),
-                ("sec-fetch-user", "?0"),
-            ][..],
+        for body in [
+            format!("{{\"text\":\"see {key} here\",\"n\":1}}"),
+            format!("{{\"{key}\":1,\"n\":2}}"),
+            format!("[\"x\",1,{{\"a\":\"{key}x\"}}]"),
         ] {
-            assert_eq!(page(h), None, "{h:?}");
+            assert_eq!(kind(&d, &json, body.as_bytes()), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn comma_joined_header_values_and_where_the_key_came_from() {
+        let d = decoys();
+        let key = d.key.as_str();
+        let header =
+            |name: &str, v: &str| d.touched(&req("GET", "/", &[(name, v)]), b"", true, &[]);
+        let in_header = |t: Option<Touch>| t.map(|t| (t.kind, t.in_header));
+        for v in [
+            format!("{key}, {key}"),
+            format!("other, {key}"),
+            format!("\"{key}\",x"),
+        ] {
+            let found = in_header(header("x-api-key", &v));
+            assert_eq!(found, Some((DecoyKind::Key, true)), "{v}");
+        }
+        // a client's own code set these
+        for (name, v) in [
+            ("x-api-key", key.to_string()),
+            ("authorization", format!("Bearer {key}")),
+            ("authorization", key.to_string()),
+            ("x-auth", format!("Token token=\"{key}\"")),
+        ] {
+            let found = in_header(header(name, &v));
+            assert_eq!(found, Some((DecoyKind::Key, true)), "{name}: {v}");
+        }
+        // a browser sends cached Basic or Digest credentials by itself
+        let basic = encode_base64(format!("{key}:").as_bytes());
+        for v in [
+            format!("Basic {basic}"),
+            format!("Digest username=\"{key}\", realm=\"x\""),
+        ] {
+            let found = in_header(header("authorization", &v));
+            assert_eq!(found, Some((DecoyKind::Key, false)), "{v}");
+        }
+        // the target and the body aren't headers
+        let q = d.touched(&req("GET", &format!("/?k={key}"), &[]), b"", true, &[]);
+        assert_eq!(in_header(q), Some((DecoyKind::Key, false)));
+        // a comma inside a URL a proxy forwards is no list of keys
+        assert_eq!(header("x-forwarded-uri", &format!("/x?a=1,q={key}")), None);
+    }
+
+    #[test]
+    fn decoy_routes_match_whole_segments() {
+        let d = decoys();
+        for r in [&d.link, &d.endpoint, &d.robots[0], &d.robots[1]] {
+            let id = (r.split(['/', '-', '_']))
+                .find(|s| s.len() >= 8 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or_else(|| panic!("an id of 8 or more hex digits in {r}"));
+            assert!(id.len() <= 12, "{r}");
+            for hit in [
+                r.clone(),
+                format!("{r}/"),
+                format!("{r}/x.sql"),
+                format!("{r};jsessionid=1"),
+            ] {
+                assert!(kind(&d, &req("GET", &hit, &[]), b"").is_some(), "{hit}");
+            }
+            for miss in [format!("{r}7"), format!("{r}-old"), format!("{r}.bak")] {
+                assert_eq!(kind(&d, &req("GET", &miss, &[]), b""), None, "{miss}");
+            }
+        }
+        // longer ids for every deployment
+        for i in 0u8..40 {
+            let d = Decoys::derive(&[i; 16]);
+            for r in [&d.link, &d.endpoint, &d.robots[0], &d.robots[1]] {
+                let id = (r.split(['/', '-', '_'])).find(|s| {
+                    (8..=12).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+                assert!(id.is_some(), "{r}");
+            }
         }
     }
 
@@ -1590,11 +1647,24 @@ mod tests {
         assert_eq!((r.touch, r.logged), (Some(DecoyKind::Link), None));
         assert!(l.intel.lookup(ip).is_some());
         assert_eq!(l.decoy_marks.len(), 2, "subnet and account");
-        // a payload that isn't inspected (waf.exclude_paths, skip_waf): no key touch
+        // a payload that isn't inspected (waf.exclude_paths, skip_waf): no key touch in
+        // the target
         let other: IpAddr = "198.51.100.9".parse().unwrap();
-        let key = req("GET", "/", &[("x-api-key", d.key.as_str())]);
+        let key = req("GET", &format!("/hook?token={}", d.key), &[]);
         let r = check_at(&c, &l, other, other, &key, b"", false, now);
         assert_eq!((r.touch, r.logged), (None, None));
+        assert!(l.intel.lookup(other).is_none());
+        // a link previewer fetching a decoy link someone posted: logged
+        let slack = req(
+            "GET",
+            &d.link,
+            &[(
+                "user-agent",
+                "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+            )],
+        );
+        let r = check_at(&c, &l, other, other, &slack, b"", true, now);
+        assert_eq!(r.logged, Some((DecoyKind::Link, "previewer")));
         assert!(l.intel.lookup(other).is_none());
     }
 
@@ -1724,33 +1794,70 @@ mod tests {
     }
 
     #[test]
-    fn only_credentials_sent_on_purpose_mark_an_account() {
-        // a cookie and cached Basic credentials go with any request a browser makes,
-        // also one a third party causes; a bearer token or an API key header doesn't
+    fn cookie_and_basic_accounts_are_marked_only_when_the_client_sent_the_key() {
+        // a cookie and cached Basic credentials go with any request a browser makes, also
+        // one a third party causes; a bearer token or an API key header doesn't, and
+        // neither does a key in a request header no page can add without a preflight
         let c = compiled(
             "[[operations]]\nname = \"shop\"\npath = \"/shop\"\naccount = \"cookie:session\"\n[[operations]]\nname = \"intranet\"\npath = \"/intranet\"\naccount = \"header:authorization\"\n[[operations]]\nname = \"api\"\npath = \"/api\"\naccount = \"header:x-api-token\"\n",
         );
-        let l = learned(&c);
         let d = c.deception.as_ref().unwrap().decoys(&c.challenger);
         let now = Instant::now();
-        let ambient = [
-            ("cookie", "session=victim"),
-            ("authorization", "Basic dmljdGltOnB3"),
-        ];
-        for (i, h) in ambient.iter().enumerate() {
-            let ip: IpAddr = format!("192.0.2.{}", i + 1).parse().unwrap();
-            let r = check_at(&c, &l, ip, ip, &req("GET", &d.link, &[*h]), b"", true, now);
-            assert_eq!(r.touch, Some(DecoyKind::Link));
-        }
-        assert_eq!(l.decoy_marks.len(), 1, "only the subnet: {ambient:?}");
+        let key = d.key.as_str();
+        let basic_key = format!("Basic {}", encode_base64(format!("{key}:").as_bytes()));
+        let cookie = ("cookie", "session=attacker");
+        let basic = ("authorization", "Basic YXR0YWNrZXI6cHc=");
+        let accounts = |target: &str, headers: &[(&str, &str)]| {
+            let l = learned(&c);
+            let ip: IpAddr = "192.0.2.1".parse().unwrap();
+            let r = check_at(&c, &l, ip, ip, &req("GET", target, headers), b"", true, now);
+            assert!(r.touch.is_some(), "{target} {headers:?}");
+            l.decoy_marks.len() - 1 // without the subnet
+        };
+        // the hidden link (a third party can make a browser fetch it), the key in the
+        // query or in cached Basic credentials: no cookie or Basic account
+        assert_eq!(accounts(&d.link, &[cookie]), 0);
+        assert_eq!(accounts(&d.link, &[basic]), 0);
+        assert_eq!(accounts(&format!("/?k={key}"), &[cookie]), 0);
+        assert_eq!(accounts("/", &[cookie, ("authorization", &basic_key)]), 0);
+        // the key in a header the client's own code set: every account on the request
+        assert_eq!(accounts("/", &[cookie, ("x-api-key", key)]), 1);
+        // (the bearer header is an identity of its own here: `header:authorization`)
+        let bearer = format!("Bearer {key}");
+        assert_eq!(accounts("/", &[cookie, ("authorization", &bearer)]), 2);
+        assert_eq!(accounts("/", &[basic, ("x-api-key", key)]), 1);
+        // header tokens always
         for h in [
             ("authorization", "Bearer agent-token"),
             ("x-api-token", "agent-key"),
         ] {
-            let ip: IpAddr = "192.0.2.9".parse().unwrap();
-            check_at(&c, &l, ip, ip, &req("GET", &d.link, &[h]), b"", true, now);
+            assert_eq!(accounts(&d.link, &[h]), 1, "{h:?}");
         }
-        assert_eq!(l.decoy_marks.len(), 3, "the subnet and two accounts");
+        // a marked cookie account is blocked from anywhere
+        let l = learned(&c);
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        check_at(
+            &c,
+            &l,
+            ip,
+            ip,
+            &req("GET", "/", &[cookie, ("x-api-key", key)]),
+            b"",
+            true,
+            now,
+        );
+        let elsewhere: IpAddr = "198.51.100.1".parse().unwrap();
+        let r = check_at(
+            &c,
+            &l,
+            elsewhere,
+            elsewhere,
+            &req("GET", "/shop", &[cookie]),
+            b"",
+            true,
+            now,
+        );
+        assert!(r.mark.as_ref().is_some_and(|m| m.block), "{r:?}");
     }
 
     #[test]

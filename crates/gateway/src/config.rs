@@ -532,7 +532,7 @@ pub struct GeoConfig {
 /// an HTML comment, a honeypot form field and `Disallow:` lines in robots.txt. A touch is
 /// a trap hit: it bans the client IP and its account, and challenges its subnet (and,
 /// optionally, its fingerprint) for as long. A touch a browser makes for a page (Fetch
-/// Metadata) is only logged (see `policy::deception::made_for_a_page`).
+/// Metadata) is only logged (see `policy::browser::made_for_a_page`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeceptionConfig {

@@ -192,18 +192,19 @@ ban_secs = 3600
 # ---- Deception: decoys in HTML pages and robots.txt that people never see (a hidden link,
 # a comment with a fake internal endpoint and API key, a honeypot form field, Disallow:
 # lines). Touching one from curl, a script or an agent is a trap hit: the IP is banned for
-# [traps] ban_secs, its account too (a header token of [[operations]] / [[logins]], never a
-# cookie), and its /24 (IPv6 /64) is challenged for as long. A browser fetching a decoy for
-# a page (an embedded image, a prefetch, a clicked link: Fetch Metadata) is only logged,
-# because a third party can cause that. The key and the field are not looked for on
-# waf.exclude_paths and skip_waf routes. Only uncompressed pages get decoys. See
-# docs/GATEWAY.md.
+# [traps] ban_secs, its account too (a header token of [[operations]] / [[logins]]; a
+# cookie session only when the key came in a request header), and its /24 (IPv6 /64) is
+# challenged for as long. A browser fetching a decoy for a page (an embedded image, a
+# prefetch, a clicked link: Fetch Metadata, a foreign Referer, an old Safari) or a link
+# previewer is only logged, because a third party can cause that. The key in the body or
+# the target and the field are not looked for on waf.exclude_paths and skip_waf routes.
+# Only uncompressed pages get decoys. See docs/GATEWAY.md.
 [deception]
 enabled = false
 secret = ""                   # hex, ≥ 32 chars; empty = derived from the challenge key
                               # (set one of them when several instances serve one site)
 max_body_bytes = 524288       # larger (or slower than 1 s) pages are streamed unchanged
-ban_accounts = true           # header identifiers only (bearer tokens, API key headers)
+ban_accounts = true           # header tokens; cookies only with the key in a header
 challenge_subnet = true
 challenge_fingerprint = false # needs client_ip.fingerprint_header; shared by whole browser builds
 

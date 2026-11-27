@@ -357,32 +357,35 @@ Touching one is near-certain proof of an attacker, unless a browser did it for a
 enabled = true
 # secret = "…"              # hex, ≥ 32 characters; default: derived from the challenge key
 # max_body_bytes = 524288   # larger HTML pages are streamed unchanged
-# ban_accounts = true       # also ban the account ([[operations]] / [[logins]] header token)
+# ban_accounts = true       # also ban the account ([[operations]] / [[logins]] identities)
 # challenge_subnet = true   # challenge the client's /24 (IPv6 /64) for as long
 # challenge_fingerprint = false
 ```
 
 | Decoy | Where | A touch is |
 |---|---|---|
-| Hidden link to an admin-looking route (`/staff/reports/4f1c2a9e`) | before `</body>` of HTML pages | a request to it (any method, encoding or case) |
+| Hidden link to an admin-looking route (`/staff/reports/4f1c2a9e`) | before `</body>` of HTML pages | a request to it or below it, by whole path segments (any method, encoding or case; `/staff/reports/4f1c2a9e7` is another route) |
 | Comment naming an internal API endpoint and an API key (`<!-- internal endpoint /api/private/billing/7e3f01ab, auth: Bearer key_live_… -->`) | next to the link, before `</head>` or right after `<body>` (per deployment) | a request to the endpoint, or the key used as a value of its own (see below) |
 | Honeypot field (`<input name="website_2f9c" form="…" hidden …>`) | before `</form>` of same-origin POST forms | the field sent with a non-empty value (form, multipart, JSON or query) |
 | `Disallow:` lines: the two routes above and two more (`/backup-3f9a1c/`) | robots.txt | a request to any of them |
 
 **The key** counts only where a client that read the comment would put it: as a header's
-whole value (`X-Api-Key: <key>`), after a scheme (`Authorization: Bearer <key>`, `Token
-token="<key>"`), as the user or password of `Authorization: Basic`, as a query, form,
-multipart text or JSON string value, a path segment, or the whole body. Never as part of a
-longer text: a HAR file or a saved page sent to a support form, an editor saving the page's
+whole value (`X-Api-Key: <key>`, also one of several a proxy joined with commas), after a
+scheme (`Authorization: Bearer <key>`, `Token token="<key>"`), as the user or password of
+`Authorization: Basic`, as a query, form, multipart text or JSON string value (anywhere in
+the document), a path segment, or the whole body. Never as part of a longer text: a HAR file or a saved page sent to a support form, an editor saving the page's
 HTML, a quote of a post that shows the key. And never in `Cookie`, `Referer` or `Origin`,
 which a browser fills in by itself from what a page or another site chose (an attacker's
 page can send its own URL, key included, as the referrer; attribution scripts copy landing
 URLs and their parameters into cookies, which would then re-ban on every request).
 
-**Payload exemptions.** The key and the field are payload, so they are not looked for where
-the WAF doesn't inspect payloads: paths in `waf.exclude_paths` and requests a `skip_waf` rule
-matches (an upload route, a webhook, an editor), nor in fields named in
-`waf.exclude_params`. The decoy routes still count there, like traps.
+**Payload exemptions.** Where the WAF doesn't inspect payloads (paths in
+`waf.exclude_paths`, requests a `skip_waf` rule matches: an upload route, a webhook, an
+editor), the key isn't looked for in the target or the body, and neither is the field:
+that is where echoes of a page arrive. The key in a request header still counts there
+(`waf.exclude_paths = ["/api/"]` doesn't let `X-Api-Key: <key>` through), and so do the
+decoy routes, like traps. Names in `waf.exclude_params` are never looked at for the key or
+the field, wherever they appear.
 
 **Per deployment.** Every route, word, key and field name is derived with HMAC-SHA-256
 from `deception.secret`, or from the challenge key when it is empty, and so is some of their
@@ -417,18 +420,28 @@ headers, and a touch with any of these is **logged, never banned**:
 - `Sec-Fetch-Dest` of a subresource (`image`, `script`, `style`, `iframe`, …);
 - `Sec-Purpose`, `Purpose` or `X-Moz` of `prefetch` / `prerender` (speculation rules,
   `<link rel=prefetch>`, JavaScript prefetchers);
-- for browsers without Fetch Metadata (Safari before 16.4): an `Origin` header (a
-  cross-origin form post or fetch), or an `Accept` that asks for an image, media or a
-  stylesheet first.
+- for browsers without Fetch Metadata: an `Origin` header (a cross-origin form post or
+  fetch), an `Accept` that asks for an image, media or a stylesheet first, a `Referer`
+  from another host than the one asked (a link or a frame on another site; the port is
+  ignored), or a Safari or iOS user agent older than 16.4, the first WebKit with Fetch
+  Metadata (every browser and WebView on iOS uses the system's WebKit);
+- the user agent of a link previewer or mail link scanner, which fetches a URL someone
+  posted or mailed: Slack (`Slackbot`, `Slack-ImgProxy`), Microsoft Teams / Skype
+  (`SkypeUriPreview`, `MicrosoftPreview`) and Office (`ms-office`, `Microsoft Office`, also
+  its check of a link before opening it), Discord, Telegram, WhatsApp, LinkedIn,
+  Facebook (`facebookexternalhit`, `Facebot`; iMessage previews send that string too),
+  Twitter / X, Gmail's image proxy (`GoogleImageProxy`) and `Google-Safety`.
 
 What remains are clients that chose the request: curl, scripts, scanners and the HTTP tools
-of most agents (no Fetch Metadata), and `Sec-Fetch-Site: none` without user activation
-(browser automation navigating to a URL, an extension). Their touch is a trap hit.
+of most agents (no Fetch Metadata; a `Referer` from this same host, which crawling scanners
+send, changes nothing), and `Sec-Fetch-Site: none` without user activation (browser
+automation navigating to a URL, an extension). Their touch is a trap hit. Old Chrome and
+Firefox user agents are not taken as a sign, because scanners commonly send such strings.
 
 A logged touch is forwarded like any other request and leaves no ban or mark. It appears in
 the decision log (action `allow`, reason `trap-log:decoy:<kind> (<why>)`, e.g.
 `trap-log:decoy:link (sec-fetch-dest)`) and in
-`pattern_guard_decoy_touches_total{outcome="logged"}`. A client can send these headers to
+`pattern_guard_decoy_touches_total{result="logged"}`. A client can send these headers to
 walk past the decoys; that is the price of never banning a victim. Decoys are a bonus
 signal, and those touches stay visible.
 
@@ -436,15 +449,31 @@ signal, and those touches stay visible.
 `key`, `field`), and the client IP is banned at once for `[traps] ban_secs`, escalating like
 `[bans]` (ban reason `decoy <kind>` in `/bans`). For as long as that ban:
 
-- the **account** is banned too (blocked, layer `reputation`, reason
+- the **account** is banned too (blocked from every address, layer `reputation`, reason
   `gateway:decoy: account=<hash>`) when the request carried an identity that an
-  `[[operations]]` or `[[logins]]` entry reads from a **header** the client must send on
-  purpose (a bearer token, an API key header), hashed as that entry hashes it. Never from a
-  cookie or from cached Basic, Digest, Negotiate or NTLM credentials: a browser attaches
-  those to every request to the site by itself, also to one a third party makes it send,
-  and a browser without Fetch Metadata can't be told apart from a script. Identities from a
-  query, form or JSON field are never used either: anyone can type someone else's user
-  name there, and lock them out;
+  `[[operations]]` or `[[logins]]` entry reads from a header or a cookie, hashed as that
+  entry hashes it:
+  - a **header token** the client sends on purpose (a bearer token, an API key header):
+    always;
+  - a **cookie** or cached Basic, Digest, Negotiate or NTLM credentials: only when the key
+    came in a request header that only the client's own code sets (`X-Api-Key: <key>`,
+    `Authorization: Bearer <key>`). A page on another site can't add such a header
+    without a CORS preflight (and its request would carry `Origin` and Fetch Metadata), so
+    the client chose to send the key with its session. Any other touch (the hidden link,
+    the key in the query or the body, cached Basic credentials) leaves a cookie or Basic
+    session alone: a browser attaches those to every request to the site by itself, also
+    to one a third party makes it send, and a browser without Fetch Metadata can't always
+    be told apart from a script;
+  - never a query, form or JSON field: anyone can type someone else's user name there,
+    and lock them out.
+
+  A `header:` identity must be one that no client attaches by itself. A native app whose
+  HTTP layer adds `Authorization: Bearer` to every request to your host (also to image
+  URLs taken from user content), or a front proxy that derives `X-Forwarded-User`,
+  `X-Auth-Request-User` or `Cf-Access-Authenticated-User-Email` from a cookie, makes that
+  header as ambient as a cookie: a post with an image pointing at the hidden link would
+  ban each viewer's account. Don't name such headers in `[[operations]]` / `[[logins]]`,
+  or set `ban_accounts = false`;
 - the client's **subnet** (/24, IPv6 /64) is **challenged**, not blocked (reason
   `gateway:decoy: subnet …`): other people share it, and a person passes the challenge
   once. Not when the client is itself a trusted proxy, and not while `challenge.enabled =
@@ -516,11 +545,22 @@ gateway instead.
 - Search engines cache robots.txt for up to a day: right after you enable deception, a
   crawler that still has the old file may follow the hidden link. Enable it in detect mode
   first and look at `/bans` before switching to prevent mode.
-- A browser without Fetch Metadata (Safari before 16.4, Firefox before 90, Chrome before
-  76) that a third party makes open a decoy link (a link on another site, a redirect) looks
-  like a script: its IP is banned and its /24 challenged. Its account is not, because only
-  header tokens are. Images and form posts from such browsers are still recognised by
-  `Accept` and `Origin`.
+- A browser without Fetch Metadata whose user agent doesn't say so (Firefox before 90,
+  Chrome before 76) that a third party makes open a decoy link without a Referer (a
+  redirect, a link with `rel=noreferrer`) looks like a script: its IP is banned and its /24
+  challenged. Its cookie session is not. Images, stylesheets and form posts from such
+  browsers are still recognised by `Accept` and `Origin`.
+- Mail scanners that fetch links with a browser's user agent and no Fetch Metadata
+  (Proofpoint, Mimecast, Microsoft Safe Links detonation) look like scripts: a decoy link
+  mailed to a protected mailbox bans the scanner's address and challenges its /24, which
+  can break its scans of your real links. Put their ranges in `access.allow` if that
+  matters.
+- `Sec-Fetch-Site: none` without user activation still bans. Browsers send it, besides
+  automation, for some loads nobody clicked (unverified): a restored session or a
+  discarded mobile tab reloaded on return, an in-app WebView loading a tapped link, an
+  extension's background fetch. A logged touch is forwarded, so a decoy URL a person was
+  tricked into opening stays in their tabs and history, and such a reload asks for it
+  again.
 - A site stylesheet that overrides the `hidden` attribute (`a { display: inline }` beats
   `[hidden]`) makes the link visible. A person who clicks it is only logged (a click carries
   `Sec-Fetch-User`), but test your pages.
@@ -532,7 +572,7 @@ gateway instead.
   `access.allow`.
 
 Metrics: `pattern_guard_decoys_injected_total{response="html|robots_txt"}` and
-`pattern_guard_decoy_touches_total{decoy="…",outcome="banned|logged"}`; trap hits also count
+`pattern_guard_decoy_touches_total{decoy="…",result="banned|logged"}`; trap hits also count
 in `pattern_guard_blocked_total{layer="trap"}`.
 
 ## Protocol enforcement

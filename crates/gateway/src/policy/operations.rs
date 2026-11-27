@@ -287,24 +287,24 @@ impl Operations {
         self.ops.is_empty() && self.logins.is_empty()
     }
 
-    /// The accounts a request presents in a credential it must send on purpose: the
-    /// `header:` identifiers of every operation and login, whatever their route, each
-    /// hashed as its definition hashes it. Cookies and cached HTTP authentication (Basic,
-    /// Digest, Negotiate, NTLM) are left out, because a browser attaches them by itself,
-    /// also to a request a third party makes it send; query, form and JSON identifiers
-    /// too, because a client can put anyone's account name in them.
-    pub fn credential_accounts(&self, parts: &Parts) -> Vec<AccountKey> {
+    /// The accounts a request presents in a credential: the `header:` and `cookie:`
+    /// identifiers of every operation and login, whatever their route, each hashed as its
+    /// definition hashes it, and whether a browser attaches that credential by itself (a
+    /// cookie, cached Basic / Digest / Negotiate / NTLM credentials), also to a request a
+    /// third party makes it send. Query, form and JSON identifiers are left out, because a
+    /// client can put anyone's account name in them.
+    pub fn credential_accounts(&self, parts: &Parts) -> Vec<(AccountKey, bool)> {
         let ops = (self.ops.iter()).filter_map(|op| Some((op.id, &op.name, op.account.as_ref()?)));
         let logins = (self.logins.iter()).map(|l| (l.id, &l.name, &l.account));
-        let mut out: Vec<AccountKey> = Vec::new();
+        let mut out: Vec<(AccountKey, bool)> = Vec::new();
         for (definition, name, field) in ops.chain(logins) {
-            if let Some(v) = field.credential(parts) {
+            if let Some((v, ambient)) = field.credential(parts) {
                 let key = AccountKey {
                     definition,
                     hash: hash(name, &v),
                 };
-                if !out.contains(&key) {
-                    out.push(key);
+                if !out.iter().any(|(k, _)| *k == key) {
+                    out.push((key, ambient));
                 }
             }
         }

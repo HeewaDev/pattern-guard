@@ -1881,7 +1881,7 @@ async fn touching_a_decoy_bans_the_ip_and_account_and_challenges_the_subnet() {
     }
     let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
     assert!(
-        m.contains("pattern_guard_decoy_touches_total{decoy=\"link\",outcome=\"banned\"} 1"),
+        m.contains("pattern_guard_decoy_touches_total{decoy=\"link\",result=\"banned\"} 1"),
         "{m}"
     );
     assert!(
@@ -2090,6 +2090,41 @@ async fn a_decoy_a_browser_fetches_for_a_page_is_logged_and_bans_no_one() {
         let r = send(gw.addr, "GET", &path, h, "").await;
         assert_eq!(r.status, StatusCode::OK, "{path} {h:?}");
     }
+    // the link posted in Slack (its previewer fetches it), a link to it on another site
+    // opened in an old Safari (a Referer from that site), an old iPhone following a
+    // redirect to it (no Fetch Metadata, no Referer)
+    let host = gw.addr.to_string();
+    let previewed = [
+        ("x-forwarded-for", "203.0.113.65"),
+        (
+            "user-agent",
+            "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+        ),
+    ];
+    let referred_by = [
+        ("x-forwarded-for", "203.0.113.66"),
+        ("accept", "text/html"),
+        ("referer", "https://forum.example/thread/7"),
+    ];
+    let old_iphone = [
+        ("x-forwarded-for", "203.0.113.67"),
+        ("accept", "text/html"),
+        (
+            "user-agent",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 15_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6.6 Mobile/15E148 Safari/604.1",
+        ),
+    ];
+    for h in [&previewed[..], &referred_by[..], &old_iphone[..]] {
+        let r = send(gw.addr, "GET", &link, h, "").await;
+        // forwarded, or challenged by the behavioural engine (a new client on an odd
+        // path), never blocked
+        let challenged = r.body.contains("challenge_required") || r.body.contains("var N=\"");
+        assert!(
+            r.status == StatusCode::OK || challenged,
+            "{h:?}: {}",
+            r.body
+        );
+    }
     // the key in the Referer (`<meta name=referrer content=unsafe-url>` on the attacker's
     // page) and in a cookie an attribution script filled from the landing URL: nothing
     let referred = [
@@ -2115,13 +2150,13 @@ async fn a_decoy_a_browser_fetches_for_a_page_is_logged_and_bans_no_one() {
     // logged, so they stay visible
     let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
     for line in [
-        "pattern_guard_decoy_touches_total{decoy=\"link\",outcome=\"logged\"} 3",
-        "pattern_guard_decoy_touches_total{decoy=\"key\",outcome=\"logged\"} 1",
+        "pattern_guard_decoy_touches_total{decoy=\"link\",result=\"logged\"} 6",
+        "pattern_guard_decoy_touches_total{decoy=\"key\",result=\"logged\"} 1",
     ] {
         assert!(m.contains(line), "{line}: {m}");
     }
-    assert!(!m.contains("outcome=\"banned\""), "{m}");
-    let lines = log_lines(&log, 4).await;
+    assert!(!m.contains("result=\"banned\""), "{m}");
+    let lines = log_lines(&log, 7).await;
     let logged: Vec<(String, String)> = (lines.iter())
         .flat_map(|v| {
             let action = v["pattern_guard"]["action"].as_str().unwrap().to_string();
@@ -2132,7 +2167,7 @@ async fn a_decoy_a_browser_fetches_for_a_page_is_logged_and_bans_no_one() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    assert_eq!(logged.len(), 4, "{lines:?}");
+    assert_eq!(logged.len(), 7, "{lines:?}");
     // not blocked (the behavioural engine may still delay a new client)
     assert!(logged.iter().all(|(a, _)| a != "block"), "{logged:?}");
     for want in [
@@ -2140,23 +2175,35 @@ async fn a_decoy_a_browser_fetches_for_a_page_is_logged_and_bans_no_one() {
         "trap-log:decoy:key (sec-fetch-site=cross-site)",
         "trap-log:decoy:link (sec-fetch-user)",
         "trap-log:decoy:link (accept)",
+        "trap-log:decoy:link (previewer)",
+        "trap-log:decoy:link (referer)",
+        "trap-log:decoy:link (old-safari)",
     ] {
         assert!(logged.iter().any(|(_, r)| r == want), "{want}: {logged:?}");
     }
 
-    // the same link from curl or a script is a trap hit
+    // the same link from curl or a script is a trap hit, also with a Referer from this
+    // site (a crawling scanner's)
     let curl = [
         ("x-forwarded-for", "192.0.2.65"),
         ("accept", "*/*"),
         ("user-agent", "curl/8.5.0"),
     ];
-    let r = send(gw.addr, "GET", &link, &curl, "").await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let referer = format!("http://{host}/");
+    let crawler = [
+        ("x-forwarded-for", "192.0.2.66"),
+        ("referer", referer.as_str()),
+    ];
+    for h in [&curl[..], &crawler[..]] {
+        let r = send(gw.addr, "GET", &link, h, "").await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{h:?}");
+    }
     let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
     assert!(
         bans.contains("192.0.2.65") && bans.contains("decoy link"),
         "{bans}"
     );
+    assert!(bans.contains("192.0.2.66"), "{bans}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2224,7 +2271,8 @@ async fn the_key_in_an_upload_or_on_an_exempted_route_bans_no_one() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    // routes the operator exempted from payload inspection: a webhook, the editor
+    // routes the operator exempted from payload inspection: a webhook, the editor (in
+    // the body and the target)
     let hook = format!("token={key}&{field}=x");
     let r = send(
         gw.addr,
@@ -2235,18 +2283,17 @@ async fn the_key_in_an_upload_or_on_an_exempted_route_bans_no_one() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    let h = [
-        ("x-forwarded-for", "203.0.113.76"),
-        ("x-api-key", key.as_str()),
-    ];
-    let r = send(gw.addr, "GET", "/cms/edit", &h, "").await;
+    let edit = format!("/cms/edit?q={key}");
+    let h = [("x-forwarded-for", "203.0.113.76")];
+    let r = send(gw.addr, "GET", &edit, &h, "").await;
     assert_eq!(r.status, StatusCode::OK);
     let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
     assert!(!bans.contains("203.0.113.7"), "{bans}");
     let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
     assert!(!m.contains("pattern_guard_decoy_touches_total{"), "{m}");
 
-    // the key as a value of its own elsewhere: a client that read the comment
+    // the key as a value of its own elsewhere: a client that read the comment; first in
+    // a JSON body, too
     let r = send(
         gw.addr,
         "POST",
@@ -2256,11 +2303,57 @@ async fn the_key_in_an_upload_or_on_an_exempted_route_bans_no_one() {
     )
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let json = format!("{{\"api_key\":\"{key}\",\"limit\":10}}");
+    let api = from("192.0.2.78", "application/json");
+    let r = send(gw.addr, "POST", "/api/orders", &api, &json).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // ... and in a request header, also on the exempted routes
+    for (path, ip) in [
+        ("/hooks/billing", "192.0.2.79"),
+        ("/cms/edit", "192.0.2.80"),
+    ] {
+        let h = [("x-forwarded-for", ip), ("x-api-key", key.as_str())];
+        let r = send(gw.addr, "GET", path, &h, "").await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+    }
     let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
-    assert!(
-        bans.contains("192.0.2.77") && bans.contains("decoy key"),
-        "{bans}"
-    );
+    for ip in ["192.0.2.77", "192.0.2.78", "192.0.2.79", "192.0.2.80"] {
+        assert!(bans.contains(ip), "{ip}: {bans}");
+    }
+    assert_eq!(bans.matches("decoy key").count(), 4, "{bans}");
+}
+
+#[tokio::test]
+async fn a_cookie_session_is_banned_only_when_its_client_sent_the_key() {
+    let gw = decoy_gateway(
+        "[[operations]]\nname = \"cart\"\npath = \"/cart\"\naccount = \"cookie:session\"",
+    )
+    .await;
+    let home = send(gw.addr, "GET", "/", &html_from("198.51.100.1"), "").await;
+    let (link, _, key, _) = read_decoys(&home.body);
+    // a script that follows the hidden link with a session cookie: banned by IP only
+    // (a third party could have made a browser fetch that link)
+    let followed = [
+        ("x-forwarded-for", "192.0.2.90"),
+        ("cookie", "session=linked"),
+    ];
+    let r = send(gw.addr, "GET", &link, &followed, "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // one that sends the key in a header with its session: no page can add that header
+    // without a preflight, so the session is banned from every address
+    let sent = [
+        ("x-forwarded-for", "192.0.2.91"),
+        ("cookie", "session=sent-key"),
+        ("x-api-key", key.as_str()),
+    ];
+    let r = send(gw.addr, "GET", "/api/items", &sent, "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let elsewhere =
+        |session: &'static str| [("x-forwarded-for", "198.51.100.92"), ("cookie", session)];
+    let r = send(gw.addr, "GET", "/cart", &elsewhere("session=sent-key"), "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let r = send(gw.addr, "GET", "/cart", &elsewhere("session=linked"), "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }
 
 #[tokio::test]

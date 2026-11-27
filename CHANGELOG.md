@@ -64,21 +64,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none). Values, and some of their shape (path layout, key prefix and length, comment
   wording and place, attribute order), are derived per deployment with HMAC from
   `deception.secret` or the challenge key; they can't be listed, but a tool that knows the
-  markup they use can still spot them. A touch is a decoy route, the key used as a value of
-  its own (a header such as `X-Api-Key` or `Authorization: Bearer`, Basic credentials, a
-  query, form, multipart text or JSON value, a path segment, the whole body; never inside a
-  longer text such as an uploaded HAR file or an editor's HTML, never in `Cookie`, `Referer`
-  or `Origin`), or a filled field; the key and the field are not looked for on
-  `waf.exclude_paths` and `skip_waf` routes nor in `waf.exclude_params` names. A touch a
-  browser makes for a page (Fetch Metadata: `Sec-Fetch-Site` other than `none`,
-  `Sec-Fetch-User: ?1`, a subresource `Sec-Fetch-Dest`, a prefetch; `Origin` or an image /
-  stylesheet `Accept` from browsers without it), which a third party can cause with an
-  embedded image or a link, is only logged (reason `trap-log:decoy:<kind> (<why>)`, action
-  allow). Any other touch is a trap hit, layer `trap`, reason `trap:decoy:<kind>`: the IP is
-  banned (also recorded in detect mode), and for as long the account is banned when a
-  `[[operations]]` / `[[logins]]` header identifier names it (a bearer token or API key
-  header; never a cookie or cached Basic / Digest / Negotiate / NTLM credentials, which
-  browsers attach by themselves), the /24 (IPv6 /64) is challenged and, opt-in, the
+  markup they use can still spot them. A touch is a decoy route (by whole path segments),
+  the key used as a value of its own (a header such as `X-Api-Key` or `Authorization:
+  Bearer`, also comma-joined, Basic credentials, a query, form, multipart text or JSON value
+  anywhere in the document, a path segment, the whole body; never inside a longer text
+  such as an uploaded HAR file or an editor's HTML, never in `Cookie`, `Referer` or
+  `Origin`), or a filled field; on `waf.exclude_paths` and `skip_waf` routes the key is
+  looked for in request headers only, and `waf.exclude_params` names are never looked at.
+  A touch a browser makes for a page, or a link previewer for a posted link
+  (`policy::browser::made_for_a_page`: Fetch Metadata with `Sec-Fetch-Site` other than
+  `none`, `Sec-Fetch-User: ?1`, a subresource `Sec-Fetch-Dest` or a prefetch; `Origin`, an
+  image / stylesheet `Accept`, a `Referer` from another host or a Safari / iOS user agent
+  before 16.4 from browsers without it; the user agents of Slack, Teams / Skype, Office,
+  Discord, Telegram, WhatsApp, LinkedIn, Facebook / iMessage, Twitter / X, Gmail's image
+  proxy and Google-Safety), which a third party can cause, is only logged (reason
+  `trap-log:decoy:<kind> (<why>)`, action allow). Any other touch is a trap hit, layer
+  `trap`, reason `trap:decoy:<kind>`: the IP is banned (also recorded in detect mode), and
+  for as long the account is banned when a `[[operations]]` / `[[logins]]` identity names
+  it (a header token always; a cookie or cached Basic / Digest / Negotiate / NTLM
+  credentials only when the key came in a request header the client's own code set, which
+  no page on another site can add without a preflight), the /24 (IPv6 /64) is challenged
+  and, opt-in, the
   `client_ip.fingerprint_header` value from a trusted proxy too (reasons
   `gateway:decoy: …`, layer `reputation`). Injection skips compressed, partial, large
   (`max_body_bytes`, default 512 KiB) or slow (1 s) responses, downloads and
@@ -91,8 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and restored with the bans (hashes only), and a generated challenge key is saved
   whenever the decoys derive from it (also with challenges off), so they stay the same
   across restarts. New metrics `pattern_guard_decoys_injected_total{response}` and
-  `pattern_guard_decoy_touches_total{decoy,outcome}` (`banned` / `logged`); new library API
-  `Operations::credential_accounts`, `deception::made_for_a_page`,
+  `pattern_guard_decoy_touches_total{decoy,result}` (`banned` / `logged`); new library API
+  `Operations::credential_accounts`, `policy::browser::made_for_a_page`,
   `Challenger::derive` and `Marks::export` / `Marks::restore`. Red-team harness: new `agent` and `agent-rotating` scenarios (an
   attacker that reads robots.txt, links, comments and forms like an autonomous agent and
   solves proof-of-work), an orders operation keyed by the customer's token, and decoys on in

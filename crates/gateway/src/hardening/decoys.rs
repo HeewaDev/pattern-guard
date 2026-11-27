@@ -28,7 +28,7 @@
 //!   (`<script type="speculationrules">` or a `Speculation-Rules` header): eager rules
 //!   make the browser prefetch or prerender every matching link, the hidden one too.
 //!   Such requests carry Fetch Metadata and would only be logged (see
-//!   `policy::deception::made_for_a_page`), but a page full of them hides real touches.
+//!   `policy::browser::made_for_a_page`), but a page full of them hides real touches.
 //!   In Astro pages the link gets `data-astro-prefetch="false"`, which Astro's
 //!   `prefetchAll` honours (it prefetches every link on load);
 //! * only complete bodies: a response is buffered until it ends, at most

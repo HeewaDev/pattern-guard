@@ -44,6 +44,17 @@ impl<'a> PathView<'a> {
         starts_with_ci(self.raw, prefix) || starts_with_ci(&self.canonical, prefix)
     }
 
+    /// Protection: either view is `route` or lies below it, by whole segments (`/a/b`
+    /// covers `/a/b`, `/a/b/c` and `/a/b;x`, not `/a/bc`), ignoring ASCII case.
+    pub fn protects_route(&self, route: &str) -> bool {
+        let route = route.trim_end_matches('/');
+        let at = |p: &str| {
+            starts_with_ci(p, route)
+                && matches!(p.as_bytes().get(route.len()), None | Some(b'/' | b';'))
+        };
+        at(self.raw) || at(&self.canonical)
+    }
+
     /// Exemption: both views start with `prefix`, exactly.
     pub fn exempts_prefix(&self, prefix: &str) -> bool {
         self.raw.starts_with(prefix) && self.canonical.starts_with(prefix)
@@ -151,6 +162,30 @@ fn hex(c: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_match_whole_segments() {
+        for p in [
+            "/staff/reports",
+            "/staff/reports/",
+            "/staff/reports/x.sql",
+            "/STAFF/Reports",
+            "/staff/reports;jsessionid=1",
+            "/staff/%72eports",
+            "/x/../staff/reports",
+        ] {
+            assert!(PathView::new(p).protects_route("/staff/reports"), "{p}");
+            assert!(PathView::new(p).protects_route("/staff/reports/"), "{p}");
+        }
+        for p in [
+            "/staff/reportsx",
+            "/staff/reports-old",
+            "/staff/report",
+            "/staff",
+        ] {
+            assert!(!PathView::new(p).protects_route("/staff/reports"), "{p}");
+        }
+    }
 
     #[test]
     fn canonical_paths() {

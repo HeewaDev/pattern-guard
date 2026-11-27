@@ -20,6 +20,9 @@ use sha2::{Digest, Sha256};
 use crate::policy::path::PathView;
 use crate::util::form_decode;
 
+/// `Authorization` schemes whose credentials a browser keeps and sends by itself.
+pub(super) const AMBIENT_AUTH: &[&str] = &["basic", "digest", "negotiate", "ntlm"];
+
 /// Where an identifier comes from.
 #[derive(Debug, Clone)]
 pub(super) enum Field {
@@ -57,24 +60,28 @@ impl Field {
         }
     }
 
-    /// The value of a credential the client must present on purpose: a `header:`
-    /// identifier (a bearer token, an API key header). `None` for what a browser attaches
-    /// by itself to any request to the site, also to one a third party makes it send: a
-    /// cookie, and `Authorization` with cached Basic, Digest, Negotiate or NTLM
-    /// credentials. `None` too for query, form and JSON identifiers, in which a client can
-    /// name anyone's account.
-    pub(super) fn credential(&self, parts: &Parts) -> Option<String> {
-        match self {
-            Field::Header(h) if h != "cookie" => {
-                let v = self.extract(parts, &Body::new(&[], parts, Vec::new()))?;
+    /// The value of a credential identifier (`header:` or `cookie:`), and whether a
+    /// browser attaches it by itself to any request to the site, also to one a third party
+    /// makes it send (`true`: a cookie, or `Authorization` with cached Basic, Digest,
+    /// Negotiate or NTLM credentials; `false`: a bearer token, an API key header). `None`
+    /// for query, form and JSON identifiers, in which a client can name anyone's account.
+    pub(super) fn credential(&self, parts: &Parts) -> Option<(String, bool)> {
+        let ambient = |v: &str| match self {
+            Field::Cookie(_) => true,
+            Field::Header(h) if h == "cookie" => true,
+            Field::Header(h) if h == "authorization" || h == "proxy-authorization" => {
                 let scheme = v.split_ascii_whitespace().next().unwrap_or("");
-                let ambient = (h == "authorization" || h == "proxy-authorization")
-                    && ["basic", "digest", "negotiate", "ntlm"]
-                        .iter()
-                        .any(|s| scheme.eq_ignore_ascii_case(s));
-                (!ambient).then_some(v)
+                AMBIENT_AUTH.iter().any(|s| scheme.eq_ignore_ascii_case(s))
             }
-            _ => None,
+            _ => false,
+        };
+        match self {
+            Field::Header(_) | Field::Cookie(_) => {
+                let v = self.extract(parts, &Body::new(&[], parts, Vec::new()))?;
+                let ambient = ambient(&v);
+                Some((v, ambient))
+            }
+            Field::Query(_) | Field::Form(_) | Field::Json(_) => None,
         }
     }
 
