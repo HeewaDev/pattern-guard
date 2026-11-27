@@ -33,6 +33,7 @@ use crate::geo::{GeoDb, GeoPolicy};
 use crate::hardening::classify::Classifier;
 use crate::hardening::headers::SecurityHeaders;
 use crate::hardening::leaks::LeakInspector;
+use crate::hardening::origin_auth::OriginAuth;
 use crate::identity::Identity;
 use crate::intel::IntelStore;
 use crate::intel::tasks::IntelTasks;
@@ -105,6 +106,9 @@ pub struct Compiled {
     pub protocol: Protocol,
     pub security_headers: SecurityHeaders,
     pub leaks: Option<LeakInspector>,
+    /// The secret header for the upstream (`[origin_auth]`); `secret_env` is read when
+    /// the snapshot is compiled.
+    pub origin_auth: Option<OriginAuth>,
     pub geo_db: Option<GeoDb>,
     pub geo_policy: GeoPolicy,
     /// `[deception]`; `None` when off.
@@ -159,6 +163,7 @@ impl Compiled {
             protocol: Protocol::new(cfg.protocol.clone()),
             security_headers: SecurityHeaders::new(&cfg.response_headers)?,
             leaks: LeakInspector::new(&cfg.response_inspection),
+            origin_auth: OriginAuth::new(&cfg.origin_auth)?,
             geo_db,
             geo_policy: GeoPolicy::new(&cfg.geo),
             deception: Deception::compile(&cfg.deception),

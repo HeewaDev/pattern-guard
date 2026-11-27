@@ -257,6 +257,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Red-team harness**: the demo shop issues HS256 JWTs and serves order lists (paged),
   creates and wishlists; the harness reports when `[bola]` first flagged the attacker,
   and `redteam --benign-bola` measures its false signals on benign customers.
+- **Origin authentication** (`[origin_auth]`): a secret header (default `x-origin-auth`,
+  secret from `secret_env` or `secret`, at least 32 characters) on every request the
+  gateway forwards, so the application can refuse requests that went around the gateway.
+  A client's copy is replaced; the header is removed from responses. Off by default. It
+  applies on a reload; a missing `secret_env` variable stops start-up or refuses the reload.
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit
   now sets `ExecReload`), or with `pattern_guard_gateway::reload` / `reload_from_path`.
   The whole config, the engine config and its model are validated and compiled before

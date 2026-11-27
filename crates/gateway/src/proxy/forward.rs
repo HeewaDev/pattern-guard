@@ -174,6 +174,11 @@ pub(super) async fn forward_to(
             }
         }
     }
+    // the origin secret goes to the application, never to the shadow sandbox
+    let to_upstream = scheme == &c.upstream_scheme && authority == &c.upstream_authority;
+    if let (Some(a), true) = (&c.origin_auth, to_upstream) {
+        a.apply(&mut headers);
+    }
     let mut req = Request::new(Full::new(body));
     *req.method_mut() = parts.method;
     *req.uri_mut() = uri;
@@ -185,6 +190,9 @@ pub(super) async fn forward_to(
             let status = resp.status().as_u16();
             let (mut rp, b) = resp.into_parts();
             strip_hop_by_hop(&mut rp.headers);
+            if let Some(a) = &c.origin_auth {
+                a.strip(&mut rp.headers);
+            }
             c.security_headers.apply(&mut rp.headers);
             let sample = sample.filter(|_| Sample::wants(&rp.headers));
             let (resp, status, leak) =
