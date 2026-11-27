@@ -35,6 +35,7 @@ use crate::challenge::VERIFY_PATH;
 use crate::config::{LimitAction, Mode, OperationAction, RuleAction};
 use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
+use crate::policy::browser::made_for_a_page;
 use crate::policy::path::PathView;
 use crate::state::{Compiled, State};
 use crate::util::header_str;
@@ -119,7 +120,11 @@ pub async fn handle(
         .check(&state.learned.operations, ip, &parts, &body);
     let violation = c.protocol.check(&parts);
     let trap = c.bans.trap(parts.uri.path()).map(str::to_string);
-    if let Some(t) = &trap {
+    // A browser fetching a trap path for a page (`<img src=/wp-login.php>` in a comment)
+    // or a previewer fetching a posted link may do so for someone else: logged, not
+    // banned (as for decoys).
+    let trap_logged = trap.as_ref().and_then(|_| made_for_a_page(&parts));
+    if let (Some(t), None) = (&trap, trap_logged) {
         c.bans.ban_now(
             &state.learned.offenders,
             ip,
@@ -229,8 +234,15 @@ pub async fn handle(
             }),
         );
     }
-    if let Some(t) = &trap {
-        verdict.raise(Signal::new(Action::Block, Layer::Trap, format!("trap:{t}")));
+    match (&trap, trap_logged) {
+        (Some(t), None) => {
+            verdict.raise(Signal::new(Action::Block, Layer::Trap, format!("trap:{t}")));
+        }
+        (Some(t), Some(why)) => {
+            let reason = format!("trap-log:{t} ({why})");
+            verdict.raise(Signal::new(Action::Allow, Layer::Trap, reason));
+        }
+        (None, _) => {}
     }
     if let Some(k) = decoy.touch {
         let reason = format!("trap:decoy:{}", k.as_str());
@@ -542,6 +554,7 @@ pub async fn handle(
         || !findings.is_empty()
         || !rule.logged.is_empty()
         || decoy.logged.is_some()
+        || trap_logged.is_some()
         || c.cfg.log.include_allowed
     {
         log_decision(&state, &parts, &ctx, status);

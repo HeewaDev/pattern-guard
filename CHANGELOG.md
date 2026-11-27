@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Honeypot traps** (`[traps]`): a hit that a browser made for a page or a link
+  previewer fetched is logged, not banned, as for `[deception]` decoys
+  (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, an image / stylesheet
+  `Accept`, a `Referer` from another host, Safari / iOS before 16.4, previewer user agents).
+  Before, an `<img src=/wp-login.php>` in a comment banned every viewer's IP. Such a hit
+  is forwarded, with the reason `trap-log:<prefix> (<why>)` (action allow) in the decision
+  log; scanners and scripts are banned as before. A scanner that sends the same signs
+  walks past the trap. No config change.
+
 - **Engine API** (`pattern-guard`): `Guard::config()` and `Guard::model()` return
   `Arc<Config>` / `Arc<Model>` instead of references, because a reload can replace them
   while the guard is in use. Field access (`guard.model().description`) is unchanged;

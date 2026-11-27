@@ -92,7 +92,7 @@ its payloads are not from the hold-out lists.
 | WAF corpus | `crates/waf/tests/corpus.rs` | Real-world attacks and tricky benign values; the benign side must stay at 0 blocks |
 | Engine behaviour | `crates/engine/tests/adaptive.rs` | Scenarios against the built-in model (browsers stay allowed, abusers are caught) |
 | CLI | `crates/cli/tests/cli_integration.rs` | Spawns the real `pattern-guard` binary |
-| Gateway end-to-end | `crates/gateway/tests/e2e.rs` | A real upstream (and a small website for `[deception]`), a mock CrowdSec LAPI and the gateway over TCP on `127.0.0.1:0`; 38 tests, one or more per feature area (WAF, multipart, operations and logins, exclusions, trusted proxies, proof-of-work round trip, CrowdSec, Suricata, detect mode, admin, rules, rate limits, bans and traps, protocol, headers, data leaks, geo, encoded paths, challenged form posts, reload, deception, block responses) |
+| Gateway end-to-end | `crates/gateway/tests/e2e.rs` | A real upstream (and a small website for `[deception]`), a mock CrowdSec LAPI and the gateway over TCP on `127.0.0.1:0`; 39 tests, one or more per feature area (WAF, multipart, operations and logins, exclusions, trusted proxies, proof-of-work round trip, CrowdSec, Suricata, detect mode, admin, rules, rate limits, bans and traps, protocol, headers, data leaks, geo, encoded paths, challenged form posts, reload, deception, block responses) |
 | Doc tests | `engine/src/lib.rs` | `no_run` usage example |
 
 ## Benchmarks and examples

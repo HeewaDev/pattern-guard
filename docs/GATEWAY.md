@@ -340,7 +340,12 @@ get 403 `challenge_required`.
 - `[bans]` (on by default): `threshold` enforced blocks within `window_secs` ban the IP for
   `ban_secs`. Each repeat ban lasts `escalation`× longer, up to `max_ban_secs`.
 - `[traps]`: path prefixes your site never serves, e.g. `/wp-login.php` on a
-  non-WordPress site. One request to a trap bans the client for `traps.ban_secs`.
+  non-WordPress site. One request to a trap bans the client for `traps.ban_secs`, unless a
+  browser made it for a page or a link previewer fetched it (the signs in
+  [Who touched it](#who-touched-it)): a third party can make that happen to anyone (an
+  `<img src=/wp-login.php>` in a comment is fetched by every viewer's browser). Such a hit
+  is forwarded and logged (action `allow`, reason `trap-log:<prefix> (<why>)`), and bans
+  nobody. A scanner sending those signs walks past the trap; it still shows in the log.
 - Bans live in the reputation store as source `gateway:ban`, so they are enforced, expire
   on their own, and are logged like CrowdSec decisions.
 - On the admin port: `GET /bans` lists bans and `POST /bans/unban?ip=…` lifts one.

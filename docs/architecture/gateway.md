@@ -146,7 +146,7 @@ The stages below are in code order.
 | 4 | Body | `server::read_body`, frame by frame, up to `max_body_bytes` (default 10 MiB): a `Content-Length` over it → **413** up front; less than `body_min_bytes_per_sec` × `body_read_timeout_secs` per period (30 KiB per 30 s by default) → **408**; over the global `max_buffered_body_bytes` budget (256 MiB, reserved as frames arrive, released when the request ends) → **503** + `Retry-After`; broken framing or a disconnect → **400**. Requests in flight per resolved client IP are capped first (`max_requests_in_flight_per_ip`, 256 → **429**, allow list exempt) |
 | 5 | Allow list | `access.allow` → forward immediately: no ML, WAF, operations or logging |
 | 6 | Rules | Country lookup (if a GeoDb is loaded), then `rules.evaluate`. The first terminal rule wins, `log` rules accumulate, `skip_waf` sets a flag. A terminal `allow` → forward immediately |
-| 7 | Gatekeeper checks | `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away. `deception::check` looks up the marks of earlier decoy touches (subnet, fingerprint, account) and whether this request touches a decoy (the key in headers always; in the target and body, and the honeypot field, only where payloads are inspected: not on `exclude_paths` or `skip_waf`). A touch a browser made for a page or a previewer fetched (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, a subresource `Accept`, a foreign `Referer`, an old Safari, a previewer's user agent) is only logged; any other calls `bans.ban_now` and marks the subnet, fingerprint and accounts (header tokens; cookie and Basic sessions only when the key came in a request header) |
+| 7 | Gatekeeper checks | `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away, unless `made_for_a_page` says a browser made it for a page or a previewer fetched it (then it is only logged). `deception::check` looks up the marks of earlier decoy touches (subnet, fingerprint, account) and whether this request touches a decoy (the key in headers always; in the target and body, and the honeypot field, only where payloads are inspected: not on `exclude_paths` or `skip_waf`). A touch a browser made for a page or a previewer fetched (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, a subresource `Accept`, a foreign `Referer`, an old Safari, a previewer's user agent) is only logged; any other calls `bans.ban_now` and marks the subnet, fingerprint and accounts (header tokens; cookie and Basic sessions only when the key came in a request header) |
 | 8 | Behavioural ML | `guard.assess(event)` with actor `ip:<addr>`, method, path + query, server time, IP, UA and fingerprint header. **This runs on every request from here on**, including ones blocked below |
 | 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect` over path, query, headers, cookies and the first `inspect_body_bytes` (64 KiB) of the body. Findings below `log_score` (4) or on an `exclude_params` name are dropped |
 | 10 | Reputation | `intel.lookup(ip)` (the strongest live entry) and `access.deny` |
@@ -158,7 +158,7 @@ The stages below are in code order.
 | 16 | Settle | `op_ticket.complete(status)`, `guard.observe_response(status)`, `inventory.record`, decision log |
 
 A request is logged when it was mitigated or would have been, had WAF findings, matched a
-`log` rule, touched a decoy, leaked data, or when `log.include_allowed` is on.
+`log` rule, touched a decoy or a trap, leaked data, or when `log.include_allowed` is on.
 
 ### Fusion
 
@@ -173,7 +173,7 @@ therefore the tie-break order, is:
 |---|---|---|---|
 | 1 | `deny_list` | Block | `deny_list` |
 | 2 | `protocol` | Block | `protocol:<reason>` |
-| 3 | `trap` | Block, Allow (log) | `trap:<prefix>`, `trap:decoy:<kind>`; `trap-log:decoy:<kind> (<why>)` for a touch a browser made for a page |
+| 3 | `trap` | Block, Allow (log) | `trap:<prefix>`, `trap:decoy:<kind>`; `trap-log:<prefix> (<why>)` and `trap-log:decoy:<kind> (<why>)` for a hit a browser made for a page |
 | 4 | `rule` (terminal) | Block, Challenge, Delay | `rule:<name>` |
 | 5 | `geo` | Block, Challenge | `geo:<CC>` |
 | 6 | `rate_limit` | Block, Challenge, Delay | `rate_limit:<name>` |
@@ -196,7 +196,7 @@ The engine's `Warn` maps to Allow. The `data_leak` layer is raised later, on the
 | **Allow** | Forward | the upstream status |
 
 **Detect mode** computes everything, logs `would-mitigate`, and forwards every request.
-Side effects that remain in detect mode: trap hits and decoy touches (not the logged ones) still create ban entries and marks (they appear
+Side effects that remain in detect mode: trap hits and decoy touches (not the logged ones a browser made) still create ban entries and marks (they appear
 in `/bans` and as `reputation` reasons, but are not enforced). Repeat-offender bans and
 leak blocking happen only in prevent mode.
 

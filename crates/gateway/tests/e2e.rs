@@ -837,6 +837,67 @@ async fn repeat_offenders_and_trap_visitors_get_banned() {
 }
 
 #[tokio::test]
+async fn a_trap_a_browser_fetches_for_a_page_is_logged_not_banned() {
+    let dir = std::env::temp_dir().join(format!("pg_gw_trap_page_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("decisions.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let gw = start_gateway(&format!(
+        "[traps]\npaths = [\"/wp-login.php\"]\n[log]\ndecisions = \"{}\"",
+        log.display()
+    ))
+    .await;
+    // `<img src=/wp-login.php>` in a comment: every viewer's browser fetches it; the
+    // path posted in a chat, fetched by its previewer
+    let image = [
+        ("x-forwarded-for", "203.0.113.55"),
+        ("sec-fetch-site", "same-origin"),
+        ("sec-fetch-dest", "image"),
+    ];
+    let preview = [
+        ("x-forwarded-for", "203.0.113.56"),
+        (
+            "user-agent",
+            "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)",
+        ),
+    ];
+    // forwarded, or challenged by the behavioural engine (a new client on a probe path),
+    // never blocked
+    let not_blocked =
+        |r: &Resp| r.status == StatusCode::OK || r.body.contains("challenge_required");
+    for h in [&image[..], &preview[..]] {
+        let r = send(gw.addr, "GET", "/wp-login.php", h, "").await;
+        assert!(not_blocked(&r), "{h:?}: {}", r.body);
+        let ip = h[0];
+        let r = send(gw.addr, "GET", "/shop", &[ip], "").await;
+        assert!(not_blocked(&r), "not banned: {h:?}: {}", r.body);
+    }
+    let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
+    assert!(!bans.contains("203.0.113.5"), "{bans}");
+    let lines = log_lines(&log, 2).await;
+    let reasons: Vec<&str> = (lines.iter())
+        .flat_map(|v| v["pattern_guard"]["reasons"].as_array().unwrap().iter())
+        .filter_map(|r| r.as_str())
+        .collect();
+    for want in [
+        "trap-log:/wp-login.php (sec-fetch-site=same-origin)",
+        "trap-log:/wp-login.php (previewer)",
+    ] {
+        assert!(reasons.contains(&want), "{want}: {reasons:?}");
+    }
+    // a scanner probing the path is banned at once, as before
+    let probe = [
+        ("x-forwarded-for", "192.0.2.57"),
+        ("user-agent", "curl/8.5.0"),
+    ];
+    let r = send(gw.addr, "GET", "/wp-login.php", &probe, "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
+    assert!(bans.contains("192.0.2.57"), "{bans}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn protocol_enforcement_uses_the_right_status_codes() {
     let gw = start_gateway(
         "[protocol]\nmax_url_bytes = 200\nrestricted_extensions = [\".bak\", \".sql\"]\n",
