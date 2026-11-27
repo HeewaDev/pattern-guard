@@ -49,7 +49,7 @@ use hyper::{Method, Response};
 
 use super::fields::{Body as Fields, Field};
 use crate::config::{BolaAction, BolaConfig, BolaEndpointConfig, Sensitivity};
-use crate::identity::User;
+use crate::identity::{Claim, User};
 use crate::observability::metrics::Metrics;
 use crate::policy::path::PathView;
 use crate::proxy::Body;
@@ -300,9 +300,9 @@ pub struct Ticket<'a> {
     /// make the user one of the object's sharers.
     no_sharer: bool,
     /// The access counted as unowned (taken back if the answer names the user), and the
-    /// user's claim hash.
+    /// user's claim.
     counted: Option<Counted>,
-    claim: u64,
+    claim: Option<Claim>,
 }
 
 impl Bola {
@@ -363,7 +363,7 @@ impl Bola {
             access: None,
             no_sharer: false,
             counted: None,
-            claim: 0,
+            claim: None,
         };
         let Some(User { hash: user, claim }) = user.filter(|_| self.active()) else {
             return (None, ticket);
@@ -575,9 +575,7 @@ impl Ticket<'_> {
             state: state.clone(),
             user,
             limits,
-            vouch: (self.counted)
-                .filter(|_| self.claim != 0)
-                .map(|c| (self.claim, c)),
+            vouch: self.claim.zip(self.counted),
         };
         let max = self.bola.max_response_bytes;
         resp.map(|b| http_body_util::BodyExt::boxed(learn::Tee::new(b, max, sink)))

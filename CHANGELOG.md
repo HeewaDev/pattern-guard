@@ -211,7 +211,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per request). Only a verified token gives an identity: anything else is handled by its
   IP as before. The user is a 64-bit SHA-256 hash of issuer and `user_claim` (`sub`),
   logged as the new decision-log field `pattern_guard.user`; tokens and claims are never
-  stored or logged. Verifications are cached per token (16 384). New metric
+  stored or logged. `[bola]` also gets the claim's hash bound to its issuer, only when
+  every token comes from one issuer (`issuer` set, or the keys from one place).
+  Verifications are cached per token (16 384). New metric
   `pattern_guard_identity_tokens_total{result="verified|invalid|expired|claims"}`.
   `engine_actor = true` makes the behavioural engine's actor `user:<hash>`. New
   dependency: `ring` 0.17 (RS256 / ES256 verification; Apache-2.0 AND ISC).

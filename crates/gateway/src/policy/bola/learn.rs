@@ -30,6 +30,7 @@ use hyper::body::{Frame, SizeHint};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use super::store::{Counted, Limits};
+use crate::identity::Claim;
 use crate::proxy::Body;
 use crate::state::State;
 
@@ -151,20 +152,20 @@ const OWNER_DEPTH: usize = 2;
 pub struct Scan {
     /// The id hashes (see the module docs).
     pub ids: Vec<u64>,
-    /// An owner field holds the value whose hash is the user's `claim`.
+    /// An owner field holds the user's claim.
     pub names_user: bool,
 }
 
-/// The id hashes in a JSON document, and (with a `claim`, not 0) whether it names the
-/// user as an owner (see the module docs).
-pub fn scan(text: &[u8], claim: u64) -> Scan {
+/// The id hashes in a JSON document, and (with a `claim`) whether it names the user as
+/// an owner (see the module docs).
+pub fn scan(text: &[u8], claim: Option<Claim>) -> Scan {
     let mut out = Scan::default();
     let mut de = serde_json::Deserializer::from_slice(text);
     let _ = Walk {
         depth: 0,
         take: Take::No,
         owner: false,
-        shallow: claim != 0,
+        shallow: claim.is_some(),
         claim,
         out: &mut out,
     }
@@ -174,7 +175,7 @@ pub fn scan(text: &[u8], claim: u64) -> Scan {
 
 /// The id hashes in a JSON document.
 pub fn json_ids(text: &[u8]) -> Vec<u64> {
-    scan(text, 0).ids
+    scan(text, None).ids
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -194,7 +195,7 @@ struct Walk<'o> {
     owner: bool,
     /// Owner keys count here: no array on the way, less than [`OWNER_DEPTH`] deep.
     shallow: bool,
-    claim: u64,
+    claim: Option<Claim>,
     out: &'o mut Scan,
 }
 
@@ -205,8 +206,7 @@ impl Walk<'_> {
                 self.out.ids.push(h);
             }
         }
-        if self.owner && !self.out.names_user && crate::policy::hash("user-claim", v) == self.claim
-        {
+        if self.owner && !self.out.names_user && self.claim.is_some_and(|c| c.matches(v)) {
             self.out.names_user = true;
         }
     }
@@ -336,14 +336,14 @@ pub struct Sink {
     pub state: Arc<State>,
     pub user: u64,
     pub limits: Limits,
-    /// The user's claim hash and the access the response answers, when that access
-    /// counted as unowned: a response naming the user takes it back.
-    pub vouch: Option<(u64, Counted)>,
+    /// The user's claim and the access the response answers, when that access counted
+    /// as unowned: a response naming the user takes it back.
+    pub vouch: Option<(Claim, Counted)>,
 }
 
 impl Sink {
     fn record(&self, body: &[u8]) {
-        let claim = self.vouch.as_ref().map_or(0, |(c, _)| *c);
+        let claim = self.vouch.as_ref().map(|(c, _)| *c);
         let scan = scan(body, claim);
         let bola = &self.state.learned.bola;
         bola.learn(self.user, &scan.ids, self.limits);
@@ -521,8 +521,8 @@ mod tests {
 
     #[test]
     fn responses_that_name_the_user_as_owner() {
-        let alice = crate::policy::hash("user-claim", "alice");
-        let n42 = crate::policy::hash("user-claim", "42");
+        let alice = Some(Claim::new("https://id.example", "alice"));
+        let n42 = Some(Claim::new("https://id.example", "42"));
         let names = |json: &str, claim| scan(json.as_bytes(), claim).names_user;
         assert!(names(r#"{"id":7,"owner":"alice"}"#, alice));
         assert!(names(r#"{"id":7,"user_id":42}"#, n42));
@@ -532,16 +532,18 @@ mod tests {
         assert!(names(r#"{"order":{"owner":{"email":"alice"}}}"#, alice));
         // someone else, other fields, arrays, too deep, no claim: no
         assert!(!names(r#"{"id":7,"owner":"bob"}"#, alice));
-        assert!(!names(
-            r#"{"id":42,"total":"alice","note":"alice"}"#,
-            n42 ^ alice
-        ));
+        assert!(!names(r#"{"id":42,"total":"alice","note":"alice"}"#, n42));
         assert!(!names(r#"{"id":7,"name":"alice"}"#, alice));
         assert!(!names(r#"{"id":7,"comments":[{"author":"alice"}]}"#, alice));
         assert!(!names(r#"[{"owner":"alice"}]"#, alice));
         assert!(!names(r#"{"a":{"b":{"owner":"alice"}}}"#, alice));
         assert!(!names(r#"{"owner":{"friend":{"id":"alice"}}}"#, alice));
-        assert!(!names(r#"{"owner":"alice"}"#, 0));
+        assert!(!names(r#"{"owner":"alice"}"#, None));
+        // an answer names no issuer, so a claim matches under its own; that is why
+        // `[identity]` gives no claim when tokens may come from several issuers
+        let elsewhere = Some(Claim::new("https://other.example", "alice"));
+        assert_ne!(elsewhere, alice, "the claim is bound to its issuer");
+        assert!(names(r#"{"owner":"alice"}"#, elsewhere));
         // the ids are the same with or without the claim
         let doc = r#"{"id":7,"owner_id":42,"items":[{"id":8}]}"#;
         assert_eq!(scan(doc.as_bytes(), n42).ids, json_ids(doc.as_bytes()));

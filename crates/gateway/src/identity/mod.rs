@@ -5,7 +5,8 @@
 //! expired or foreign token gives none, and the request is handled as before: by its
 //! client IP, with nothing from the token trusted. The user is the configured claim
 //! (`sub`), kept only as a 64-bit SHA-256 hash of the issuer and that claim
-//! ([`User::hash`]); neither the token nor the claim is stored or logged.
+//! ([`User::hash`], and [`Claim`] for `[bola]`); neither the token nor the claim is
+//! stored or logged.
 //!
 //! Verifications are cached per token (keyed by 128 bits of its SHA-256, at most
 //! [`MAX_CACHED_TOKENS`]), so a session's repeated token costs one signature check; the
@@ -41,9 +42,38 @@ pub const MAX_LEEWAY_SECS: u64 = 300;
 pub struct User {
     /// SHA-256 of the issuer and the user claim, 64 bits kept.
     pub hash: u64,
-    /// SHA-256 of the user claim alone, 64 bits kept: how `[bola]` recognises a response
-    /// that names this user as an object's owner. Never logged.
-    pub claim: u64,
+    /// How `[bola]` recognises a response that names this user as an object's owner;
+    /// `None` when tokens may come from several issuers ([`Identity::compile`]). Never
+    /// logged.
+    pub claim: Option<Claim>,
+}
+
+/// The user claim, bound to its issuer: 64 bits of SHA-256 of the issuer's hash and the
+/// claim. Answers name an owner without an issuer, so [`Claim::matches`] reads a value
+/// under this claim's issuer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Claim {
+    issuer: u64,
+    hash: u64,
+}
+
+impl Claim {
+    pub fn new(issuer: &str, claim: &str) -> Self {
+        let issuer = crate::policy::hash("issuer", issuer);
+        Self {
+            issuer,
+            hash: Self::of(issuer, claim),
+        }
+    }
+
+    fn of(issuer: u64, value: &str) -> u64 {
+        crate::policy::hash(&format!("user-claim:{issuer:016x}"), value)
+    }
+
+    /// Whether `value` (from an answer) is this claim.
+    pub fn matches(&self, value: &str) -> bool {
+        Self::of(self.issuer, value) == self.hash
+    }
 }
 
 impl User {
@@ -132,12 +162,20 @@ pub struct Identity {
     verifier: Verifier,
     /// The behavioural engine's actor is the user (`user:<hash>`) instead of the IP.
     pub engine_actor: bool,
+    /// Users carry their [`Claim`]: tokens come from one issuer.
+    claims: bool,
     cache: Mutex<LruCache<u128, Cached>>,
 }
 
 impl Identity {
     /// Reads the secret (from the config or its environment variable) and every key
     /// file. Every problem is an error naming the key.
+    ///
+    /// Users carry a [`Claim`] only when every token comes from one issuer: `issuer` is
+    /// set, or all keys come from one place (the secret, or a single key file). With
+    /// several signers and no pinned issuer, a claim may name different people at
+    /// different issuers (one that lets users pick their `sub` could name anyone), and an
+    /// answer naming an owner can't tell which.
     pub fn compile(c: &IdentityConfig) -> Result<Self, String> {
         let source = Source::parse(&c.token)?;
         let mut keys: Vec<Key> = Vec::new();
@@ -171,6 +209,8 @@ impl Identity {
         if keys.len() > MAX_KEYS {
             return Err(format!("identity: more than {MAX_KEYS} keys"));
         }
+        let sources = usize::from(c.hs256_secret.is_some() || c.hs256_secret_env.is_some())
+            + c.key_files.len();
         Ok(Self {
             source,
             verifier: Verifier {
@@ -181,6 +221,7 @@ impl Identity {
                 user_claim: c.user_claim.clone(),
             },
             engine_actor: c.engine_actor,
+            claims: c.issuer.is_some() || sources == 1,
             cache: Mutex::new(LruCache::new(
                 NonZeroUsize::new(MAX_CACHED_TOKENS).expect("non-zero"),
             )),
@@ -219,7 +260,7 @@ impl Identity {
             Ok(v) => {
                 let user = User {
                     hash: crate::policy::hash("user", &format!("{}\0{}", v.issuer, v.user)),
-                    claim: crate::policy::hash("user-claim", &v.user),
+                    claim: self.claims.then(|| Claim::new(&v.issuer, &v.user)),
                 };
                 self.cache
                     .lock()
@@ -374,6 +415,37 @@ mod tests {
             HeaderValue::from_str(&format!("jwt={t}")).unwrap(),
         );
         assert_eq!(id.check(&h, NOW), Outcome::None, "the cookie twice");
+    }
+
+    #[test]
+    fn claims_only_when_tokens_come_from_one_issuer() {
+        let claim = |id: &Identity, payload: &str| match id
+            .check(&bearer(&sign_with("HS256", "", payload, SECRET)), NOW)
+        {
+            Outcome::Verified(u) => u.claim,
+            other => panic!("{other:?}"),
+        };
+        let plain = format!(r#"{{"sub":"u1","exp":{}}}"#, NOW + 60);
+        // the secret and a key file: two signers, no pinned issuer
+        assert_eq!(claim(&identity(""), &plain), None);
+        // a pinned issuer
+        let pinned = identity("issuer = \"https://id.example\"");
+        let with_iss = format!(
+            r#"{{"sub":"u1","iss":"https://id.example","exp":{}}}"#,
+            NOW + 60
+        );
+        let c = claim(&pinned, &with_iss).expect("one issuer");
+        assert!(c.matches("u1") && !c.matches("u2"));
+        assert_eq!(c, Claim::new("https://id.example", "u1"));
+        // one key source
+        let cfg = GatewayConfig::from_toml_str(&format!(
+            "upstream = \"http://127.0.0.1:1\"\n[identity]\nhs256_secret = \"{}\"\n",
+            std::str::from_utf8(SECRET).unwrap()
+        ))
+        .unwrap();
+        let single = Identity::compile(cfg.identity.as_ref().unwrap()).unwrap();
+        assert_eq!(claim(&single, &plain), Some(Claim::new("", "u1")));
+        assert_ne!(Claim::new("", "u1"), Claim::new("https://id.example", "u1"));
     }
 
     #[test]

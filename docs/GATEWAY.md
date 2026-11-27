@@ -218,9 +218,13 @@ a JWKS URL is not built in yet: refresh the file with your own job.
 
 **What is kept.** The user is a 64-bit SHA-256 hash of the issuer and the user claim. It
 appears in the decision log as `pattern_guard.user` (16 hex digits) on every logged
-request with a verified token; the token and the claim are never stored or logged
-(`[bola]` also keeps a 64-bit hash of the claim alone, to recognise answers that name the
-user as an object's owner).
+request with a verified token; the token and the claim are never stored or logged.
+`[bola]` also gets a 64-bit hash of the claim bound to its issuer, to recognise answers
+that name the user as an object's owner, but only when every token comes from one issuer:
+`issuer` is set, or all keys come from one place (the secret, or one key file). With
+several signers and no `issuer`, one claim may name different people at different
+issuers (one that lets users pick their `sub` could name anyone), and an answer naming
+an owner carries no issuer, so it is not used.
 Verifications are cached per token (up to 16 384 tokens, keyed by a hash of the token;
 the expiry is still checked on every request), and the cache starts empty after a
 reload. `pattern_guard_identity_tokens_total{result="verified|invalid|expired|claims"}`
@@ -437,7 +441,8 @@ the document, within the WAF's JSON caps (depth 32, 1 000 items) and
 and the objects themselves returned. Creates count too: the id in the `Location` of a
 `POST` / `PUT` answered 2xx or 3xx. When the answer to an object access names the user as
 its owner (an `owner`, `user_id`, `customer`, `created_by`, `email`, … field at the top of
-the object or one level down, holding the user's verified claim, or `id` / `username` /
+the object or one level down, holding the user's verified claim (when tokens come from
+one issuer: see [verified identity](#verified-identity)), or `id` / `username` /
 `email` of such an object), the object was theirs and that access no longer counts. An
 object that `shared_after` (3) other users got with a 2xx, without owning it and without
 being flagged, is shared or public and counts against nobody.

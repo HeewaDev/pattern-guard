@@ -51,7 +51,7 @@ impl T {
             &self.state.runtime.metrics,
             Some(User {
                 hash: user,
-                claim: 0,
+                claim: None,
             }),
             &parts,
             body.as_bytes(),
@@ -73,7 +73,7 @@ impl T {
             &self.state.runtime.metrics,
             Some(User {
                 hash: user,
-                claim: 0,
+                claim: None,
             }),
             &parts,
             b"",
@@ -506,7 +506,7 @@ fn location_and_bodies_teach_ownership() {
             &t.state.runtime.metrics,
             Some(User {
                 hash: ALICE,
-                claim: 0,
+                claim: None,
             }),
             &parts,
             b"",
@@ -529,7 +529,7 @@ fn location_and_bodies_teach_ownership() {
             &t.state.runtime.metrics,
             Some(User {
                 hash: ALICE,
-                claim: 0,
+                claim: None,
             }),
             &parts,
             b"",
@@ -586,7 +586,10 @@ fn only_verified_users_on_configured_endpoints_are_judged() {
     let (hit, ticket) = c.bola.check(
         &t.state.learned.bola,
         &t.state.runtime.metrics,
-        Some(User { hash: 1, claim: 0 }),
+        Some(User {
+            hash: 1,
+            claim: None,
+        }),
         &other,
         b"",
         T0,
@@ -604,7 +607,10 @@ fn only_verified_users_on_configured_endpoints_are_judged() {
     let (hit, ticket) = c.bola.check(
         &t.state.learned.bola,
         &t.state.runtime.metrics,
-        Some(User { hash: 1, claim: 0 }),
+        Some(User {
+            hash: 1,
+            claim: None,
+        }),
         &recent,
         b"",
         T0,
@@ -682,7 +688,7 @@ fn answers_that_name_the_user_as_owner_take_the_access_back() {
             .0;
         let who = User {
             hash: user,
-            claim: crate::policy::hash("user-claim", name),
+            claim: Some(crate::identity::Claim::new("", name)),
         };
         let (hit, ticket) = c.bola.check(
             &t.state.learned.bola,
