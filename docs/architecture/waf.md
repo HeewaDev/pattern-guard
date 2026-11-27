@@ -14,9 +14,11 @@ Detection results and their history are in [../FEATURES.md](../FEATURES.md) and
 |---|---|
 | `Inspector::new()` | Compile all indicators. Expensive: do it once |
 | `Inspector::inspect(&HttpRequest) -> Inspection` | Walk a whole request and return one `Finding` per suspicious value |
+| `Inspector::inspect_with(&HttpRequest, InspectLimits) -> Inspection` | The same within caps given per call, so one inspector serves callers whose caps differ or change (the gateway takes them from `[waf]` on every request, so they reload) |
 | `Inspector::inspect_value(location, raw, form) -> Option<Finding>` | Score a single value (`form = true`: `+` means space) |
-| `Inspector.min_score` (3.0), `Inspector.max_value_len` (8 192) | Findings below `min_score` are dropped; longer values are truncated |
-| `HttpRequest { path_and_query, headers, content_type, body }` | What the inspector needs. Borrowed, so the caller decides how much body to pass |
+| `Inspector.min_score` (3.0) | Findings below it are dropped |
+| `Inspector.max_value_len` (64 KiB), `.max_body_len` (64 KiB), `.flag_oversize` (true); `Inspector::limits()` | The caps `inspect` uses (see [Input caps](#performance)). Past one, the request gets an `inspection_limit` finding unless `flag_oversize` is off |
+| `HttpRequest { path_and_query, headers, content_type, body }` | What the inspector needs. Borrowed; pass the whole body, the inspector keeps to `max_body_len` itself |
 | `Finding { class, score, location, indicators, sample }` | `score` is 0–10; `sample` is the decoded value, truncated to 160 bytes |
 | `Inspection::{max_score, top}` | Helpers |
 | `AttackClass` + `as_str()` | 17 classes. The names are logged and used as metric labels |
@@ -59,7 +61,8 @@ Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaul
 ## The per-value pipeline (`inspect_value_filtered`)
 
 ```
-raw ─► truncate (8 KiB) ─► decode: URL ×≤4 · %uXXXX · HTML entities · JS escapes · lowercase · collapse whitespace
+raw ─► cut at max_value_len (64 KiB; longer → inspection_limit) ─► 8 KiB windows, 1 KiB overlap, each:
+     ─► decode: URL ×≤4 · %uXXXX · HTML entities · JS escapes · lowercase · collapse whitespace
      │
      ├─ variants:  [comments removed] [comments → space] [Log4j lookups resolved ×≤3] [decoded]
      │             + UTF-7 decoding (if it decodes) + look-alike brackets folded (＜ « ‹ ¼ → <)
@@ -102,7 +105,9 @@ Scoring rules:
 
 ## Multipart
 
-`multipart::parse` enforces 256 parts and 8 KiB of headers per part, and records **structural
+`multipart::parse` takes the whole body (the delimiter is found with a substring searcher, so a
+multi-megabyte upload is cheap), enforces 256 parts (more → `inspection_limit`) and 8 KiB of headers
+per part, and records **structural
 anomalies** that parsers disagree on: duplicate `Content-Disposition`, invalid or malformed
 header names, parameter evasions (quotes, encodings), part charsets, `_charset_` fields,
 `Content-Transfer-Encoding`. These anomalies are scored as `ProtocolViolation` at location `multipart`.
@@ -113,9 +118,14 @@ Per part:
   `filename_indicators`: server scripts (7), double extensions (6), server config files
   (8), PHP session files (7), absolute paths, traversal, NUL bytes, executables. Names
   matching the CRS restricted-files list add `upload_restricted_file` (7).
-- **Binary files** are not scanned as text. They are only searched for embedded server code
-  (`upload_embedded_php`, `upload_embedded_server_code`: 8). Text files are inspected like
-  any other value.
+- **Binary files** are not scanned as text. They are searched whole for embedded server code
+  (`upload_embedded_php`, `upload_embedded_server_code`: 8; one case-insensitive Aho-Corasick
+  pass, no copy). Text files are inspected like any other value, up to `max_value_len` each,
+  while the request's text files stay within `max_body_len` together; later ones are not
+  inspected and not flagged, so a body of many large text files costs no more than a body of
+  parameters.
+- **Fields** count against `max_body_len`. Past it, the remaining parts are not inspected and
+  the request gets an `inspection_limit` finding.
 
 A body that fails to parse as multipart falls back to whole-body inspection.
 
@@ -141,8 +151,14 @@ A body that fails to parse as multipart falls back to whole-body inspection.
 - The number of distinct variants drives the cost: each one is another matching pass. Decoders that run
   only when a trigger is present (base64 needs ≥ 12 base64 characters including a digit or upper-case
   letter; UTF-7 needs `+…-`) keep the common case cheap.
-- Input caps: 8 KiB per value, the body window set by the caller (gateway: 64 KiB), JSON depth and width,
-  multipart part count and header size, base64 candidates ≤ 16 KiB.
+- Input caps: `max_value_len` per value (64 KiB, inspected in 8 KiB windows that each count as a value),
+  `max_body_len` of a body of parameters (gateway: `inspect_body_bytes`, 64 KiB; multipart fields count,
+  files don't, text files have a budget of the same size), JSON depth, 8 192 values, multipart part count
+  and header size, base64 candidates ≤ 16 KiB.
+  Input past a cap gives an `inspection_limit` finding (7) when `flag_oversize` is on (the default), so
+  padding can't hide a payload. Raw file uploads (`image/*`, `application/octet-stream`, PDF, archives,
+  `text/csv`, …) past `max_body_len` are exempt: their head is inspected and binary ones are searched
+  whole for server code.
 
 ## Testing
 

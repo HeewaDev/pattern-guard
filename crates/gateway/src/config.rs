@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use pattern_guard::waf::InspectLimits;
 use serde::Deserialize;
 
 use crate::ipnet::Cidr;
@@ -474,9 +475,16 @@ pub struct WafConfig {
     pub block_score: f64,
     #[serde(default = "d_log_score")]
     pub log_score: f64,
-    /// Body bytes inspected (the full body is still forwarded).
+    /// Body bytes inspected (the full body is still forwarded). A multipart body is
+    /// parsed whole: its fields count against this, its text files against a budget of
+    /// the same size, and its binary files are searched whole for server code.
     #[serde(default = "d_inspect_body")]
     pub inspect_body_bytes: usize,
+    /// A body or value too long to inspect whole gets an `inspection_limit` finding
+    /// (score 7, so blocked in prevent mode at the default `block_score`). `false`
+    /// inspects only the first `inspect_body_bytes` and lets the rest through unseen.
+    #[serde(default = "d_true")]
+    pub flag_oversize: bool,
     /// Path prefixes not inspected.
     #[serde(default)]
     pub exclude_paths: Vec<String>,
@@ -488,6 +496,19 @@ pub struct WafConfig {
 impl Default for WafConfig {
     fn default() -> Self {
         toml::from_str("").unwrap()
+    }
+}
+
+impl WafConfig {
+    /// The inspector's caps for one request. A body inspected up to `inspect_body_bytes`
+    /// may be one value of that size, so values may be as long (64 KiB at least).
+    pub fn inspect_limits(&self) -> InspectLimits {
+        let default = InspectLimits::default();
+        InspectLimits {
+            max_value_len: default.max_value_len.max(self.inspect_body_bytes),
+            max_body_len: self.inspect_body_bytes,
+            flag_oversize: self.flag_oversize,
+        }
     }
 }
 
@@ -1339,6 +1360,13 @@ impl GatewayConfig {
         {
             return Err("waf: need 0 ≤ log_score ≤ block_score ≤ 10".into());
         }
+        if self.waf.enabled && self.waf.flag_oversize && self.waf.inspect_body_bytes < 1024 {
+            return Err(
+                "waf.inspect_body_bytes must be at least 1024 with waf.flag_oversize = true \
+                 (every larger body would be flagged)"
+                    .into(),
+            );
+        }
         if self.bans.threshold == 0
             || self.bans.escalation < 1.0
             || !self.bans.escalation.is_finite()
@@ -1619,6 +1647,31 @@ mod tests {
         assert!(!bad(
             "[block_response]\nmode = \"shadow\"\nshadow_upstream = \"http://127.0.0.1:9000\""
         ));
+    }
+
+    #[test]
+    fn waf_inspection_limits() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        let l = c.waf.inspect_limits();
+        assert_eq!(
+            (l.max_body_len, l.max_value_len, l.flag_oversize),
+            (65536, 65536, true)
+        );
+        // a body inspected up to 1 MiB may be one value of 1 MiB
+        let big = "upstream = \"http://x\"\n[waf]\ninspect_body_bytes = 1048576\n";
+        let l = GatewayConfig::from_toml_str(&format!("{big}flag_oversize = false\n"))
+            .unwrap()
+            .waf
+            .inspect_limits();
+        assert_eq!(
+            (l.max_body_len, l.max_value_len, l.flag_oversize),
+            (1 << 20, 1 << 20, false)
+        );
+        // a tiny budget would flag nearly every body
+        let tiny = "upstream = \"http://x\"\n[waf]\ninspect_body_bytes = 100\n";
+        let e = GatewayConfig::from_toml_str(tiny).unwrap_err();
+        assert!(e.contains("waf.inspect_body_bytes"), "{e}");
+        assert!(GatewayConfig::from_toml_str(&format!("{tiny}flag_oversize = false\n")).is_ok());
     }
 
     #[test]

@@ -210,16 +210,20 @@ pub async fn handle(
                     .map(|v| (k.as_str().to_string(), v.to_string()))
             })
             .collect();
-        let inspect_len = body.len().min(c.cfg.waf.inspect_body_bytes);
+        // the whole body: the inspector keeps to `inspect_body_bytes` itself, flags
+        // what it couldn't inspect, and still finds fields after large file uploads
         state
             .runtime
             .waf
-            .inspect(&HttpRequest {
-                path_and_query: &path_q,
-                headers: &headers,
-                content_type: header_str(&parts.headers, "content-type"),
-                body: &body[..inspect_len],
-            })
+            .inspect_with(
+                &HttpRequest {
+                    path_and_query: &path_q,
+                    headers: &headers,
+                    content_type: header_str(&parts.headers, "content-type"),
+                    body: &body,
+                },
+                c.cfg.waf.inspect_limits(),
+            )
             .findings
             .into_iter()
             .filter(|f| f.score >= c.cfg.waf.log_score)

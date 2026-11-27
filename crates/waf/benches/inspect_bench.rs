@@ -6,6 +6,7 @@
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use pattern_guard_waf::{HttpRequest, Inspector};
+use std::fmt::Write as _;
 use std::hint::black_box;
 
 fn bench(c: &mut Criterion) {
@@ -88,6 +89,61 @@ fn bench_random(c: &mut Criterion) {
             })
         });
     }
+    // A full 64 KiB body (the gateway's default `inspect_body_bytes`) of random text, as
+    // one value (inspected in 8 KiB windows) and as eight values: both cost the same
+    // per byte, so a long value buys an attacker no extra work. (`&` is replaced, or it
+    // would split the value into hundreds of short ones.)
+    for (name, parts) in [("one value", 1usize), ("eight values", 8)] {
+        let bodies: Vec<String> = (0..8)
+            .map(|_| {
+                (0..parts)
+                    .map(|p| format!("f{p}={}", random(64 * 1024 / parts - 8).replace('&', ".")))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            })
+            .collect();
+        let mut i = 0;
+        c.bench_function(&format!("64 KiB random form body, {name}, fresh"), |b| {
+            b.iter(|| {
+                i = (i + 1) % bodies.len();
+                black_box(w.inspect(&HttpRequest {
+                    path_and_query: "/submit",
+                    headers: &[],
+                    content_type: Some("application/x-www-form-urlencoded"),
+                    body: bodies[i].as_bytes(),
+                }))
+            })
+        });
+    }
+    // A 1 MiB multipart upload of sixteen 64 KiB random text files: text files share one
+    // budget of `max_body_len`, so this costs about what one 64 KiB body costs.
+    let uploads: Vec<String> = (0..4)
+        .map(|_| {
+            let mut body = String::new();
+            for f in 0..16 {
+                let _ = write!(
+                    body,
+                    "--XyZ\r\nContent-Disposition: form-data; name=\"f{f}\"; filename=\"f{f}.txt\"\r\n\
+                     Content-Type: text/plain\r\n\r\n{}\r\n",
+                    random(64 * 1024)
+                );
+            }
+            body.push_str("--XyZ--\r\n");
+            body
+        })
+        .collect();
+    let mut i = 0;
+    c.bench_function("1 MiB multipart of random text files, fresh", |b| {
+        b.iter(|| {
+            i = (i + 1) % uploads.len();
+            black_box(w.inspect(&HttpRequest {
+                path_and_query: "/upload",
+                headers: &[],
+                content_type: Some("multipart/form-data; boundary=XyZ"),
+                body: uploads[i].as_bytes(),
+            }))
+        })
+    });
 }
 
 criterion_group!(benches, bench, bench_random);

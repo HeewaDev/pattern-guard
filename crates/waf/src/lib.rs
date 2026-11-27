@@ -22,7 +22,7 @@ mod ssrf;
 
 pub use decode::decode;
 pub use indicators::AttackClass;
-pub use inspect::{Finding, HttpRequest, Inspection, Inspector, SAMPLE_BYTES};
+pub use inspect::{Finding, HttpRequest, InspectLimits, Inspection, Inspector, SAMPLE_BYTES};
 
 /// A request body as text, the way the application will read it: byte-order mark,
 /// declared `charset`, UTF-16 / UTF-32 transcoded (also undeclared UTF-16 / UTF-32 JSON).
