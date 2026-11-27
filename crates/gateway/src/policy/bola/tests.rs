@@ -22,6 +22,18 @@ struct T {
     state: Arc<State>,
 }
 
+fn user(hash: u64) -> Option<User> {
+    Some(User { hash, claim: None })
+}
+
+fn parts(method: &str, uri: &str, content_type: Option<&str>) -> Parts {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(ct) = content_type {
+        b = b.header("content-type", ct);
+    }
+    b.body(()).unwrap().into_parts().0
+}
+
 impl T {
     fn new(bola: &str) -> Self {
         Self {
@@ -30,30 +42,29 @@ impl T {
     }
 
     fn req(&self, user: u64, method: &str, uri: &str, body: &str, now: u64) -> Option<BolaHit> {
+        let ct = if body.starts_with('{') {
+            "application/json"
+        } else {
+            "application/x-www-form-urlencoded"
+        };
+        self.req_as(user, method, uri, Some(ct), body, now)
+    }
+
+    fn req_as(
+        &self,
+        who: u64,
+        method: &str,
+        uri: &str,
+        content_type: Option<&str>,
+        body: &str,
+        now: u64,
+    ) -> Option<BolaHit> {
         let c = self.state.compiled();
-        let parts = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(
-                "content-type",
-                if body.starts_with('{') {
-                    "application/json"
-                } else {
-                    "application/x-www-form-urlencoded"
-                },
-            )
-            .body(())
-            .unwrap()
-            .into_parts()
-            .0;
         let (hit, _unsettled) = c.bola.check(
             &self.state.learned.bola,
             &self.state.runtime.metrics,
-            Some(User {
-                hash: user,
-                claim: None,
-            }),
-            &parts,
+            user(who),
+            &parts(method, uri, content_type),
             body.as_bytes(),
             now,
         );
@@ -62,39 +73,102 @@ impl T {
 
     /// An access and its answer.
     fn get(&self, user: u64, id: &str, status: u16, now: u64) -> Option<BolaHit> {
+        self.answer(
+            user,
+            "GET",
+            &format!("/api/orders/{id}"),
+            status,
+            &[],
+            "",
+            now,
+        )
+    }
+
+    /// A request of `who` and its answer (`headers`, and a JSON `body` read to the end).
+    #[allow(clippy::too_many_arguments)]
+    fn answer(
+        &self,
+        who: u64,
+        method: &str,
+        uri: &str,
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &str,
+        now: u64,
+    ) -> Option<BolaHit> {
+        self.answer_as(user(who), method, uri, status, headers, body, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn answer_as(
+        &self,
+        who: Option<User>,
+        method: &str,
+        uri: &str,
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &str,
+        now: u64,
+    ) -> Option<BolaHit> {
         let c = self.state.compiled();
-        let parts = Request::get(format!("/api/orders/{id}"))
-            .body(())
-            .unwrap()
-            .into_parts()
-            .0;
+        let m = Method::from_bytes(method.as_bytes()).unwrap();
         let (hit, ticket) = c.bola.check(
             &self.state.learned.bola,
             &self.state.runtime.metrics,
-            Some(User {
-                hash: user,
-                claim: None,
-            }),
-            &parts,
+            who,
+            &parts(method, uri, None),
             b"",
             now,
         );
-        let resp = Response::builder()
-            .status(status)
-            .body(crate::proxy::full(Bytes::new()))
+        let mut resp = Response::builder().status(status);
+        if !body.is_empty() {
+            resp = resp.header("content-type", "application/json");
+        }
+        for (k, v) in headers {
+            resp = resp.header(*k, *v);
+        }
+        let resp = resp
+            .body(crate::proxy::full(Bytes::from(body.to_string())))
             .unwrap();
-        drop(ticket.settle(&self.state, &Method::GET, status, resp));
+        let resp = ticket.settle(&self.state, &m, status, resp);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(resp.into_body().collect()).unwrap();
         hit
     }
 
+    /// The owned-object key of order `id`.
+    fn key(&self, id: &str) -> u64 {
+        let c = self.state.compiled();
+        c.bola.names.key(c.bola.endpoints[0].ns[0], id).unwrap()
+    }
+
     fn own(&self, user: u64, ids: &[&str]) {
-        let h: Vec<u64> = ids.iter().filter_map(|v| learn::object_hash(v)).collect();
+        let h: Vec<u64> = ids.iter().map(|v| self.key(v)).collect();
         let lim = self.state.compiled().bola.limits;
-        self.state.learned.bola.learn(user, &h, lim);
+        for chunk in h.chunks(lim.per_response()) {
+            self.state.learned.bola.learn(user, chunk, lim);
+        }
+    }
+
+    fn owns(&self, user: u64, id: &str) -> bool {
+        self.state.learned.bola.lock().owns(user, &[self.key(id)])
     }
 
     fn signals(hit: &Option<BolaHit>) -> Vec<&'static str> {
         hit.as_ref().map(|h| h.signals.clone()).unwrap_or_default()
+    }
+
+    fn window(&self, user: u64) -> store::Window {
+        let ep = self.state.compiled().bola.endpoints[0].id;
+        let g = self.state.learned.bola.lock();
+        g.windows.peek(&(ep, user)).unwrap().clone()
+    }
+
+    fn level(&self) -> Option<(u32, u32)> {
+        let ep = self.state.compiled().bola.endpoints[0].id;
+        self.state.learned.bola.lock().baseline(ep)
     }
 }
 
@@ -146,6 +220,33 @@ fn endpoints_capture_the_object_parameter() {
     );
     assert_eq!(obj("GET", "/docs/a+b/v/2").as_deref(), Some("a+b"));
     assert_eq!(obj("PUT", "/docs/1/v/2"), None);
+    // the resource namespaces: the collection segment and the parameter's name
+    let ns = |i: usize| -> Vec<&str> {
+        (b.endpoints[i].ns.iter())
+            .map(|&n| b.names.name(n))
+            .collect()
+    };
+    assert_eq!(ns(0), ["order"]);
+    assert_eq!(ns(1), ["doc"]);
+    assert!(b.endpoints[0].is_collection("/api/users/7/orders"));
+    assert!(!b.endpoints[0].is_collection("/api/users/7/orders/9"));
+    assert!(!b.endpoints[0].is_collection("/api/users/7/carts"));
+    let c = cfg(
+        "[[bola.endpoints]]\npath = \"/api/purchases/{order_id}\"\n[[bola.endpoints]]\npath = \"/t/{tenant}/{invoice}\"\n[[bola.endpoints]]\npath = \"/v2/orders/{uuid}\"\n",
+    );
+    let b = Bola::compile(&c.bola, true).unwrap();
+    let ns = |i: usize| -> Vec<&str> {
+        (b.endpoints[i].ns.iter())
+            .map(|&n| b.names.name(n))
+            .collect()
+    };
+    assert_eq!(ns(0), ["purcha", "order"], "either name");
+    assert_eq!(ns(1), ["invoic"], "the parameter's name");
+    assert_eq!(ns(2), ["order"], "shared with no one else's namespace list");
+    assert_eq!(
+        b.endpoints[0].ns[1], b.endpoints[2].ns[0],
+        "one namespace, two endpoints"
+    );
     for bad in [
         "orders/{id}",
         "/orders/{}",
@@ -153,6 +254,8 @@ fn endpoints_capture_the_object_parameter() {
         "/orders/x{id}",
         "/orders/*",
         "/orders",
+        "/{id}",
+        "/{tenant}/{uuid}",
     ] {
         let c = cfg(&format!("[[bola.endpoints]]\npath = \"{bad}\"\n"));
         assert!(Bola::compile(&c.bola, true).is_err(), "{bad}");
@@ -240,7 +343,7 @@ fn foreign_objects_raise_unowned_and_own_ones_never_do() {
     assert_eq!(t.get(MALLORY, "1002", 200, T0 + 9), None, "her own order");
     // a new window starts over
     assert_eq!(t.get(MALLORY, "4", 200, T0 + 900), None);
-    let m = t.state.runtime.metrics.render_with(0, (0, 0));
+    let m = t.state.runtime.metrics.render_with(0, (0, 0, 0));
     assert!(
         m.contains("pattern_guard_bola_signals_total{signal=\"unowned\"} 3"),
         "{m}"
@@ -275,6 +378,19 @@ fn sequential_ids_are_enumeration() {
         .map(|id| T::signals(&t.get(MALLORY, id, 200, T0)))
         .collect();
     assert_eq!(hits[4], ["sequential"]);
+    // reading ids far apart first doesn't stop the count (the old table of 32 blocks
+    // stopped counting once full)
+    let t = T::new(&format!("unowned = 0\n{ORDERS}"));
+    for i in 0..40u64 {
+        assert_eq!(
+            t.get(MALLORY, &(100_000 + i * 1000).to_string(), 200, T0),
+            None
+        );
+    }
+    let hits: Vec<_> = (2000..2005)
+        .map(|id| T::signals(&t.get(MALLORY, &id.to_string(), 200, T0)))
+        .collect();
+    assert_eq!(hits[4], ["sequential"]);
     // a user's own consecutive orders are not
     let t = T::new(&format!("unowned = 0\n{ORDERS}"));
     t.own(ALICE, &["500", "501", "502", "503", "504", "505"]);
@@ -288,43 +404,43 @@ fn many_distinct_objects_against_the_endpoints_normal_level() {
     let t = T::new(&format!(
         "unowned = 0\nsequential = 0\ndistinct = 8\n{ORDERS}"
     ));
-    let ids: Vec<String> = (0..8).map(|i| (i * 1000 + 7).to_string()).collect();
+    let ids: Vec<String> = (0..60).map(|i| (i * 1000 + 7).to_string()).collect();
     let r: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // her own objects never count, however many
     t.own(ALICE, &r);
-    let hits: Vec<_> = r
+    for id in &r {
+        assert_eq!(t.get(ALICE, id, 200, T0), None, "{id}");
+    }
+    assert_eq!(t.window(ALICE).distinct, 0);
+    // other objects do (shared ones too: `unowned` is off here)
+    let hits: Vec<_> = r[..8]
         .iter()
-        .map(|id| T::signals(&t.get(ALICE, id, 200, T0)))
+        .map(|id| T::signals(&t.get(MALLORY, id, 200, T0)))
         .collect();
-    assert_eq!(
-        hits[7],
-        ["distinct"],
-        "volume counts even for owned objects"
-    );
+    assert_eq!(hits[7], ["distinct"]);
     assert!(hits[..7].iter().all(Vec::is_empty));
-    // where users normally open ~16 objects per window, 8 is normal: the threshold rises
+    // where users normally open up to 7 objects per window (under the threshold, so
+    // their windows are folded), the threshold rises to 3 × 8
     let t = T::new(&format!(
         "unowned = 0\nsequential = 0\ndistinct = 8\n{ORDERS}"
     ));
     for user in 0..40 {
-        for i in 0..12 {
-            t.get(100 + user, &format!("{}", user * 100 + i * 3), 200, T0);
+        for i in 0..7 {
+            assert_eq!(
+                t.get(100 + user, &format!("{}", user * 100 + i * 3), 200, T0),
+                None
+            );
         }
         // the window closes when the user comes back after window_secs
         t.get(100 + user, "1", 200, T0 + 900);
     }
-    let level = t
-        .state
-        .learned
-        .bola
-        .lock()
-        .baseline(t.state.compiled().bola.endpoints[0].id);
-    assert_eq!(level.map(|l| l.1), Some(16));
-    for i in 0..47 {
+    assert_eq!(t.level().map(|l| l.1), Some(8));
+    for i in 0..23 {
         assert_eq!(t.get(ALICE, &(50_000 + i * 7).to_string(), 200, T0), None);
     }
-    let hit = t.get(ALICE, "60000", 200, T0).expect("3 × 16 reached");
+    let hit = t.get(ALICE, "60000", 200, T0).expect("3 × 8 reached");
     assert_eq!(hit.signals, ["distinct"]);
-    assert_eq!(hit.counts[1], (48, 48));
+    assert_eq!(hit.counts[1], (24, 24));
 }
 
 #[test]
@@ -379,7 +495,7 @@ fn shared_and_public_objects_are_nobodys_foreign_object() {
         "unowned = 2\nsequential = 0\nshared_after = 2\n{ORDERS}"
     ));
     let ep = t.state.compiled().bola.endpoints[0].id;
-    let mine = learn::object_hash("doc-1").unwrap();
+    let mine = crate::policy::hash("bola-object", "doc-1");
     let shared = || t.state.learned.bola.lock().shared(ep, mine, 2);
     t.own(ALICE, &["doc-1"]);
     t.get(ALICE, "doc-1", 200, T0);
@@ -465,6 +581,103 @@ fn parameter_pollution() {
         p("GET", "/api/orders/1002", r#"{"id":5}"#).is_empty(),
         "GET bodies are ignored"
     );
+    // padding: empty pairs are skipped, and the whole query is read
+    let padded = format!("/api/orders/1002?{}id=1003", "&".repeat(600));
+    assert_eq!(p("GET", &padded, ""), ["pollution"]);
+    let filler = (0..600)
+        .map(|i| format!("f{i}=1&"))
+        .collect::<Vec<_>>()
+        .concat();
+    assert_eq!(
+        p("GET", &format!("/api/orders/1002?{filler}id=1003"), ""),
+        ["pollution"]
+    );
+    // every value of a repeated parameter, whichever the application reads
+    assert_eq!(
+        p("GET", "/api/orders/1002?id=1003&id=1002", ""),
+        ["pollution"]
+    );
+    assert_eq!(
+        p("PATCH", "/api/orders/1002", "id=1002&id=1003"),
+        ["pollution"]
+    );
+    assert_eq!(
+        p("PATCH", "/api/orders/1002", "id=1003&id=1002"),
+        ["pollution"]
+    );
+    assert_eq!(
+        p(
+            "PATCH",
+            "/api/orders/1002",
+            &format!("{}id=1002&note=x&id=1003", "&".repeat(300))
+        ),
+        ["pollution"]
+    );
+    assert_eq!(
+        p(
+            "PUT",
+            "/api/orders/1002",
+            r#"{"id":1002,"note":"x","id":1003}"#
+        ),
+        ["pollution"],
+        "duplicate JSON keys"
+    );
+    let multipart = |a: &str, b: &str| {
+        format!(
+            "--XX\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n{a}\r\n--XX\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n{b}\r\n--XX--\r\n"
+        )
+    };
+    let mp = Some("multipart/form-data; boundary=XX");
+    let hit = t.req_as(
+        MALLORY,
+        "PUT",
+        "/api/orders/1002",
+        mp,
+        &multipart("1002", "1003"),
+        T0,
+    );
+    assert_eq!(T::signals(&hit), ["pollution"], "multipart");
+    let hit = t.req_as(
+        MALLORY,
+        "PUT",
+        "/api/orders/1002",
+        mp,
+        &multipart("1002", "1002"),
+        T0,
+    );
+    assert_eq!(hit, None);
+    // the declared type lies: JSON sent as a form, a form sent as JSON
+    let form = Some("application/x-www-form-urlencoded");
+    let hit = t.req_as(
+        MALLORY,
+        "PUT",
+        "/api/orders/1002",
+        form,
+        r#"{"id":1003}"#,
+        T0,
+    );
+    assert_eq!(T::signals(&hit), ["pollution"]);
+    let json = Some("application/json");
+    let hit = t.req_as(
+        MALLORY,
+        "PUT",
+        "/api/orders/1002",
+        json,
+        "note=x&id=1003",
+        T0,
+    );
+    assert_eq!(T::signals(&hit), ["pollution"]);
+    // a JSON body is not also read as a form: `&id=` inside a string is text
+    assert!(
+        p(
+            "PUT",
+            "/api/orders/1002",
+            r#"{"note":"see a&id=1003 b","id":1002}"#
+        )
+        .is_empty()
+    );
+    assert!(p("PUT", "/api/orders/1002", r#"{"note":"a&id=1003"}"#).is_empty());
+    assert!(p("PATCH", "/api/orders/1002", "id=1002&id=1002&note=a").is_empty());
     let off = T::new(&format!("pollution = false\n{ORDERS}"));
     off.own(MALLORY, &["1002"]);
     assert_eq!(
@@ -479,74 +692,26 @@ fn location_and_bodies_teach_ownership() {
     let c = t.state.compiled();
     let b = &c.bola;
     assert_eq!(
-        b.location_ids("https://shop.example/api/orders/0042?x=1"),
-        [learn::object_hash("42").unwrap()]
+        b.location_keys("https://shop.example/api/orders/0042?x=1"),
+        [t.key("42")]
     );
     assert_eq!(
-        b.location_ids("/v1/carts/9f1c0d6e2b7a4c3d/items/12"),
-        [
-            learn::object_hash("9f1c0d6e2b7a4c3d").unwrap(),
-            learn::object_hash("12").unwrap()
-        ]
+        b.location_keys("/v1/orders/9f1c0d6e2b7a4c3d/items/12"),
+        [t.key("9f1c0d6e2b7a4c3d")],
+        "the ids in a configured namespace only"
     );
-    assert!(b.location_ids("/thanks").is_empty());
+    assert!(b.location_keys("/v1/carts/9f1c0d6e2b7a4c3d").is_empty());
+    assert!(b.location_keys("/api/orders/new").is_empty(), "a word");
+    assert!(b.location_keys("/thanks").is_empty());
 
     // a create answered 201 + Location, then a list answered with JSON
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        let parts = Request::post("/api/orders")
-            .body(())
-            .unwrap()
-            .into_parts()
-            .0;
-        let (_, ticket) = b.check(
-            &t.state.learned.bola,
-            &t.state.runtime.metrics,
-            Some(User {
-                hash: ALICE,
-                claim: None,
-            }),
-            &parts,
-            b"",
-            T0,
-        );
-        let resp = Response::builder()
-            .status(201)
-            .header("location", "/api/orders/7001")
-            .body(crate::proxy::full(Bytes::new()))
-            .unwrap();
-        drop(ticket.settle(&t.state, &Method::POST, 201, resp));
-
-        let parts = Request::get("/api/orders?page=2")
-            .body(())
-            .unwrap()
-            .into_parts()
-            .0;
-        let (_, ticket) = b.check(
-            &t.state.learned.bola,
-            &t.state.runtime.metrics,
-            Some(User {
-                hash: ALICE,
-                claim: None,
-            }),
-            &parts,
-            b"",
-            T0,
-        );
-        let resp = Response::builder()
-            .status(200)
-            .header("content-type", "application/json")
-            .body(crate::proxy::full(Bytes::from_static(
-                br#"{"orders":[{"id":7002},{"id":7003}],"next":3}"#,
-            )))
-            .unwrap();
-        let resp = ticket.settle(&t.state, &Method::GET, 200, resp);
-        // the client reads the body; the ids are known by the time it has
-        let body = resp.into_body().collect().await.unwrap().to_bytes();
-        assert!(body.starts_with(b"{\"orders\""), "passed through unchanged");
-    });
+    let created = [("location", "/api/orders/7001")];
+    assert_eq!(
+        t.answer(ALICE, "POST", "/api/orders", 201, &created, "", T0),
+        None
+    );
+    let list = r#"{"orders":[{"id":7002},{"id":7003}],"next":3}"#;
+    t.answer(ALICE, "GET", "/api/orders?page=2", 200, &[], list, T0);
     for id in ["7001", "7002", "7003"] {
         assert_eq!(t.get(ALICE, id, 200, T0), None, "{id}");
     }
@@ -558,6 +723,133 @@ fn location_and_bodies_teach_ownership() {
         t.get(MALLORY, "7002", 200, T0).is_some(),
         "alice's, not mallory's"
     );
+    // a redirect's Location, or one on another status, names nothing created
+    for (status, id) in [(302, "8001"), (303, "8002"), (200, "8003"), (204, "8004")] {
+        let loc = format!("/api/orders/{id}");
+        t.answer(
+            MALLORY,
+            "POST",
+            "/api/login?return_to=x",
+            status,
+            &[("location", &loc)],
+            "",
+            T0,
+        );
+        assert!(!t.owns(MALLORY, id), "{status}");
+    }
+    // a bare id in an answer to the endpoint's own routes, a keyed one anywhere
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/orders/recent",
+        200,
+        &[],
+        r#"[{"id":7010}]"#,
+        T0,
+    );
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/me/dashboard",
+        200,
+        &[],
+        r#"{"last":{"order_id":7011}}"#,
+        T0,
+    );
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/me/dashboard",
+        200,
+        &[],
+        r#"{"data":[{"id":7012}]}"#,
+        T0,
+    );
+    assert!(t.owns(ALICE, "7010") && t.owns(ALICE, "7011"));
+    assert!(!t.owns(ALICE, "7012"), "a bare id of another route");
+}
+
+#[test]
+fn ids_of_other_resources_never_own_an_endpoints_objects() {
+    // the attack: list the product catalog (ids 1–1000), then read orders 1–1000
+    let t = T::new(ORDERS);
+    let catalog: Vec<String> = (1..=1000).map(|i| format!("{{\"id\":{i}}}")).collect();
+    for body in [
+        format!("{{\"products\":[{}]}}", catalog.join(",")),
+        format!("{{\"data\":[{}]}}", catalog.join(",")),
+        format!("[{}]", catalog.join(",")),
+    ] {
+        t.answer(MALLORY, "GET", "/api/products?page=1", 200, &[], &body, T0);
+    }
+    t.answer(
+        MALLORY,
+        "GET",
+        "/api/orders",
+        200,
+        &[],
+        r#"{"products":[{"id":1}]}"#,
+        T0,
+    );
+    assert!(!t.owns(MALLORY, "100"));
+    let hits: Vec<_> = (100..105)
+        .map(|id| T::signals(&t.get(MALLORY, &id.to_string(), 200, T0)))
+        .collect();
+    assert!(hits[..4].iter().all(Vec::is_empty));
+    assert_eq!(
+        hits[4],
+        ["unowned", "sequential"],
+        "the fifth foreign order"
+    );
+    assert_eq!(
+        t.state.learned.bola.learned_ids.load(Relaxed),
+        0,
+        "nothing kept"
+    );
+}
+
+#[test]
+fn a_large_answer_never_pushes_out_the_users_own_objects() {
+    // alice lists her orders, then loads a 2 000-id catalog and a 2 000-order export
+    let t = T::new(&format!("unowned = 3\n{ORDERS}"));
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/orders",
+        200,
+        &[],
+        r#"{"orders":[{"id":100},{"id":101},{"id":102},{"id":103}]}"#,
+        T0,
+    );
+    let many = |key: &str, from: u64| {
+        let v: Vec<String> = (from..from + 2000)
+            .map(|i| format!("{{\"id\":{i}}}"))
+            .collect();
+        format!("{{\"{key}\":[{}]}}", v.join(","))
+    };
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/products",
+        200,
+        &[],
+        &many("products", 1),
+        T0,
+    );
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/orders/export",
+        200,
+        &[],
+        &many("orders", 50_000),
+        T0,
+    );
+    // (one answer adds at most half of max_ids_per_user)
+    assert!(t.owns(ALICE, "50255") && !t.owns(ALICE, "50256"));
+    for id in ["100", "101", "102", "103"] {
+        assert!(t.owns(ALICE, id), "{id}");
+        assert_eq!(t.get(ALICE, id, 200, T0), None, "{id}");
+    }
 }
 
 #[test]
@@ -586,10 +878,7 @@ fn only_verified_users_on_configured_endpoints_are_judged() {
     let (hit, ticket) = c.bola.check(
         &t.state.learned.bola,
         &t.state.runtime.metrics,
-        Some(User {
-            hash: 1,
-            claim: None,
-        }),
+        user(1),
         &other,
         b"",
         T0,
@@ -607,10 +896,7 @@ fn only_verified_users_on_configured_endpoints_are_judged() {
     let (hit, ticket) = c.bola.check(
         &t.state.learned.bola,
         &t.state.runtime.metrics,
-        Some(User {
-            hash: 1,
-            claim: None,
-        }),
+        user(1),
         &recent,
         b"",
         T0,
@@ -638,6 +924,9 @@ fn config_is_validated() {
     assert!(!bad(ORDERS));
     assert!(bad("window_secs = 10"));
     assert!(bad("unowned = 5000"));
+    assert!(bad("sequential = 17"), "more than a block holds");
+    assert!(!bad("sequential = 16"));
+    assert!(Bola::compile(&cfg(&format!("{ORDERS}sequential = 17\n")).bola, true).is_err());
     assert!(bad("factor = 0.5"));
     assert!(bad("shared_after = 9"));
     assert!(bad("max_users = 0"));
@@ -676,36 +965,21 @@ fn config_is_validated() {
 #[test]
 fn answers_that_name_the_user_as_owner_take_the_access_back() {
     let t = T::new(&format!("unowned = 2\n{ORDERS}"));
-    let c = t.state.compiled();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let open = |name: &str, user: u64, id: u64, owner: &str| {
-        let parts = Request::get(format!("/api/orders/{id}"))
-            .body(())
-            .unwrap()
-            .into_parts()
-            .0;
+    let open = |name: &str, hash: u64, id: u64, owner: &str| {
         let who = User {
-            hash: user,
+            hash,
             claim: Some(crate::identity::Claim::new("", name)),
         };
-        let (hit, ticket) = c.bola.check(
-            &t.state.learned.bola,
-            &t.state.runtime.metrics,
+        let body = format!(r#"{{"id":{id},"owner":{{"id":"{owner}"}},"total":"9.50"}}"#);
+        let hit = t.answer_as(
             Some(who),
-            &parts,
-            b"",
+            "GET",
+            &format!("/api/orders/{id}"),
+            200,
+            &[],
+            &body,
             T0,
         );
-        let body = format!(r#"{{"id":{id},"owner":{{"id":"{owner}"}},"total":"9.50"}}"#);
-        let resp = Response::builder()
-            .status(200)
-            .header("content-type", "application/json")
-            .body(crate::proxy::full(Bytes::from(body)))
-            .unwrap();
-        let resp = ticket.settle(&t.state, &Method::GET, 200, resp);
-        rt.block_on(resp.into_body().collect()).unwrap();
         T::signals(&hit)
     };
     // alice opens her orders without having listed them (a cached list): each answer
@@ -713,25 +987,173 @@ fn answers_that_name_the_user_as_owner_take_the_access_back() {
     for id in 500..508 {
         assert!(open("alice", ALICE, id, "alice").is_empty(), "{id}");
     }
+    assert_eq!((t.window(ALICE).unowned, t.window(ALICE).distinct), (0, 0));
     // mallory opens alice's: the answers name alice, not her
     assert!(open("mallory", MALLORY, 500, "alice").is_empty());
     assert_eq!(open("mallory", MALLORY, 501, "alice"), ["unowned"]);
     // her own order is judged before its answer; the answer takes it back, and it is hers
     // from then on
     assert_eq!(open("mallory", MALLORY, 9000, "mallory"), ["unowned"]);
-    let ep = c.bola.endpoints[0].id;
-    let unowned = || {
-        t.state
-            .learned
-            .bola
-            .lock()
-            .windows
-            .peek(&(ep, MALLORY))
-            .unwrap()
-            .unowned
-    };
-    assert_eq!(unowned(), 2);
+    assert_eq!(t.window(MALLORY).unowned, 2);
     assert!(open("mallory", MALLORY, 9000, "mallory").is_empty());
     assert_eq!(open("mallory", MALLORY, 502, "alice"), ["unowned"]);
-    assert_eq!(unowned(), 3);
+    assert_eq!(t.window(MALLORY).unowned, 3);
+    // without a claim (tokens of several issuers), an answer naming her vouches for nothing
+    let hit = t.answer(
+        0xb0b,
+        "GET",
+        "/api/orders/600",
+        200,
+        &[],
+        r#"{"id":600,"owner":"bob"}"#,
+        T0,
+    );
+    assert_eq!(hit, None);
+    assert_eq!(t.window(0xb0b).unowned, 1);
+}
+
+#[test]
+fn own_objects_are_never_refused_however_many() {
+    // the defaults, action = "block": a customer opening 60 of her orders, twice, after
+    // listing them in pages of 20
+    let t = T::new(&format!("action = \"block\"\n{ORDERS}"));
+    for page in 0..3u64 {
+        let items: Vec<String> = (0..20)
+            .map(|i| format!("{{\"id\":{}}}", 4000 + page * 20 + i))
+            .collect();
+        let body = format!("{{\"orders\":[{}]}}", items.join(","));
+        t.answer(
+            ALICE,
+            "GET",
+            &format!("/api/orders?page={page}"),
+            200,
+            &[],
+            &body,
+            T0,
+        );
+    }
+    for _ in 0..2 {
+        for id in 4000..4060 {
+            assert_eq!(t.get(ALICE, &id.to_string(), 200, T0 + 1), None, "{id}");
+        }
+    }
+    let w = t.window(ALICE);
+    assert_eq!((w.distinct, w.unowned, w.flagged), (0, 0, false));
+}
+
+#[test]
+fn flagged_and_refused_windows_stay_out_of_the_baseline() {
+    // the poisoning attempt: accounts reading 70 spread-out foreign orders per window
+    let t = T::new(&format!("sequential = 0\n{ORDERS}"));
+    for round in 0..3u64 {
+        let now = T0 + round * 900;
+        for user in 0..40u64 {
+            for i in 0..70u64 {
+                t.get(
+                    5000 + user,
+                    &(round * 1_000_000 + user * 10_000 + i * 97).to_string(),
+                    200,
+                    now,
+                );
+            }
+        }
+    }
+    // ... folded as they rolled over: none was clean
+    t.get(1, "1", 200, T0 + 10_000);
+    assert_eq!(t.level(), None, "no baseline from flagged windows");
+    // clean windows form it; a window with a refused request doesn't count
+    let t = T::new(&format!("sequential = 0\n{ORDERS}"));
+    let c = t.state.compiled();
+    for u in 0..40u64 {
+        for i in 0..4u64 {
+            let (_, ticket) = c.bola.check(
+                &t.state.learned.bola,
+                &t.state.runtime.metrics,
+                user(100 + u),
+                &parts("GET", &format!("/api/orders/{}", u * 1000 + i * 31), None),
+                b"",
+                T0,
+            );
+            if u < 30 && i == 3 {
+                ticket.refused(&t.state.learned.bola);
+            }
+        }
+        t.get(100 + u, "1", 200, T0 + 1000);
+    }
+    let ep = c.bola.endpoints[0].id;
+    let folded = t
+        .state
+        .learned
+        .bola
+        .lock()
+        .baselines
+        .peek(&ep)
+        .map(|b| b.folded);
+    assert_eq!(folded, Some(10), "only the 10 windows without a refusal");
+    assert_eq!(t.level(), None, "fewer than 30");
+}
+
+#[test]
+fn the_threshold_climbs_at_most_one_bucket_per_hour() {
+    // normal windows hold 4 unowned objects: threshold 12; windows of 11 (under it) can
+    // only lift it one bucket an hour, not straight to their own level
+    let t = T::new(&format!("sequential = 0\n{ORDERS}"));
+    let mut next = 0u64;
+    let mut windows = |t: &T, n: u64, per: u64, start: u64| {
+        for _ in 0..n {
+            next += 1;
+            for i in 0..per {
+                assert_eq!(
+                    t.get(next, &(next * 100_000 + i * 97).to_string(), 200, start),
+                    None
+                );
+            }
+            t.get(next, "1", 200, start + 900);
+        }
+    };
+    windows(&t, 40, 4, T0);
+    assert_eq!(t.level().map(|l| l.0), Some(4));
+    windows(&t, 200, 11, T0 + 60);
+    assert_eq!(t.level().map(|l| l.0), Some(4), "within the hour");
+    windows(&t, 1, 11, T0 + 3600);
+    assert_eq!(t.level().map(|l| l.0), Some(8), "one bucket");
+    // threshold 24: 23 foreign objects in a window pass, the 24th doesn't
+    for i in 0..23u64 {
+        assert_eq!(
+            t.get(MALLORY, &(i * 4099).to_string(), 200, T0 + 4600),
+            None,
+            "{i}"
+        );
+    }
+    assert_eq!(
+        T::signals(&t.get(MALLORY, "999999", 200, T0 + 4600)),
+        ["unowned"]
+    );
+}
+
+#[test]
+fn response_reading_has_a_global_budget() {
+    let t = T::new(&format!("unowned = 1\n{ORDERS}"));
+    let bola = &t.state.learned.bola;
+    let list = r#"{"orders":[{"id":7002},{"id":7003}]}"#;
+    // all readers together already hold the budget: this answer isn't read
+    bola.teed.store(store::MAX_TEED_BYTES - 10, Relaxed);
+    t.answer(ALICE, "GET", "/api/orders", 200, &[], list, T0);
+    assert!(!t.owns(ALICE, "7002"));
+    assert_eq!(bola.unread.load(Relaxed), 1);
+    assert_eq!(
+        bola.teed.load(Relaxed),
+        store::MAX_TEED_BYTES - 10,
+        "nothing held"
+    );
+    // room again: read, and everything it held is given back
+    bola.teed.store(0, Relaxed);
+    t.answer(ALICE, "GET", "/api/orders", 200, &[], list, T0);
+    assert!(t.owns(ALICE, "7002") && t.owns(ALICE, "7003"));
+    assert_eq!(bola.teed.load(Relaxed), 0);
+    let m = t.state.runtime.metrics.render_with(0, (0, 0, 1));
+    assert!(
+        m.contains("pattern_guard_bola_unread_responses_total 1"),
+        "{m}"
+    );
 }

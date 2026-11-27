@@ -94,6 +94,10 @@ pub(crate) async fn serve_admin(state: Arc<State>, listener: TcpListener, mut to
                                         .bola
                                         .learned_ids
                                         .load(std::sync::atomic::Ordering::Relaxed),
+                                    st.learned
+                                        .bola
+                                        .unread
+                                        .load(std::sync::atomic::Ordering::Relaxed),
                                 ),
                             ),
                             StatusCode::OK,

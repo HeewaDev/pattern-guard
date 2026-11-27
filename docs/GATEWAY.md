@@ -146,8 +146,8 @@ severe layer wins (Block > Challenge > Delay > Allow). The deciding layer appear
 `layer` in the decision log and in `pattern_guard_blocked_total{layer=...}`:
 `deny_list`, `rule`, `geo`, `protocol`, `trap`, `rate_limit`, `operation`, `reputation`,
 `waf`, `behaviour`, `data_leak`, `bola` (new in this release, with
-[BOLA detection](#bola-detection)). Enforced blocks from any layer except `reputation` and
-`trap` count towards automatic bans.
+[BOLA detection](#bola-detection)). Enforced blocks from any layer except `reputation`,
+`trap` and `bola` count towards automatic bans.
 
 ## Client IP
 
@@ -435,38 +435,64 @@ name = "orders"                  # in reasons, the log and the state file; defau
 
 **Ownership is learned, not configured.** Every 2xx JSON answer to a verified user (any
 route, not only the endpoints) is read for ids as it streams to the client: the values of
-`id`, `uuid`, `*_id`, `*Id`, `*_uuid` and of the lists `ids`, `*_ids`, `*Ids`, anywhere in
-the document, within the WAF's JSON caps (depth 32, 1 000 items) and
-`max_response_bytes` (256 KiB). Those objects are the user's: what their lists, searches
-and the objects themselves returned. Creates count too: the id in the `Location` of a
-`POST` / `PUT` answered 2xx or 3xx. When the answer to an object access names the user as
-its owner (an `owner`, `user_id`, `customer`, `created_by`, `email`, … field at the top of
-the object or one level down, holding the user's verified claim (when tokens come from
-one issuer: see [verified identity](#verified-identity)), or `id` / `username` /
-`email` of such an object), the object was theirs and that access no longer counts. An
-object that `shared_after` (3) other users got with a 2xx, without owning it and without
-being flagged, is shared or public and counts against nobody.
+`id`, `_id`, `uuid`, `*_id`, `*Id`, `*_uuid` and of the lists `ids`, `*_ids`, `*Ids`,
+anywhere in the document, within the WAF's JSON caps (depth 32, 1 000 items) and
+`max_response_bytes` (256 KiB). Each id is owned **within its resource** (below), so the
+product ids of a catalog never make anyone the owner of the orders with the same numbers.
+Creates count too: the id in the `Location` of a `POST` / `PUT` answered `201 Created`
+(a redirect's `Location` never does: a `return_to`-style parameter could name anything).
+Only answers to the user's own requests teach: the answer to an object that isn't (yet)
+theirs, or to a request that raised a signal, names someone else's objects and teaches
+nothing, unless it names the user as the owner: an `owner`, `user_id`, `customer`,
+`created_by`, `email`, … field at the top of the object or one level down holding the
+user's verified claim, or `id` / `username` / `email` of such an object (when tokens come
+from one issuer: see [verified identity](#verified-identity)). Then the object
+was theirs, and that access no longer counts. An object that `shared_after` (3) other
+users got with a 2xx, without owning it and without being flagged, is shared or public
+and counts against nobody.
 
-**Signals**, per user and endpoint within `window_secs`:
+**Resources.** An endpoint's resource is the path segment before its parameter
+(`/api/orders/{id}` → `order`) and the parameter's own name without an id suffix
+(`{order}`, `{order_id}`); an endpoint with neither (`/{id}`) is refused. An id in an
+answer belongs to the resource its key names (`order_id`, `parentOrderId` → `order`), or,
+for a bare `id`, to the nearest enclosing key that names one (`{"orders": [{"id": 7}]}`).
+Envelope keys (`data`, `items`, `results`, `records`, `edges`, `node`, …) are looked
+through, unless an object that showed its own `id` first wraps them: the `items` of an
+order are its line items, not orders. A bare `id` with nothing naming it belongs to the
+route the answer came from: an endpoint and its collection (`/api/orders`,
+`/api/orders/recent`) are the endpoint's resource, any other path that of its last word
+(`/api/products?page=2` → `product`). Singular and plural meet (`orders` / `order`,
+`categories` / `category`, `addresses` / `address`); irregular ones don't (`people` /
+`person`: name the parameter as your id fields do, `/api/people/{person}`). Ids of
+resources no endpoint has are not kept at all.
+
+**Signals**, per user and endpoint within `window_secs`, all counting only objects that
+aren't the user's own:
 
 | Signal | Raised when the user, in the window, … | Default |
 |---|---|---|
 | `unowned` | touched this many distinct objects that were neither theirs nor shared | 5 |
-| `distinct` | touched this many distinct objects of any kind (their own too) | 50 |
-| `sequential` | touched this many unowned numeric ids within a block of 16 (enumeration) | 5 |
+| `distinct` | touched this many distinct objects that weren't theirs (shared ones too) | 50 |
+| `sequential` | touched this many unowned numeric ids within a block of 16, among their last 32 unowned numeric ids (enumeration; at most 16) | 5 |
 | `not_found` | got this many 403 / 404 answers, and they were at least half of the answers (probing) | 10 |
-| `pollution` | named the object twice with different values: `?id=` (or the parameter's name) in the query, or a top-level body field, against the path | on (`pollution = false` turns it off) |
+| `pollution` | named the object twice with different values: `?id=` (or the parameter's name) in the query, or a top-level body field (form, multipart or JSON), against the path. Every value of a repeated one counts (`?id=MINE&id=VICTIM`: PHP, Django and Rack read the last), and the whole query and body are read, empty `&&` pairs skipped | on (`pollution = false` turns it off) |
 
-`0` turns a count off. `unowned` and `distinct` rise with the endpoint's normal level:
-once 30 windows have ended, the threshold is at least `factor` (3) times the 95th
-percentile of what users' windows held. On an endpoint whose objects your answers don't
-reveal (everyone looks foreign), the threshold rises instead of flagging everyone; windows
-that raised `sequential`, `not_found` or `pollution` stay out of that baseline. Access to
-an object that is the user's own or shared never raises `unowned`, `sequential` or
-`not_found`, so a flagged user still reaches their own objects, even with
-`action = "block"`. Path values made of lower-case letters, `-` and `_` only
-(`/api/orders/recent`, `/api/users/me`, slugs) name routes, not objects, and are not
-judged; nor are requests without a verified token.
+`0` turns a count off. **An access to an object that is the user's own never raises a
+signal** (only `pollution`, which names another object), so users always reach their own
+objects, however many, even with `action = "block"`.
+
+**Thresholds that follow the endpoint.** `unowned` and `distinct` rise with the
+endpoint's normal level: once 30 windows have ended, the threshold is at least `factor`
+(3) times the level, the 95th percentile of what users' windows held. On an endpoint
+whose objects your answers don't reveal (everyone looks foreign), the threshold rises
+instead of flagging everyone. Only clean windows count: a window that raised any signal,
+or in which a request was refused (blocked or challenged, or would have been in detect
+mode), stays out. So every window counted held less than the threshold of its time, and
+the level in use moves towards the percentile by at most one bucket (×2) an hour, up or
+down: poisoning it takes hours of windows that each stay under the current threshold.
+Path values made of lower-case letters, `-` and `_` only (`/api/orders/recent`,
+`/api/users/me`, slugs) name routes, not objects, and are not judged; nor are requests
+without a verified token.
 
 **Sensitive endpoints.** `sensitivity = "high"` halves an endpoint's count thresholds
 (rounded up, at least 2); thresholds set on the endpoint win over both. Per-route
@@ -479,8 +505,10 @@ request is logged as an `alert` with the reason
 `bola:orders:unowned+sequential user=385e72fd object=daf2da93` and the field
 `pattern_guard.bola`, and counted, while another layer still decides it. With `challenge`
 or `block`, in prevent mode, `bola` is the deciding layer like any other (raised after
-`behaviour`, so it never takes a tie from another layer); a block answers 403 and counts
-towards automatic bans of the client IP.
+`behaviour`, so it never takes a tie from another layer); a block answers 403. **A `bola`
+block never counts towards an automatic ban**: it judges one verified user, who keeps
+being refused while over a threshold, and banning the IP would lock out everyone behind
+it (a NAT, an office) on a signal that can fire on legitimate use.
 
 `pattern_guard.bola` in the decision log (only on flagged requests):
 
@@ -492,16 +520,22 @@ towards automatic bans of the client IP.
 
 `object` is the 64-bit hash of the object id; each count is `[value, threshold]` (the
 threshold as adapted). Metrics: `pattern_guard_bola_flagged_requests_total`,
-`pattern_guard_bola_signals_total{signal}`, `pattern_guard_bola_learned_ids_total` (ids
-learned from answers) and `pattern_guard_bola_users` (users with owned objects
-remembered).
+`pattern_guard_bola_signals_total{signal}`, `pattern_guard_bola_learned_ids_total` (owned
+ids learned from answers), `pattern_guard_bola_users` (users with owned objects
+remembered) and `pattern_guard_bola_unread_responses_total` (answers read only in part
+because all readers together held their memory budget; non-zero means ownership was
+missed under load).
 
 **Memory and privacy.** Users and objects are 64-bit SHA-256 hashes; no id, token or
 claim is stored or logged. Each user's owned objects are two Bloom filters of
 `max_ids_per_user` (512) ids each: the last 512 to 1 024 ids, in 1 KiB each, with ~1 %
-false "owned" answers (a missed signal, never a false one). At most `max_users` (20 000)
-users and as many windows (512 bytes each) are kept, the least recently active evicted,
-plus the sharers of 100 000 objects: up to ~60 MiB at the defaults. With
+false "owned" answers per resource of an endpoint (a missed signal, never a false one).
+One answer adds at most half of `max_ids_per_user` (256) new ids, so no single answer can
+push out what the user owned before it. At most `max_users` (20 000) users and as many
+windows (~0.6 KiB each, ~1.1 KiB with 32 unowned numeric ids) are kept, the least
+recently active evicted, plus the sharers of 100 000 objects: up to ~70 MiB at the
+defaults. Answers being read for ids hold at most
+64 MiB together; past that, an answer is read only as far as it got. With
 [persistence](#persistence), the owned objects and the baselines are saved to
 `<path>.bola`.
 
@@ -512,7 +546,8 @@ enforcing):
   (an app's cached list, links from e-mails) after the gateway restarted without
   persistence or forgot the user (more than `max_users` active) looks foreign, unless the
   object's answer names its owner by the token's user claim. Five such objects in a window
-  raise `unowned`.
+  raise `unowned`. The same goes for objects that came back only under another name (an
+  order shown only as `{"purchase": {"id": …}}`, or a bare `id` from an unrelated route).
 - **Staff and integrations** that read many users' objects legitimately (support, admin
   tools, exports) are flagged. Keep their traffic off the configured endpoints, or raise
   the endpoint's thresholds.
@@ -521,6 +556,10 @@ enforcing):
   `sequential` meanwhile. Configure endpoints whose objects belong to users.
 - **Answers without ids** (HTML pages, ids only in fields such as `number` or `ref`)
   teach nothing: every user looks foreign until the baseline has 30 windows.
+- **What answers vouch for.** Learning trusts the user's own answers: a list route with
+  its own BOLA (`/api/orders?owner=bob` answering bob's orders to mallory), or an answer
+  echoing what the user stored (free-form JSON with an `order_id` key), makes those ids
+  theirs. Line items listed *before* their order's `id` count as the route's resource.
 - **`pollution`** flags an API that uses `?id=` on an object route for something else.
 
 ## Bans and honeypot traps
@@ -1291,10 +1330,13 @@ interval_secs = 300                          # 0 = only at a graceful shutdown; 
 - **Three files** (four with `[bola]`). `path` holds the reputation and the challenge key
   (about 80 bytes per entry); `<path>.engine` holds the behavioural engine;
   `<path>.inventory` the API inventory; `<path>.bola` the owned objects (a few hundred bytes
-  per user, up to ~4.5 KiB for one with a full filter). Each is read and versioned on its
-  own, so a damaged or incompatible engine, inventory or BOLA file costs only that part:
-  bans and clearances still come back. Owned objects saved with another
-  `max_ids_per_user`, and baselines of endpoints no longer configured, are dropped.
+  per user, ~4 KiB for one with both filters full at the defaults). Each is read and
+  versioned on its own, so a damaged or incompatible engine, inventory or BOLA file costs
+  only that part: bans and clearances still come back. Owned objects saved with another
+  `max_ids_per_user`, and baselines of endpoints no longer configured, are dropped. A
+  `.bola` file larger than four times what `max_users` users can need is refused without
+  being read, and only the last `max_users` users are kept while it is read, so a damaged
+  or crafted file can't exhaust memory at startup.
 - **When.** Every `interval_secs` (it applies on reload), and after the graceful shutdown
   (once the connections are closed and the decision log is written; the last save waits
   for a reload in progress and stops the CrowdSec and feed tasks first). Saves run on a
@@ -1386,8 +1428,9 @@ attacker-sized value:
 | Reputation store: each external source (every CrowdSec origin, Suricata, Wazuh) | `limits.max_intel_entries_per_source` (default 500 000); the source's entry closest to expiry is dropped, entries without expiry last | ~350 bytes (≈ 170 MiB for a full source) |
 | API inventory | 10 000 confirmed and 10 000 probation routes (each the least recently seen first out); 32 parameters per route and 100 000 in all (confirmed routes only); 16 status codes per route; 16 client hashes per probation route; 20 000 tracked spec operations; the template collapser: 4 096 parents (least recently used out) of 64 child hashes (the root 256), 16 segments deep; 4 096 cached spec matches; 1 024 labels waiting for their route | method + template, cut at 512 bytes; parameter names of at most 128 bytes with 11 type counters, never a value; `[protocol]` rejects are not recorded; `/inventory` copies the table 256 routes per hold of its lock and serialises it afterwards. Full: ~37 MiB confirmed, a few MiB more on probation |
 | Responses being classified (`[api] classify_one_in`) | 64 at a time; more are not sampled | the first `response_inspection.max_bytes` (256 KiB) of the body: ≤ 16 MiB in all |
-| `[bola]` owned objects per user | `bola.max_users` users (default 20 000, least recently active evicted) | two Bloom filters of `max_ids_per_user` (512) hashed ids, 1 KiB each (the second only once the first is full) |
-| `[bola]` windows per user and endpoint, sharers per object | `bola.max_users` windows; 100 000 objects | ~0.6 KiB per window; ~60 bytes per object (at most 4 users each, hashed) |
+| `[bola]` owned objects per user | `bola.max_users` users (default 20 000, least recently active evicted) | two Bloom filters of `max_ids_per_user` (512) hashed ids, 1 KiB each (the second only once the first is full); one answer adds at most 256 |
+| `[bola]` windows per user and endpoint, sharers per object | `bola.max_users` windows; 100 000 objects | ~0.6 KiB per window, ~1.1 KiB with the last 32 unowned numeric ids (as block hashes); ~60 bytes per object (at most 4 users each, hashed) |
+| `[bola]` answers being read for ids | 64 MiB in total, `bola.max_response_bytes` each | the answer's bytes so far; past the total an answer is read only as far as it got (`pattern_guard_bola_unread_responses_total`) |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 
 **Decision log under pressure.** With `log.mask` on, sensitive values are masked before

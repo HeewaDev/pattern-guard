@@ -425,6 +425,11 @@ pub async fn handle(
     }
     let action = verdict.action();
     let layer = verdict.layer();
+    if action >= Action::Challenge {
+        // (a refused request's window says nothing about normal use: kept out of the
+        // BOLA baseline, in detect mode too)
+        bola_ticket.refused(&state.learned.bola);
+    }
 
     let enforce = c.cfg.mode == Mode::Prevent;
     let decide_us = started.elapsed().as_micros() as u64;
@@ -449,7 +454,8 @@ pub async fn handle(
         state.runtime.metrics.would_mitigate.fetch_add(1, Relaxed);
     }
 
-    // Repeat offenders get banned (bans and traps don't count, they already are one).
+    // Repeat offenders get banned (bans and traps don't count, they already are one; nor
+    // does `[bola]`, a user's signal: see `Layer::counts_towards_bans`).
     if enforce && action == Action::Block && layer.counts_towards_bans() {
         if let Some(d) = c
             .bans

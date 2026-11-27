@@ -41,25 +41,28 @@ header = "x-forwarded-for"
 
 # ---- BOLA detection (needs [identity]): verified users touching objects that aren't
 # theirs. Ownership is learned from the ids in each user's own 2xx JSON answers (lists,
-# creates, the objects themselves). Counts per user and endpoint within window_secs;
-# 0 turns one off. action is independent of mode: "log" (default) records only;
-# "challenge" / "block" apply in prevent mode. See docs/GATEWAY.md#bola-detection.
+# creates), per resource: an endpoint's resource is the segment before its parameter and
+# the parameter's name (/api/orders/{order}). Counts per user and endpoint within
+# window_secs, of objects that aren't the user's own; 0 turns one off. action is
+# independent of mode: "log" (default) records only; "challenge" / "block" apply in
+# prevent mode (never towards IP bans). See docs/GATEWAY.md#bola-detection.
 # [bola]
 # action = "log"
 # window_secs = 900
 # unowned = 5                            # distinct objects neither theirs nor shared
-# distinct = 50                          # distinct objects of any kind
-# sequential = 5                         # unowned numeric ids within a block of 16
+# distinct = 50                          # distinct objects not theirs (shared ones too)
+# sequential = 5                         # unowned numeric ids within a block of 16 (≤ 16)
 # not_found = 10                         # 403 / 404 answers (and at least half of them)
 # pollution = true                       # the object named twice with different values
 # factor = 3.0                           # unowned / distinct rise to factor × the endpoint's p95
 # shared_after = 3                       # other users with a 2xx: the object is shared
 # max_users = 20000                      # users (and windows) remembered
-# max_ids_per_user = 512                 # owned ids per Bloom generation (two kept)
+# max_ids_per_user = 512                 # owned ids per Bloom generation (two kept; half per answer)
 # max_response_bytes = 262144            # bytes of each JSON answer read for ids
 #
 # [[bola.endpoints]]
-# path = "/api/orders/{id}"              # literal segments and {name} parameters
+# path = "/api/orders/{id}"              # literal segments and {name} parameters; the
+#                                        # resource: "orders", or the name of {order}
 # name = "orders"
 # param = "id"                           # the object parameter (default: the last one)
 # methods = ["GET", "PUT", "PATCH", "DELETE"]

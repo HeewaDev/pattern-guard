@@ -86,9 +86,13 @@ impl Layer {
     }
 
     /// Whether an enforced block by this layer counts towards an escalating ban.
-    /// Reputation blocks and trap hits don't: they already are bans.
+    /// Reputation blocks and trap hits don't: they already are bans. `[bola]` blocks
+    /// don't either: they judge one verified user, who keeps being refused while over a
+    /// threshold, and banning the IP would lock out everyone behind it (a NAT, an
+    /// office) on a signal that can fire on legitimate use (a cached list after a
+    /// restart).
     pub fn counts_towards_bans(self) -> bool {
-        !matches!(self, Layer::Reputation | Layer::Trap)
+        !matches!(self, Layer::Reputation | Layer::Trap | Layer::Bola)
     }
 }
 
@@ -224,6 +228,29 @@ mod tests {
                 "behaviour",
                 "data_leak",
                 "bola"
+            ]
+        );
+    }
+
+    #[test]
+    fn which_blocks_count_towards_bans() {
+        let counted: Vec<&str> = (Layer::ALL.iter())
+            .filter(|l| l.counts_towards_bans())
+            .map(|l| l.as_str())
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                "deny_list",
+                "protocol",
+                "rule",
+                "geo",
+                "rate_limit",
+                "operation",
+                "challenge_list",
+                "waf",
+                "behaviour",
+                "data_leak"
             ]
         );
     }

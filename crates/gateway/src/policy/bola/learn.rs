@@ -1,35 +1,47 @@
-//! Ownership learning: the object ids in a user's own successful responses.
+//! Ownership learning: the object ids in a user's own successful responses, each in
+//! its resource namespace (`names.rs`), so ids of one resource never vouch for another.
 //!
 //! * **JSON bodies** (a content type naming JSON, not compressed): the scalars of
-//!   id-like fields (`id`, `*_id`, `*Id`, `uuid`, `*_uuid`, and lists of them: `ids`,
-//!   `*_ids`, `*Ids`) anywhere in the document, read in one pass without building a
-//!   tree, within the WAF's JSON caps (depth 32, 1 000 items per object or array) and
-//!   `bola.max_response_bytes`. A truncated body gives the ids before the cut.
-//! * **Created objects**: the id in the `Location` of a `POST` / `PUT` answered 2xx or
-//!   3xx (the template parameter when it is a configured endpoint, else every id-like
-//!   path segment).
+//!   id-like fields (`id`, `_id`, `*_id`, `*Id`, `uuid`, `*_uuid`, and lists of them:
+//!   `ids`, `*_ids`, `*Ids`) anywhere in the document, read in one pass without building
+//!   a tree, within the WAF's JSON caps (depth 32, 1 000 items per object or array) and
+//!   `bola.max_response_bytes`. A truncated body gives the ids before the cut. Only ids
+//!   in a namespace of a configured endpoint are kept, and one response adds at most
+//!   half a Bloom generation (`Limits::per_response`).
+//! * **Created objects**: the id in the `Location` of a `POST` / `PUT` answered `201
+//!   Created` (the template parameter when it is a configured endpoint, else every
+//!   id-like path segment in the namespace of the segment before it). A redirect's
+//!   `Location` (3xx) teaches nothing: a `return_to`-style parameter would hand over any
+//!   id.
 //! * **Objects that name their owner**: when the answer to an object access names the
 //!   user (their verified user claim) in an owner field near its top (`owner`,
 //!   `user_id`, `customer`, `created_by`, …, or `id` / `username` / `email` of such an
 //!   object; not inside arrays), the object was the user's own, and the access no longer
-//!   counts as unowned. This is what spares a client that opens its objects without
-//!   listing them first (a cached list, a deep link).
+//!   counts. This is what spares a client that opens its objects without listing them
+//!   first (a cached list, a deep link).
+//!
+//! Only answers to the user's own requests teach: not the answer to an access of an
+//! object that isn't (yet) theirs, which names someone else's objects, nor one to a
+//! request that raised a signal, unless it names the user as the owner.
 //!
 //! The body is read as it streams to the client ([`Tee`]): nothing waits, and the ids
 //! are recorded before the last byte is handed on, so the client's next request already
-//! sees them.
+//! sees them. All readers together hold at most `store::MAX_TEED_BYTES`; past that a
+//! response is read only as far as it got.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use hyper::body::{Frame, SizeHint};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use super::store::{Counted, Limits};
+use super::names::{self, Namespaces};
+use super::store::{Counted, Limits, MAX_TEED_BYTES};
 use crate::identity::Claim;
 use crate::proxy::Body;
 use crate::state::State;
@@ -37,8 +49,9 @@ use crate::state::State;
 /// The WAF's JSON caps.
 const MAX_DEPTH: usize = 32;
 const MAX_ITEMS: usize = 1_000;
-/// Most ids taken from one response.
-pub const MAX_IDS_PER_RESPONSE: usize = 2_000;
+/// Most ids collected from one response: what one response may add at the largest
+/// `max_ids_per_user` (`Limits::per_response`).
+pub const MAX_IDS_PER_RESPONSE: usize = 2_048;
 /// Longest id value kept (longer values are not ids).
 const MAX_ID_BYTES: usize = 256;
 
@@ -73,31 +86,6 @@ fn is_uuid(s: &str) -> bool {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_hexdigit(),
         })
-}
-
-/// The stored form of an object id.
-pub fn object_hash(raw: &str) -> Option<u64> {
-    normalize(raw).map(|v| crate::policy::hash("bola-object", &v))
-}
-
-/// Whether a JSON key names one id (`one`) or a list of them.
-fn id_key(k: &str) -> Option<bool> {
-    let lower = k.to_ascii_lowercase();
-    let camel = |suffix: &str| {
-        k.strip_suffix(suffix)
-            .and_then(|p| p.chars().last())
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-    };
-    if lower == "id" || lower == "uuid" || lower.ends_with("_id") || lower.ends_with("-id") {
-        return Some(true);
-    }
-    if lower.ends_with("_uuid") || camel("Id") || camel("ID") || camel("Uuid") {
-        return Some(true);
-    }
-    if lower == "ids" || lower.ends_with("_ids") || camel("Ids") || camel("IDs") {
-        return Some(false);
-    }
-    None
 }
 
 /// Whether a path segment looks like an object id (a number, a UUID, long hex).
@@ -150,32 +138,35 @@ const OWNER_DEPTH: usize = 2;
 /// What a JSON response holds for ownership.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Scan {
-    /// The id hashes (see the module docs).
+    /// The owned-object keys of the ids in configured namespaces (see the module docs).
     pub ids: Vec<u64>,
     /// An owner field holds the user's claim.
     pub names_user: bool,
 }
 
-/// The id hashes in a JSON document, and (with a `claim`) whether it names the user as
-/// an owner (see the module docs).
-pub fn scan(text: &[u8], claim: Option<Claim>) -> Scan {
+/// The owned-object keys of the ids in a JSON document, where `route` is the namespace of
+/// the route it answers, and (with a `claim`) whether it names the user as an owner (see
+/// the module docs).
+pub fn scan(text: &[u8], names: &Namespaces, route: Option<usize>, claim: Option<Claim>) -> Scan {
     let mut out = Scan::default();
     let mut de = serde_json::Deserializer::from_slice(text);
     let _ = Walk {
         depth: 0,
         take: Take::No,
+        ns: route,
         owner: false,
         shallow: claim.is_some(),
         claim,
+        names,
         out: &mut out,
     }
     .deserialize(&mut de);
     out
 }
 
-/// The id hashes in a JSON document.
-pub fn json_ids(text: &[u8]) -> Vec<u64> {
-    scan(text, None).ids
+/// The owned-object keys in a JSON document.
+pub fn json_ids(text: &[u8], names: &Namespaces, route: Option<usize>) -> Vec<u64> {
+    scan(text, names, route, None).ids
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -188,22 +179,25 @@ enum Take {
 }
 
 /// Visits one JSON value, collecting ids.
-struct Walk<'o> {
+struct Walk<'o, 'n> {
     depth: usize,
     take: Take,
+    /// The configured namespace an id here belongs to (`None`: not one).
+    ns: Option<usize>,
     /// The value is (in) an owner field.
     owner: bool,
     /// Owner keys count here: no array on the way, less than [`OWNER_DEPTH`] deep.
     shallow: bool,
     claim: Option<Claim>,
+    names: &'n Namespaces,
     out: &'o mut Scan,
 }
 
-impl Walk<'_> {
+impl<'n> Walk<'_, 'n> {
     fn push(&mut self, v: &str) {
         if self.take != Take::No && self.out.ids.len() < MAX_IDS_PER_RESPONSE {
-            if let Some(h) = object_hash(v) {
-                self.out.ids.push(h);
+            if let Some(k) = self.ns.and_then(|i| self.names.key(i, v)) {
+                self.out.ids.push(k);
             }
         }
         if self.owner && !self.out.names_user && self.claim.is_some_and(|c| c.matches(v)) {
@@ -211,20 +205,21 @@ impl Walk<'_> {
         }
     }
 
-    fn child(&mut self, take: Take, owner: bool, shallow: bool) -> Walk<'_> {
-        let out = &mut *self.out;
+    fn child(&mut self, take: Take, ns: Option<usize>, owner: bool, shallow: bool) -> Walk<'_, 'n> {
         Walk {
             depth: self.depth + 1,
             take,
+            ns,
             owner,
             shallow,
             claim: self.claim,
-            out,
+            names: self.names,
+            out: &mut *self.out,
         }
     }
 }
 
-impl<'de> DeserializeSeed<'de> for Walk<'_> {
+impl<'de> DeserializeSeed<'de> for Walk<'_, '_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
@@ -232,7 +227,7 @@ impl<'de> DeserializeSeed<'de> for Walk<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for Walk<'_> {
+impl<'de> Visitor<'de> for Walk<'_, '_> {
     type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -277,20 +272,34 @@ impl<'de> Visitor<'de> for Walk<'_> {
             return Ok(());
         }
         let mut items = 0;
+        // the object showed its own id: what it wraps are its sub-objects
+        let mut entity = false;
         while let Some(k) = m.next_key::<Cow<'de, str>>()? {
             items += 1;
             if items > MAX_ITEMS {
                 m.next_value::<IgnoredAny>()?;
                 continue;
             }
-            let take = match id_key(&k) {
-                Some(true) => Take::One,
-                Some(false) => Take::List,
-                None => Take::No,
+            let (take, ns) = match names::id_key(&k) {
+                Some((one, prefix)) => {
+                    let take = if one { Take::One } else { Take::List };
+                    match prefix {
+                        Some(p) => (take, self.names.of(names::last_word(p))),
+                        None => {
+                            entity = true;
+                            (take, self.ns)
+                        }
+                    }
+                }
+                None => match names::noun(&k) {
+                    Some(n) if names::is_wrapper(&n) && !entity => (Take::No, self.ns),
+                    Some(n) => (Take::No, self.names.index(&n)),
+                    None => (Take::No, self.ns),
+                },
             };
             let shallow = self.shallow && self.depth + 1 < OWNER_DEPTH;
             let owner = (self.shallow && owner_key(&k)) || (self.owner && owner_field(&k));
-            m.next_value_seed(self.child(take, owner, shallow))?;
+            m.next_value_seed(self.child(take, ns, owner, shallow))?;
         }
         Ok(())
     }
@@ -306,6 +315,7 @@ impl<'de> Visitor<'de> for Walk<'_> {
         } else {
             Take::No
         };
+        let ns = self.ns;
         let mut items = 0;
         loop {
             items += 1;
@@ -314,7 +324,7 @@ impl<'de> Visitor<'de> for Walk<'_> {
             let more = if items > MAX_ITEMS {
                 s.next_element::<IgnoredAny>()?.is_some()
             } else {
-                s.next_element_seed(self.child(take, false, false))?
+                s.next_element_seed(self.child(take, ns, false, false))?
                     .is_some()
             };
             if !more {
@@ -334,8 +344,14 @@ pub fn learnable(headers: &hyper::HeaderMap) -> bool {
 /// Where the learner records what it read.
 pub struct Sink {
     pub state: Arc<State>,
+    /// The configured namespaces, and the one of the route the response answers.
+    pub names: Arc<Namespaces>,
+    pub route: Option<usize>,
     pub user: u64,
     pub limits: Limits,
+    /// The ids may be learned (the request was no access to someone else's object and
+    /// raised no signal); otherwise only an answer that names the user teaches.
+    pub teaches: bool,
     /// The user's claim and the access the response answers, when that access counted
     /// as unowned: a response naming the user takes it back.
     pub vouch: Option<(Claim, Counted)>,
@@ -344,22 +360,29 @@ pub struct Sink {
 impl Sink {
     fn record(&self, body: &[u8]) {
         let claim = self.vouch.as_ref().map(|(c, _)| *c);
-        let scan = scan(body, claim);
+        let scan = scan(body, &self.names, self.route, claim);
         let bola = &self.state.learned.bola;
-        bola.learn(self.user, &scan.ids, self.limits);
-        if let Some((_, counted)) = self.vouch.as_ref().filter(|_| scan.names_user) {
+        let vouched = self.vouch.as_ref().filter(|_| scan.names_user);
+        if self.teaches || vouched.is_some() {
+            bola.learn(self.user, &scan.ids, self.limits);
+        }
+        if let Some((_, counted)) = vouched {
             bola.vouch(self.user, counted, self.limits);
         }
     }
 }
 
 /// A response body passed through unchanged while its first `max` bytes are kept; when
-/// it ends (or reaches `max`, or is dropped) the kept bytes are read for ids.
+/// it ends (or reaches `max`, or is dropped) the kept bytes are read for ids. The kept
+/// bytes count against `MAX_TEED_BYTES` for all readers together; a frame that doesn't
+/// fit ends the reading there.
 pub struct Tee {
     inner: Body,
     buf: Vec<u8>,
     max: usize,
     sink: Option<Sink>,
+    /// Bytes of `buf` reserved in `BolaState::teed`.
+    held: usize,
 }
 
 impl Tee {
@@ -369,14 +392,44 @@ impl Tee {
             buf: Vec::new(),
             max,
             sink: Some(sink),
+            held: 0,
         }
     }
 
-    fn finish(&mut self) {
-        if let Some(sink) = self.sink.take() {
-            sink.record(&self.buf);
-            self.buf = Vec::new();
+    /// Keeps `data` (up to `max`); false when the global budget has no room for it.
+    fn keep(&mut self, data: &[u8]) -> bool {
+        let Some(sink) = &self.sink else {
+            return true;
+        };
+        let want = data.len().min(self.max.saturating_sub(self.buf.len()));
+        if want == 0 {
+            return true;
         }
+        let teed = &sink.state.learned.bola.teed;
+        if teed.fetch_add(want, Relaxed) + want > MAX_TEED_BYTES {
+            teed.fetch_sub(want, Relaxed);
+            sink.state.learned.bola.unread.fetch_add(1, Relaxed);
+            return false;
+        }
+        self.held += want;
+        self.buf.extend_from_slice(&data[..want]);
+        true
+    }
+
+    fn release(&mut self) {
+        if let Some(sink) = &self.sink {
+            sink.state.learned.bola.teed.fetch_sub(self.held, Relaxed);
+        }
+        self.held = 0;
+        self.buf = Vec::new();
+    }
+
+    fn finish(&mut self) {
+        if let Some(sink) = &self.sink {
+            sink.record(&self.buf);
+        }
+        self.release();
+        self.sink = None;
     }
 }
 
@@ -393,18 +446,18 @@ impl hyper::body::Body for Tee {
         match &polled {
             Poll::Ready(Some(Ok(frame))) => {
                 if this.sink.is_some() {
-                    if let Some(data) = frame.data_ref() {
-                        let room = this.max.saturating_sub(this.buf.len());
-                        this.buf.extend_from_slice(&data[..data.len().min(room)]);
-                    }
+                    let fits = frame.data_ref().is_none_or(|d| this.keep(d));
                     // before the last bytes go out, so the next request sees the ids
-                    if this.buf.len() >= this.max || this.inner.is_end_stream() {
+                    if !fits || this.buf.len() >= this.max || this.inner.is_end_stream() {
                         this.finish();
                     }
                 }
             }
             Poll::Ready(None) => this.finish(),
-            Poll::Ready(Some(Err(_))) => this.sink = None,
+            Poll::Ready(Some(Err(_))) => {
+                this.release();
+                this.sink = None;
+            }
             Poll::Pending => {}
         }
         polled
@@ -430,12 +483,22 @@ impl Drop for Tee {
 mod tests {
     use super::*;
 
-    fn ids(json: &str) -> Vec<u64> {
-        json_ids(json.as_bytes())
+    /// The namespaces of `words`.
+    fn space(words: &[&str]) -> Namespaces {
+        let mut n = Namespaces::default();
+        for w in words {
+            n.add(names::noun(w).unwrap());
+        }
+        n
     }
 
-    fn h(v: &str) -> u64 {
-        object_hash(v).unwrap()
+    /// The owned-object key of `v` in the namespace `word`.
+    fn k(ns: &Namespaces, word: &str, v: &str) -> u64 {
+        ns.key(ns.of(word).unwrap(), v).unwrap()
+    }
+
+    fn ids(json: &str, ns: &Namespaces, route: &str) -> Vec<u64> {
+        json_ids(json.as_bytes(), ns, ns.of(route))
     }
 
     #[test]
@@ -457,97 +520,204 @@ mod tests {
         assert!(!is_word("1077") && !is_word("Xk9fQ2") && !is_word("aBcDeF") && !is_word("o-12"));
         assert!(id_like_segment("1077") && id_like_segment("deadbeefdeadbeef"));
         assert!(!id_like_segment("orders") && !id_like_segment(""));
+        // the same id in two namespaces is two keys
+        let ns = space(&["orders", "products"]);
+        assert_ne!(k(&ns, "order", "7"), k(&ns, "product", "7"));
+        assert_eq!(k(&ns, "orders", "007"), k(&ns, "order", "7"));
     }
 
     #[test]
-    fn id_fields_anywhere_in_the_document() {
+    fn id_fields_anywhere_in_their_namespace() {
+        let ns = space(&["orders", "customers", "products", "users"]);
         let got = ids(
             r#"{"data":[{"id":1077,"total":"9.50","customer_id":"c-9","items":[{"productId":5}]},
                {"id":"1078","note":"id 99"}],"page":{"next_ids":[1079,"1080"],"count":2},
                "ID":7,"user-id":8,"orderID":9,"uuid":"123E4567-E89B-12D3-A456-426614174000",
-               "valid":true,"identity":"nope","idle":3,"paid":4,"width":5}"#,
+               "valid":true,"identity":"nope","idle":3,"paid":4,"width":5,"_id":10}"#,
+            &ns,
+            "orders",
         );
-        let want: Vec<u64> = [
-            "1077",
-            "c-9",
-            "5",
-            "1078",
-            "1079",
-            "1080",
-            "7",
-            "8",
-            "9",
-            "123e4567-e89b-12d3-a456-426614174000",
-        ]
-        .iter()
-        .map(|v| h(v))
-        .collect();
+        let want = [
+            k(&ns, "order", "1077"),
+            k(&ns, "customer", "c-9"),
+            k(&ns, "product", "5"),
+            k(&ns, "order", "1078"),
+            k(&ns, "order", "7"),
+            k(&ns, "user", "8"),
+            k(&ns, "order", "9"),
+            k(&ns, "order", "123e4567-e89b-12d3-a456-426614174000"),
+            k(&ns, "order", "10"),
+        ];
         assert_eq!(got, want);
         // floats that are integers, negative and fractional numbers, null, objects
-        assert_eq!(ids(r#"{"id":1.0e3}"#), [h("1000")]);
-        assert!(ids(r#"{"id":-3,"x_id":1.5,"y_id":null,"z_id":{"a":1}}"#).is_empty());
+        assert_eq!(
+            ids(r#"{"id":1.0e3}"#, &ns, "order"),
+            [k(&ns, "order", "1000")]
+        );
+        assert!(
+            ids(
+                r#"{"id":-3,"order_id":1.5,"user_id":null,"product_id":{"a":1}}"#,
+                &ns,
+                "order"
+            )
+            .is_empty()
+        );
         // a top-level array of objects, and an id list's objects are walked too
-        assert_eq!(ids(r#"[{"id":1},{"id":2}]"#), [h("1"), h("2")]);
-        assert_eq!(ids(r#"{"ids":[{"id":3}]}"#), [h("3")]);
+        assert_eq!(
+            ids(r#"[{"id":1},{"id":2}]"#, &ns, "orders"),
+            [k(&ns, "order", "1"), k(&ns, "order", "2")]
+        );
+        assert_eq!(
+            ids(r#"{"ids":[{"id":3}]}"#, &ns, "orders"),
+            [k(&ns, "order", "3")]
+        );
+        assert_eq!(
+            ids(r#"{"order_ids":[4,"5"],"parentOrderId":6}"#, &ns, "x"),
+            [
+                k(&ns, "order", "4"),
+                k(&ns, "order", "5"),
+                k(&ns, "order", "6")
+            ]
+        );
+    }
+
+    #[test]
+    fn ids_of_other_resources_are_not_kept() {
+        let ns = space(&["orders"]);
+        // a catalog, by its key or by its route
+        let catalog = r#"{"products":[{"id":1},{"id":2}]}"#;
+        assert!(ids(catalog, &ns, "products").is_empty());
+        assert!(
+            ids(catalog, &ns, "orders").is_empty(),
+            "the key wins over the route"
+        );
+        assert!(ids(r#"{"data":[{"id":1},{"id":2}]}"#, &ns, "products").is_empty());
+        assert!(
+            ids(r#"[{"id":1}]"#, &ns, "x").is_empty(),
+            "an unknown route"
+        );
+        assert_eq!(
+            ids(
+                r#"{"data":[{"id":1}],"meta":{"product_id":2}}"#,
+                &ns,
+                "orders"
+            ),
+            [k(&ns, "order", "1")]
+        );
+        // what an order wraps is its own (line items, chosen products), not orders
+        assert_eq!(
+            ids(
+                r#"{"id":100,"items":[{"id":150},{"id":151}],"customer":{"id":9}}"#,
+                &ns,
+                "orders"
+            ),
+            [k(&ns, "order", "100")]
+        );
+        // ... unless it shows its id last: the wrapped objects fall to the route
+        assert_eq!(
+            ids(r#"{"items":[{"id":150}],"id":100}"#, &ns, "orders"),
+            [k(&ns, "order", "150"), k(&ns, "order", "100")]
+        );
+        // envelopes of envelopes, as GraphQL answers
+        assert_eq!(
+            ids(
+                r#"{"data":{"orders":{"edges":[{"node":{"id":"T3"}}]}}}"#,
+                &ns,
+                "graphql"
+            ),
+            [k(&ns, "order", "T3")]
+        );
+        assert!(
+            ids(
+                r#"{"data":{"viewer":{"edges":[{"node":{"id":"T3"}}]}}}"#,
+                &ns,
+                "orders"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn caps_and_broken_documents() {
+        let ns = space(&["orders"]);
+        let o = |v: &str| k(&ns, "order", v);
         // what precedes a cut or a syntax error counts
         assert_eq!(
-            ids(r#"{"items":[{"id":1},{"id":2},{"id":"#),
-            [h("1"), h("2")]
+            ids(r#"{"items":[{"id":1},{"id":2},{"id":"#, &ns, "orders"),
+            [o("1"), o("2")]
         );
-        assert!(ids("not json").is_empty());
+        assert!(ids("not json", &ns, "orders").is_empty());
         // deeper than 32 levels is skipped, not followed
         let deep = format!("{}{{\"id\":1}}{}", "[".repeat(40), "]".repeat(40));
-        assert!(ids(&deep).is_empty());
+        assert!(ids(&deep, &ns, "orders").is_empty());
         let shallow = format!("{}{{\"id\":1}}{}", "[".repeat(20), "]".repeat(20));
-        assert_eq!(ids(&shallow), [h("1")]);
+        assert_eq!(ids(&shallow, &ns, "orders"), [o("1")]);
         // at most 1 000 items per array, MAX_IDS_PER_RESPONSE per response
         let many: Vec<String> = (0..1500).map(|i| format!("{{\"id\":{i}}}")).collect();
-        assert_eq!(ids(&format!("[{}]", many.join(","))).len(), 1000);
+        assert_eq!(
+            ids(&format!("[{}]", many.join(",")), &ns, "orders").len(),
+            1000
+        );
         let lists: Vec<String> = (0..5)
             .map(|j| {
                 let v: Vec<String> = (0..900).map(|i| (j * 1000 + i).to_string()).collect();
-                format!("\"l{j}_ids\":[{}]", v.join(","))
+                format!("\"l{j}_order_ids\":[{}]", v.join(","))
             })
             .collect();
         assert_eq!(
-            ids(&format!("{{{}}}", lists.join(","))).len(),
+            ids(&format!("{{{}}}", lists.join(",")), &ns, "x").len(),
             MAX_IDS_PER_RESPONSE
         );
     }
 
     #[test]
     fn responses_that_name_the_user_as_owner() {
-        let alice = Some(Claim::new("https://id.example", "alice"));
-        let n42 = Some(Claim::new("https://id.example", "42"));
-        let names = |json: &str, claim| scan(json.as_bytes(), claim).names_user;
-        assert!(names(r#"{"id":7,"owner":"alice"}"#, alice));
-        assert!(names(r#"{"id":7,"user_id":42}"#, n42));
-        assert!(names(r#"{"id":7,"customerId":"42"}"#, n42));
-        assert!(names(r#"{"data":{"id":7,"created_by":"alice"}}"#, alice));
-        assert!(names(r#"{"id":7,"owner":{"id":42,"name":"x"}}"#, n42));
-        assert!(names(r#"{"order":{"owner":{"email":"alice"}}}"#, alice));
-        // someone else, other fields, arrays, too deep, no claim: no
-        assert!(!names(r#"{"id":7,"owner":"bob"}"#, alice));
-        assert!(!names(r#"{"id":42,"total":"alice","note":"alice"}"#, n42));
-        assert!(!names(r#"{"id":7,"name":"alice"}"#, alice));
-        assert!(!names(r#"{"id":7,"comments":[{"author":"alice"}]}"#, alice));
-        assert!(!names(r#"[{"owner":"alice"}]"#, alice));
-        assert!(!names(r#"{"a":{"b":{"owner":"alice"}}}"#, alice));
-        assert!(!names(r#"{"owner":{"friend":{"id":"alice"}}}"#, alice));
+        let ns = space(&["orders"]);
+        let alice = Claim::new("https://id.example", "alice");
+        let n42 = Claim::new("https://id.example", "42");
+        let names = |json: &str, claim: Option<Claim>| {
+            scan(json.as_bytes(), &ns, ns.of("orders"), claim).names_user
+        };
+        assert!(names(r#"{"id":7,"owner":"alice"}"#, Some(alice)));
+        assert!(names(r#"{"id":7,"user_id":42}"#, Some(n42)));
+        assert!(names(r#"{"id":7,"customerId":"42"}"#, Some(n42)));
+        assert!(names(
+            r#"{"data":{"id":7,"created_by":"alice"}}"#,
+            Some(alice)
+        ));
+        assert!(names(r#"{"id":7,"owner":{"id":42,"name":"x"}}"#, Some(n42)));
+        assert!(names(
+            r#"{"order":{"owner":{"email":"alice"}}}"#,
+            Some(alice)
+        ));
+        // someone else, other fields, arrays, too deep, no claim, another issuer: no
+        assert!(!names(r#"{"id":7,"owner":"bob"}"#, Some(alice)));
+        assert!(!names(
+            r#"{"id":42,"total":"alice","note":"alice"}"#,
+            Some(n42)
+        ));
+        assert!(!names(r#"{"id":7,"name":"alice"}"#, Some(alice)));
+        assert!(!names(
+            r#"{"id":7,"comments":[{"author":"alice"}]}"#,
+            Some(alice)
+        ));
+        assert!(!names(r#"[{"owner":"alice"}]"#, Some(alice)));
+        assert!(!names(r#"{"a":{"b":{"owner":"alice"}}}"#, Some(alice)));
+        assert!(!names(
+            r#"{"owner":{"friend":{"id":"alice"}}}"#,
+            Some(alice)
+        ));
         assert!(!names(r#"{"owner":"alice"}"#, None));
         // an answer names no issuer, so a claim matches under its own; that is why
         // `[identity]` gives no claim when tokens may come from several issuers
-        let elsewhere = Some(Claim::new("https://other.example", "alice"));
+        let elsewhere = Claim::new("https://other.example", "alice");
         assert_ne!(elsewhere, alice, "the claim is bound to its issuer");
-        assert!(names(r#"{"owner":"alice"}"#, elsewhere));
+        assert!(names(r#"{"owner":"alice"}"#, Some(elsewhere)));
         // the ids are the same with or without the claim
-        let doc = r#"{"id":7,"owner_id":42,"items":[{"id":8}]}"#;
-        assert_eq!(scan(doc.as_bytes(), n42).ids, json_ids(doc.as_bytes()));
-        assert_eq!(json_ids(doc.as_bytes()), [h("7"), h("42"), h("8")]);
+        let doc = r#"{"id":7,"owner_id":42,"items":[{"order_id":8}]}"#;
+        let with = scan(doc.as_bytes(), &ns, ns.of("orders"), Some(n42)).ids;
+        assert_eq!(with, ids(doc, &ns, "orders"));
+        assert_eq!(with, [k(&ns, "order", "7"), k(&ns, "order", "8")]);
     }
 
     #[test]

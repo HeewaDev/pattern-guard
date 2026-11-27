@@ -162,10 +162,10 @@ pub struct BolaConfig {
     /// Distinct objects neither owned nor shared (0 = off).
     #[serde(default = "d_bola_unowned")]
     pub unowned: u32,
-    /// Distinct objects of any kind (0 = off).
+    /// Distinct objects that aren't the user's own, shared ones too (0 = off).
     #[serde(default = "d_bola_distinct")]
     pub distinct: u32,
-    /// Unowned numeric ids close together (0 = off).
+    /// Unowned numeric ids close together, at most 16 (0 = off).
     #[serde(default = "d_bola_sequential")]
     pub sequential: u32,
     /// 403 / 404 answers, when at least half of the answers (0 = off).
@@ -1481,6 +1481,12 @@ impl GatewayConfig {
             .any(|&v| v > max)
         {
             return Err(format!("bola: thresholds must be at most {max}"));
+        }
+        if b.sequential > crate::policy::bola::store::BLOCK_IDS {
+            return Err(format!(
+                "bola.sequential must be at most {} (the ids in a block)",
+                crate::policy::bola::store::BLOCK_IDS
+            ));
         }
         if !(1.0..=100.0).contains(&b.factor) {
             return Err("bola.factor must be between 1 and 100".into());

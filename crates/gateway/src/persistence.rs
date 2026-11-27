@@ -18,7 +18,9 @@
 //!   operations), versioned on its own. Every cap is applied again when it is read.
 //! - `<path>.bola`, only while `[bola]` judges endpoints: each user's owned objects (Bloom
 //!   filters of hashed ids, least recently active first) and the endpoints' baselines
-//!   (`policy::bola::persist`). A few hundred bytes per user, up to ~4.5 KiB at full caps.
+//!   (`policy::bola::persist`). A few hundred bytes per user, ~4 KiB at the defaults; a
+//!   file larger than `[bola]`'s limits can need is refused unread, and only the last
+//!   `max_users` users are kept while it is read.
 //!
 //! **Load** at startup, before serving and before CrowdSec's first pull (whose full list
 //! then replaces the restored CrowdSec entries). Each file is parsed on its own and
@@ -713,22 +715,35 @@ pub(crate) fn restore(state: &State, path: &Path) {
     if c.bola.active() {
         let file = bola_path(path);
         let none = "BOLA detection starts with no owned objects learned";
-        match read::<crate::policy::bola::persist::Saved>(&file) {
-            Read::Missing => {}
-            Read::Bad(why, keep) => warn(&file, &why, keep, none),
-            Read::Ok(saved) => {
-                let ids = c.bola.endpoint_ids();
-                match state.learned.bola.import(saved, c.bola.limits, &ids) {
-                    Ok(r) => eprintln!(
-                        "pattern-guard-gateway: restored the owned objects of {} users and {} BOLA baselines from {} ({} dropped)",
-                        r.users,
-                        r.baselines,
-                        file.display(),
-                        r.dropped
-                    ),
-                    Err(e) => warn(&file, &e, true, none),
+        let limits = c.bola.limits;
+        let max = crate::policy::bola::persist::max_file_bytes(limits);
+        match File::open(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => warn(&file, &format!("cannot read it ({e})"), false, none),
+            Ok(f) => match f.metadata().map(|m| m.len()) {
+                Ok(len) if len > max => warn(
+                    &file,
+                    &format!("{len} bytes, more than the {max} that [bola]'s limits can need"),
+                    true,
+                    none,
+                ),
+                Err(e) => warn(&file, &format!("cannot read it ({e})"), false, none),
+                Ok(_) => {
+                    // (`take`: a file that grows while it is read still ends at `max`)
+                    let r = BufReader::with_capacity(1 << 20, io::Read::take(f, max));
+                    let ids = c.bola.endpoint_ids();
+                    match state.learned.bola.import(r, limits, &ids, now_secs()) {
+                        Ok(r) => eprintln!(
+                            "pattern-guard-gateway: restored the owned objects of {} users and {} BOLA baselines from {} ({} dropped)",
+                            r.users,
+                            r.baselines,
+                            file.display(),
+                            r.dropped
+                        ),
+                        Err(e) => warn(&file, &e, true, none),
+                    }
                 }
-            }
+            },
         }
     }
 }

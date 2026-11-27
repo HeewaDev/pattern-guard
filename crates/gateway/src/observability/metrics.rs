@@ -151,8 +151,9 @@ impl Metrics {
             .or_default() += 1;
     }
 
-    /// `bola`: (users with owned objects remembered, owned ids learned so far).
-    pub fn render_with(&self, intel_entries: usize, bola: (usize, u64)) -> String {
+    /// `bola`: (users with owned objects remembered, owned ids learned so far, answers
+    /// not read in full for want of room).
+    pub fn render_with(&self, intel_entries: usize, bola: (usize, u64, u64)) -> String {
         let mut s = self.render(intel_entries);
         let _ = writeln!(
             s,
@@ -169,8 +170,9 @@ impl Metrics {
         let _ = writeln!(
             s,
             "# HELP pattern_guard_bola_learned_ids_total Object ids learned as owned from users' own responses.\n# TYPE pattern_guard_bola_learned_ids_total counter\npattern_guard_bola_learned_ids_total {}\n\
-             # HELP pattern_guard_bola_users Users whose owned objects are remembered.\n# TYPE pattern_guard_bola_users gauge\npattern_guard_bola_users {}",
-            bola.1, bola.0
+             # HELP pattern_guard_bola_users Users whose owned objects are remembered.\n# TYPE pattern_guard_bola_users gauge\npattern_guard_bola_users {}\n\
+             # HELP pattern_guard_bola_unread_responses_total Answers read for ids only in part or not at all, because all readers together held their memory budget.\n# TYPE pattern_guard_bola_unread_responses_total counter\npattern_guard_bola_unread_responses_total {}",
+            bola.1, bola.0, bola.2
         );
         s
     }
