@@ -3,3 +3,4 @@ guard.toml
 .env
 graphify-out/
 tools/eval/data/
+CLAUDE.md

@@ -227,7 +227,7 @@ scripts/fetch_eval_data.sh    pinned commits + SHA-256 for the CRS tests and the
 tools/eval/data/README.md     what each dataset is, its licence, and whether it is hold-out or development data
 SECURITY.md                   disclosure process (M7)
 dashboard/                    React + Vite + shadcn management UI (see the dashboard section below)
-CLAUDE.md, docs/architecture/ (present)
+docs/architecture/            (present)
 ```
 
 ## Target: management dashboard (M6)
