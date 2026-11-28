@@ -2746,6 +2746,12 @@ async fn start_sandbox() -> SocketAddr {
                         (req.headers().get(h))
                             .map_or("-".to_string(), |v| v.to_str().unwrap().to_string())
                     };
+                    if path.starts_with("/echo-origin") {
+                        let body = format!("sandbox origin={}", seen("x-origin-auth"));
+                        return Ok::<_, Infallible>(Response::new(
+                            Full::new(Bytes::from(body)).boxed(),
+                        ));
+                    }
                     let body = format!(
                         "sandbox {} {} cookie={} authorization={} x-api-token={} x-auth-token={}",
                         req.method(),
@@ -3096,6 +3102,24 @@ async fn shadow_mode_sends_blocks_to_the_sandbox() {
     ] {
         assert!(m.contains(line), "{line}: {m}");
     }
+}
+
+#[tokio::test]
+async fn the_origin_secret_never_reaches_the_shadow_sandbox() {
+    let sandbox = start_sandbox().await;
+    let secret = "0123456789abcdef0123456789abcdef";
+    let gw = start_gateway(&format!(
+        "[origin_auth]\nenabled = true\nsecret = \"{secret}\"\n[block_response]\nmode = \"shadow\"\nshadow_upstream = \"http://{sandbox}\"\nshadow_forward_credentials = true\n"
+    ))
+    .await;
+    // a blocked request goes to the sandbox without the secret, even when the client's
+    // credentials are forwarded to it
+    let r = send(gw.addr, "GET", &format!("/echo-origin{XSS}"), &[], "").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, "sandbox origin=-");
+    // an allowed one still gets it at the application
+    let r = send(gw.addr, "GET", "/echo-origin", &[], "").await;
+    assert_eq!(r.body, format!("origin={secret}"));
 }
 
 #[tokio::test]
