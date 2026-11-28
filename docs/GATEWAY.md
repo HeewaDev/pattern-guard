@@ -436,14 +436,23 @@ name = "orders"                  # in reasons, the log and the state file; defau
 **Ownership is learned, not configured.** Every 2xx JSON answer to a verified user (any
 route, not only the endpoints) is read for ids as it streams to the client: the values of
 `id`, `_id`, `uuid`, `*_id`, `*Id`, `*_uuid` and of the lists `ids`, `*_ids`, `*Ids`,
-anywhere in the document, within the WAF's JSON caps (depth 32, 1 000 items) and
+anywhere in the document, within its JSON caps (depth 32, 1 000 items) and
 `max_response_bytes` (256 KiB). Each id is owned **within its resource** (below), so the
 product ids of a catalog never make anyone the owner of the orders with the same numbers.
-Creates count too: the id in the `Location` of a `POST` / `PUT` answered `201 Created`
-(a redirect's `Location` never does: a `return_to`-style parameter could name anything).
-Only answers to the user's own requests teach: the answer to an object that isn't (yet)
-theirs, or to a request that raised a signal, names someone else's objects and teaches
-nothing, unless it names the user as the owner: an `owner`, `user_id`, `customer`,
+Creates count too: the last segment of the `Location` of a `POST` / `PUT` answered `201
+Created` when it is an id (not its parents: `/api/orders/1077/items/5` names the order the
+item was added to, not one the user owns; a redirect's `Location` never teaches: a
+`return_to`-style parameter could name anything), and a `PUT` to an endpoint's object
+answered `201` (an object created under an id the client chose) is the user's at once.
+**A request never teaches what it named itself**: ids in its path, query or top-level body
+fields (the first 64 KiB) are skipped in its answer, so a filter echo
+(`?order_id=1077` answered `{"filters": {"order_id": 1077}}`), a sub-route
+(`/api/orders/1077/items` answering `{"order_id": 1077}`) or an error echoing a sent field
+hands over nothing. Only answers to the user's own requests teach: the answer to an object
+that isn't (yet) theirs, whatever the method (also one outside `methods`, which isn't
+judged), to a request that raised a signal, or to one another layer blocked (or would have,
+in detect mode) names someone else's objects and teaches nothing, unless it names the user
+as the owner: an `owner`, `user_id`, `customer`,
 `created_by`, `email`, … field at the top of the object or one level down holding the
 user's verified claim, or `id` / `username` / `email` of such an object (when tokens come
 from one issuer: see [verified identity](#verified-identity)). Then the object
@@ -461,10 +470,25 @@ through, unless an object that showed its own `id` first wraps them: the `items`
 order are its line items, not orders. A bare `id` with nothing naming it belongs to the
 route the answer came from: an endpoint and its collection (`/api/orders`,
 `/api/orders/recent`) are the endpoint's resource, any other path that of its last word
-(`/api/products?page=2` → `product`). Singular and plural meet (`orders` / `order`,
+(`/api/products?page=2` → `product`). A compound key names the resource of its last word
+that is one (`myOrders`, `recentOrders`, `orderList`, `order_history` → `order`), and
+`data`, `results` or `payload` stay envelopes even under an object with an `id` (a request
+id beside the list). Singular and plural meet (`orders` / `order`,
 `categories` / `category`, `addresses` / `address`); irregular ones don't (`people` /
 `person`: name the parameter as your id fields do, `/api/people/{person}`). Ids of
 resources no endpoint has are not kept at all.
+
+**Scope.** An endpoint with other parameters (`/t/{tenant}/invoices/{id}`,
+`/api/users/{user}/orders/{order}`) keys its objects by them too, for APIs that number
+objects per parent: invoice 5 of `acme` is not invoice 5 of `globex`. Its objects are
+learned from answers to its own routes (`/t/acme/invoices`, the objects, a create's
+`Location`) or from an answer naming the user as owner; an id learned elsewhere doesn't
+vouch for them.
+
+**Ids as the application reads them.** Leading zeros are stripped before the 256-byte cap
+(`000…0001077` is 1077, as integer parsing reads it), a `;` ends the id (matrix parameters,
+which servlet containers drop) and `5.0` is 5; a longer value is judged as an opaque object
+that is never owned.
 
 **Signals**, per user and endpoint within `window_secs`, all counting only objects that
 aren't the user's own:
@@ -476,6 +500,9 @@ aren't the user's own:
 | `sequential` | touched this many unowned numeric ids within a block of 16, among their last 32 unowned numeric ids (enumeration; at most 16) | 5 |
 | `not_found` | got this many 403 / 404 answers, and they were at least half of the answers (probing) | 10 |
 | `pollution` | named the object twice with different values: `?id=` (or the parameter's name) in the query, or a top-level body field (form, multipart or JSON), against the path. Every value of a repeated one counts (`?id=MINE&id=VICTIM`: PHP, Django and Rack read the last), and the whole query and body are read, empty `&&` pairs skipped | on (`pollution = false` turns it off) |
+
+`pollution` reads keys as lenient frameworks bind them: any case (`?ID=`), `;` as a
+separator, and `.` or a space for `_` (PHP's `order.id`).
 
 `0` turns a count off. **An access to an object that is the user's own never raises a
 signal** (only `pollution`, which names another object), so users always reach their own
@@ -489,7 +516,9 @@ instead of flagging everyone. Only clean windows count: a window that raised any
 or in which a request was refused (blocked or challenged, or would have been in detect
 mode), stays out. So every window counted held less than the threshold of its time, and
 the level in use moves towards the percentile by at most one bucket (×2) an hour, up or
-down: poisoning it takes hours of windows that each stay under the current threshold.
+down, and never lifts a threshold above 8 times its configured value (`unowned` 5 → at most
+40, `distinct` 50 → 400): users who keep reading others' objects under the threshold can
+slow detection that far, and no further.
 Path values made of lower-case letters, `-` and `_` only (`/api/orders/recent`,
 `/api/users/me`, slugs) name routes, not objects, and are not judged; nor are requests
 without a verified token.
@@ -561,6 +590,23 @@ enforcing):
   echoing what the user stored (free-form JSON with an `order_id` key), makes those ids
   theirs. Line items listed *before* their order's `id` count as the route's resource.
 - **`pollution`** flags an API that uses `?id=` on an object route for something else.
+- **Objects learned elsewhere on scoped endpoints.** Objects of an endpoint with other
+  parameters listed only on another route (`/api/me/invoices` for
+  `/t/{tenant}/invoices/{id}`) look foreign until a scoped route or the object's owner field
+  shows them.
+- **Capacity.** One answer teaches at most 256 new ids, so the 257th order of a long export
+  looks foreign; and the owned set is shared by the user's resources, so scrolling about
+  1 000 ids of one configured resource pushes out another's.
+- **No escalation.** Without bans, a user under `block` can read up to the threshold minus
+  one foreign objects per window, indefinitely (about 380 a day at the defaults), and the
+  403 shows where the threshold is. With `challenge`, a solved challenge's clearance lifts
+  the later ones too, so it slows a script only once.
+- **Heavy users.** Windows over the threshold never count towards the baseline, so a group
+  of users whose objects your answers don't reveal and who read many of them stays flagged
+  instead of raising the level.
+- **Claims and issuers.** A user claim is bound to its issuer, and one key file counts as
+  one issuer; a JWKS file that holds several identity providers' keys needs `issuer` set
+  for owner fields to vouch.
 
 ## Bans and honeypot traps
 

@@ -68,6 +68,14 @@ pub use store::{BolaState, Counted, Limits};
 /// Highest count threshold, configured or adapted to an endpoint's normal level (the
 /// window's Bloom filter keeps counts exact to ~2 % up to here: `store::WINDOW_BITS`).
 pub const MAX_THRESHOLD: u32 = 500;
+/// How far an endpoint's normal level may lift a threshold above the configured one: a
+/// few users who read many objects of others every window can move the baseline only
+/// this far (`unowned` 5 → at most 40), however long they keep at it.
+pub const MAX_ADAPT: u32 = 8;
+/// Values of a request's own fields read to know what it named (see `learn::Landing`).
+const MAX_NAMED: usize = 256;
+/// Bytes of a request body read for the values it names.
+const NAMED_BODY_BYTES: usize = 64 * 1024;
 
 /// Count thresholds of one endpoint (0 = that signal is off).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,43 +241,60 @@ impl Endpoint {
         }
     }
 
-    /// The object parameter of `path`, percent-decoded, if `path` is this endpoint.
-    fn capture(&self, path: &str) -> Option<String> {
-        let mut it = path.split('/').filter(|s| !s.is_empty());
-        let mut value = None;
-        for (i, seg) in self.segs.iter().enumerate() {
-            let got = it.next()?;
-            match seg {
-                Seg::Literal(l) if !got.eq_ignore_ascii_case(l) => return None,
-                Seg::Literal(_) => {}
-                Seg::Param if i == self.param => value = Some(got),
-                Seg::Param => {}
+    /// The scope of a matched path (its segments `got`): the values of the endpoint's
+    /// other parameters, percent-decoded (`acme` for `/t/acme/invoices/5` under
+    /// `/t/{tenant}/invoices/{id}`); `""` for an endpoint with one parameter.
+    fn scope_of(&self, got: &[&str]) -> String {
+        let mut scope = String::new();
+        for (i, (seg, g)) in self.segs.iter().zip(got).enumerate() {
+            if *seg == Seg::Param && i != self.param {
+                if !scope.is_empty() {
+                    scope.push('\u{1f}');
+                }
+                scope.push_str(&percent_decode(g));
             }
         }
-        if it.next().is_some() {
-            return None;
-        }
-        value.map(percent_decode)
+        scope
     }
 
-    /// Whether `path` is this endpoint's collection: the template up to the object
-    /// parameter (`/api/orders` for `/api/orders/{id}`).
-    fn is_collection(&self, path: &str) -> bool {
+    /// The object parameter of `path` and its scope, percent-decoded, if `path` is this
+    /// endpoint.
+    fn capture(&self, path: &str) -> Option<(String, String)> {
         let got: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-        got.len() == self.param
+        if got.len() != self.segs.len() {
+            return None;
+        }
+        for (seg, g) in self.segs.iter().zip(&got) {
+            if let Seg::Literal(l) = seg {
+                if !g.eq_ignore_ascii_case(l) {
+                    return None;
+                }
+            }
+        }
+        Some((percent_decode(got[self.param]), self.scope_of(&got)))
+    }
+
+    /// The scope of `path` if it is this endpoint's collection: the template up to the
+    /// object parameter (`/api/orders` for `/api/orders/{id}`).
+    fn collection(&self, path: &str) -> Option<String> {
+        let got: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        (got.len() == self.param
             && (self.segs.iter().zip(&got)).all(|(seg, g)| match seg {
                 Seg::Literal(l) => g.eq_ignore_ascii_case(l),
                 Seg::Param => true,
-            })
+            }))
+        .then(|| self.scope_of(&got))
     }
 
-    /// The object of a request to this endpoint: the canonical path first, then the raw
-    /// one (a protection matches either view).
-    fn object(&self, parts: &Parts) -> Option<String> {
-        let method = parts.method.as_str();
-        if !(self.methods.is_empty() || self.methods.iter().any(|m| m == method)) {
-            return None;
-        }
+    /// Whether requests of `method` are judged here.
+    fn allows(&self, method: &str) -> bool {
+        self.methods.is_empty() || self.methods.iter().any(|m| m == method)
+    }
+
+    /// The object of a request to this endpoint, and its scope: the canonical path first,
+    /// then the raw one (a protection matches either view). Any method: one that isn't
+    /// judged still mustn't teach (see `Bola::check`).
+    fn object(&self, parts: &Parts) -> Option<(String, String)> {
         let view = PathView::new(parts.uri.path());
         self.capture(view.canonical())
             .or_else(|| self.capture(view.raw()))
@@ -352,17 +377,21 @@ impl BolaHit {
 pub struct Ticket<'a> {
     bola: &'a Bola,
     user: Option<u64>,
-    /// The namespace of the route the response answers (`names.rs`).
-    route: Option<usize>,
     /// The access to a configured endpoint.
     access: Option<Access>,
     /// The access was the user's own object, or raised a signal: a 2xx for it doesn't
     /// make the user one of the object's sharers.
     no_sharer: bool,
     /// The answer may teach what the user owns: the request was no access to an object
-    /// that isn't theirs, and raised no signal. (An answer to someone else's object
-    /// names someone else's objects; it teaches only if it names the user as owner.)
+    /// that isn't theirs (whatever its method), raised no signal and wasn't refused. (An
+    /// answer to someone else's object names someone else's objects; it teaches only if
+    /// it names the user as owner.)
     teaches: bool,
+    /// Blocked or challenged (or would have been, in detect mode).
+    refused: bool,
+    /// Where the answer's ids land: the route's namespace and scope, and the values the
+    /// request named (never learned).
+    ctx: learn::Landing,
     /// The access counted as unowned (taken back if the answer names the user), and the
     /// user's claim.
     counted: Option<Counted>,
@@ -376,6 +405,8 @@ struct Access {
     object: u64,
     /// The start of the window it was counted in.
     window: u64,
+    /// The object's owned-object key (in the endpoint's first namespace and scope).
+    key: Option<u64>,
 }
 
 impl Bola {
@@ -435,10 +466,11 @@ impl Bola {
         let mut ticket = Ticket {
             bola: self,
             user: None,
-            route: None,
             access: None,
             no_sharer: false,
             teaches: true,
+            refused: false,
+            ctx: learn::Landing::default(),
             counted: None,
             claim: None,
         };
@@ -447,21 +479,35 @@ impl Bola {
         };
         ticket.user = Some(user);
         ticket.claim = claim;
-        ticket.route = self.route_ns(parts.uri.path());
-        let Some((ep, raw)) = (self.endpoints.iter()).find_map(|e| e.object(parts).map(|v| (e, v)))
+        (ticket.ctx.route, ticket.ctx.scope) = self.route_ns(parts.uri.path());
+        ticket.ctx.named = named_values(parts, body);
+        let Some((ep, raw, scope)) =
+            (self.endpoints.iter()).find_map(|e| e.object(parts).map(|(v, s)| (e, v, s)))
         else {
             return (None, ticket);
         };
-        let Some(value) =
-            (learn::normalize(&raw).map(|v| v.into_owned())).filter(|v| !learn::is_word(v))
-        else {
-            return (None, ticket);
+        // an over-long value is an object too (an opaque one, never owned), so padding
+        // can't take a request out of view
+        let value = match learn::normalize(&raw) {
+            Some(v) => v.into_owned(),
+            None if raw.trim().is_empty() => return (None, ticket),
+            None => format!("~{:016x}", crate::policy::hash("bola-opaque", &raw)),
         };
+        if learn::is_word(&value) {
+            return (None, ticket);
+        }
         // the window's and sharers' key, and the owned-object key in each namespace
         let object = crate::policy::hash("bola-object", &value);
         let keys: Vec<u64> = (ep.ns.iter())
-            .filter_map(|&i| self.names.key(i, &value))
+            .filter_map(|&i| self.names.key_in(i, &scope, &value))
             .collect();
+        if !ep.allows(parts.method.as_str()) {
+            // not judged, but an answer about someone else's object teaches nothing
+            let owned = state.lock().owns(user, &keys);
+            ticket.teaches = owned;
+            ticket.no_sharer = true;
+            return (None, ticket);
+        }
         let numeric = (value.len() <= 19 && value.bytes().all(|b| b.is_ascii_digit()))
             .then(|| value.parse::<u64>().ok())
             .flatten();
@@ -481,6 +527,7 @@ impl Bola {
             endpoint: ep.id,
             object,
             window: w.start,
+            key: keys.first().copied(),
         });
         // the user's own objects count for nothing
         let new = !owned && w.touch(object);
@@ -508,8 +555,9 @@ impl Bola {
             if floor == 0 {
                 return 0;
             }
+            let cap = floor.saturating_mul(MAX_ADAPT).min(MAX_THRESHOLD);
             let normal = level.map_or(0.0, |l| (f64::from(l) * self.factor).ceil());
-            floor.max(normal.min(f64::from(MAX_THRESHOLD)) as u32)
+            floor.max(normal.min(f64::from(cap)) as u32)
         };
         let tu = adapt(t.unowned, level.map(|l| l.0));
         let td = adapt(t.distinct, level.map(|l| l.1));
@@ -559,22 +607,31 @@ impl Bola {
         (Some(hit), ticket)
     }
 
-    /// The namespace of the route `path` (`names.rs`): an endpoint's when it is one of
-    /// its objects or its collection, else that of its last word segment, if configured.
-    fn route_ns(&self, path: &str) -> Option<usize> {
+    /// The namespace and scope of the route `path` (`names.rs`): an endpoint's when it is
+    /// one of its objects or its collection, else (unscoped) that of its last word
+    /// segment, if configured.
+    fn route_ns(&self, path: &str) -> (Option<usize>, String) {
         let view = PathView::new(path);
         let path = view.canonical();
-        let ep =
-            (self.endpoints.iter()).find(|e| e.capture(path).is_some() || e.is_collection(path));
+        let ep = (self.endpoints.iter()).find_map(|e| {
+            (e.capture(path).map(|(_, s)| s))
+                .or_else(|| e.collection(path))
+                .map(|s| (e, s))
+        });
         match ep {
-            Some(e) => e.ns.first().copied(),
-            None => names::route_noun(path).and_then(|n| self.names.index(&n)),
+            Some((e, scope)) => (e.ns.first().copied(), scope),
+            None => (
+                names::route_noun(path).and_then(|n| self.names.index(&n)),
+                String::new(),
+            ),
         }
     }
 
-    /// The owned-object keys of what a `Location` names as created: the parameter of a
-    /// configured endpoint, else every id-like segment of its path in the namespace of
-    /// the segment before it.
+    /// The owned-object key of what a `Location` names as created: the parameter of a
+    /// configured endpoint (in its scope), else the last segment of its path when it is
+    /// id-like, in the namespace of the segment before it. Only the last: the parents in
+    /// `/api/users/1077/messages/77` are what the message was posted to, not what the user
+    /// owns.
     fn location_keys(&self, location: &str) -> Vec<u64> {
         let path = match location.split_once("://") {
             Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
@@ -582,28 +639,53 @@ impl Bola {
         };
         let path = path.split(['?', '#']).next().unwrap_or("");
         let from_endpoint = (self.endpoints.iter()).find_map(|e| e.capture(path).map(|v| (e, v)));
-        if let Some((e, v)) = from_endpoint {
+        if let Some((e, (v, scope))) = from_endpoint {
             return (e.ns.first())
                 .filter(|_| !learn::is_word(&v))
-                .and_then(|&i| self.names.key(i, &v))
+                .and_then(|&i| self.names.key_in(i, &scope, &v))
                 .into_iter()
                 .collect();
         }
-        let mut keys = Vec::new();
-        let mut ns = None;
-        for seg in path
-            .split('/')
-            .filter(|s| !s.is_empty())
+        let segs: Vec<String> = (path.split('/').filter(|s| !s.is_empty()))
             .map(percent_decode)
-        {
-            if learn::id_like_segment(&seg) {
-                keys.extend(ns.and_then(|i| self.names.key(i, &seg)));
-            } else {
-                ns = self.names.of(&seg);
+            .collect();
+        match segs.as_slice() {
+            [.., parent, last] if learn::id_like_segment(last) => {
+                (self.names.of(parent).and_then(|i| self.names.key(i, last)))
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The values a request names itself (see `learn::Landing`): its path segments, query
+/// values and top-level body values that could be ids, normalised, at most `MAX_NAMED`.
+fn named_values(parts: &Parts, body: &[u8]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |v: &str| {
+        if out.len() < MAX_NAMED {
+            if let Some(n) = learn::normalize(v).filter(|n| !learn::is_word(n)) {
+                if !out.iter().any(|o| *o == *n) {
+                    out.push(n.into_owned());
+                }
             }
         }
-        keys
+    };
+    for seg in parts.uri.path().split('/').filter(|s| !s.is_empty()) {
+        add(&percent_decode(seg));
     }
+    if let Some(q) = parts.uri.query() {
+        for pair in q.split(['&', ';']).filter(|p| !p.is_empty()) {
+            let (_, v) = pair.split_once('=').unwrap_or((pair, ""));
+            add(&form_decode(v));
+        }
+    }
+    if !body.is_empty() {
+        fields::each_value(body, parts, NAMED_BODY_BYTES, MAX_NAMED, &mut add);
+    }
+    out
 }
 
 /// The two block keys of a numeric id (blocks of 16 on two grids offset by 8).
@@ -629,9 +711,10 @@ fn polluted(ep: &Endpoint, parts: &Parts, body: &[u8], value: &str) -> bool {
     };
     let differs = |v: &str| learn::normalize(v).is_some_and(|v| v != value);
     if let Some(q) = parts.uri.query() {
-        let named = q.split('&').filter(|p| !p.is_empty()).any(|pair| {
+        // `;` separates too (Go before 1.17, Python before 3.9.2)
+        let named = q.split(['&', ';']).filter(|p| !p.is_empty()).any(|pair| {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            names.iter().any(|n| fields::form_key_is(k, n)) && differs(&form_decode(v))
+            names.iter().any(|n| fields::pollution_key_is(k, n)) && differs(&form_decode(v))
         });
         if named {
             return true;
@@ -645,8 +728,17 @@ fn polluted(ep: &Endpoint, parts: &Parts, body: &[u8], value: &str) -> bool {
 
 impl Ticket<'_> {
     /// The request was refused (blocked or challenged; or would have been, in detect
-    /// mode): the access's window stays out of the endpoint's baseline.
-    pub fn refused(&self, state: &BolaState) {
+    /// mode): the access's window stays out of the endpoint's baseline. A block's answer
+    /// (forwarded in detect mode) also teaches nothing and makes no sharer, as in prevent
+    /// mode, where it never reaches the application: a WAF-flagged request that dumps the
+    /// orders can't hand them over. A challenge's can: in prevent mode the request is sent
+    /// again once the challenge is solved, and that one teaches.
+    pub fn refused(&mut self, state: &BolaState, blocked: bool) {
+        if blocked {
+            self.refused = true;
+            self.teaches = false;
+            self.no_sharer = true;
+        }
         if let (Some(user), Some(a)) = (self.user, self.access) {
             state.refused(a.endpoint, user, a.window);
         }
@@ -680,8 +772,19 @@ impl Ticket<'_> {
             }
         }
         let limits = self.bola.limits;
+        let created = matches!(*method, Method::POST | Method::PUT) && status == 201;
+        // a create at the object's own URL (`PUT /api/orders/<client uuid>` answered 201):
+        // the object is the user's, and the access no longer counts
+        if let (true, false, Some(a)) = (created, self.refused, self.access) {
+            if let Some(key) = a.key {
+                state.learned.bola.learn(user, &[key], limits);
+                if let Some(counted) = self.counted {
+                    state.learned.bola.vouch(user, &counted, limits);
+                }
+            }
+        }
         // only what was created: a redirect's Location may name anything
-        if self.teaches && matches!(*method, Method::POST | Method::PUT) && status == 201 {
+        if self.teaches && created {
             if let Some(loc) = crate::util::header_str(resp.headers(), "location") {
                 let keys = self.bola.location_keys(loc);
                 state.learned.bola.learn(user, &keys, limits);
@@ -698,7 +801,7 @@ impl Ticket<'_> {
         let sink = learn::Sink {
             state: state.clone(),
             names: self.bola.names.clone(),
-            route: self.route,
+            ctx: self.ctx,
             user,
             limits,
             teaches: self.teaches,

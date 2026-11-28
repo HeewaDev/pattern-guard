@@ -110,14 +110,31 @@ impl T {
         body: &str,
         now: u64,
     ) -> Option<BolaHit> {
+        self.exchange(who, method, uri, "", status, headers, body, now)
+    }
+
+    /// A request with a JSON body `sent` and its answer.
+    #[allow(clippy::too_many_arguments)]
+    fn exchange(
+        &self,
+        who: Option<User>,
+        method: &str,
+        uri: &str,
+        sent: &str,
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &str,
+        now: u64,
+    ) -> Option<BolaHit> {
         let c = self.state.compiled();
         let m = Method::from_bytes(method.as_bytes()).unwrap();
+        let ct = (!sent.is_empty()).then_some("application/json");
         let (hit, ticket) = c.bola.check(
             &self.state.learned.bola,
             &self.state.runtime.metrics,
             who,
-            &parts(method, uri, None),
-            b"",
+            &parts(method, uri, ct),
+            sent.as_bytes(),
             now,
         );
         let mut resp = Response::builder().status(status);
@@ -192,10 +209,12 @@ fn endpoints_capture_the_object_parameter() {
             .into_parts()
             .0
     };
-    let obj = |m: &str, p: &str| b.endpoints.iter().find_map(|e| e.object(&parts(m, p)));
+    let full = |m: &str, p: &str| b.endpoints.iter().find_map(|e| e.object(&parts(m, p)));
+    let obj = |m: &str, p: &str| full(m, p).map(|(v, _)| v);
     assert_eq!(
-        obj("GET", "/api/users/7/orders/1077").as_deref(),
-        Some("1077")
+        full("GET", "/api/users/7/orders/1077"),
+        Some(("1077".to_string(), "7".to_string())),
+        "the object and its scope: the other parameters"
     );
     assert_eq!(
         obj("DELETE", "/API/Users/7/Orders/1077/").as_deref(),
@@ -203,7 +222,13 @@ fn endpoints_capture_the_object_parameter() {
     );
     assert_eq!(obj("GET", "/api/users/7/orders/1077/items"), None);
     assert_eq!(obj("GET", "/api/users/7/orders"), None);
-    assert_eq!(obj("POST", "/api/users/7/orders/1077"), None, "methods");
+    // every method is captured; `methods` decides what is judged
+    assert_eq!(obj("PUT", "/docs/1/v/2").as_deref(), Some("1"));
+    assert!(!b.endpoints[1].allows("PUT") && b.endpoints[1].allows("GET"));
+    assert!(
+        b.endpoints[0].allows("DELETE") && !b.endpoints[0].allows("POST"),
+        "the default methods"
+    );
     // the canonical view: encoded, dot segments, doubled slashes
     assert_eq!(
         obj("GET", "/api/users/7/./orders//10%37%37").as_deref(),
@@ -219,7 +244,6 @@ fn endpoints_capture_the_object_parameter() {
         "decoded value"
     );
     assert_eq!(obj("GET", "/docs/a+b/v/2").as_deref(), Some("a+b"));
-    assert_eq!(obj("PUT", "/docs/1/v/2"), None);
     // the resource namespaces: the collection segment and the parameter's name
     let ns = |i: usize| -> Vec<&str> {
         (b.endpoints[i].ns.iter())
@@ -228,9 +252,12 @@ fn endpoints_capture_the_object_parameter() {
     };
     assert_eq!(ns(0), ["order"]);
     assert_eq!(ns(1), ["doc"]);
-    assert!(b.endpoints[0].is_collection("/api/users/7/orders"));
-    assert!(!b.endpoints[0].is_collection("/api/users/7/orders/9"));
-    assert!(!b.endpoints[0].is_collection("/api/users/7/carts"));
+    assert_eq!(
+        b.endpoints[0].collection("/api/users/7/orders").as_deref(),
+        Some("7")
+    );
+    assert_eq!(b.endpoints[0].collection("/api/users/7/orders/9"), None);
+    assert_eq!(b.endpoints[0].collection("/api/users/7/carts"), None);
     let c = cfg(
         "[[bola.endpoints]]\npath = \"/api/purchases/{order_id}\"\n[[bola.endpoints]]\npath = \"/t/{tenant}/{invoice}\"\n[[bola.endpoints]]\npath = \"/v2/orders/{uuid}\"\n",
     );
@@ -564,6 +591,29 @@ fn parameter_pollution() {
         ["pollution"],
         "a form body"
     );
+    // as lenient frameworks bind: any case (ASP.NET), `;` as a separator (older Go and
+    // Python), PHP's `.` and space for `_`
+    for uri in [
+        "/api/orders/1002?ID=1003",
+        "/api/orders/1002?x=1;id=1003",
+        "/api/orders/1002?Id=1003",
+    ] {
+        assert_eq!(p("GET", uri, ""), ["pollution"], "{uri}");
+    }
+    let t2 = T::new("[[bola.endpoints]]\npath = \"/api/orders/{order_id}\"\n");
+    t2.own(MALLORY, &["1002"]);
+    for uri in [
+        "/api/orders/1002?order.id=1003",
+        "/api/orders/1002?order%20id=1003",
+    ] {
+        assert_eq!(
+            T::signals(&t2.req(MALLORY, "GET", uri, "", T0)),
+            ["pollution"],
+            "{uri}"
+        );
+    }
+    // a number written as a float is the same id
+    assert!(p("PUT", "/api/orders/1002", r#"{"id":1002.0}"#).is_empty());
     // the same value twice, other parameters (even repeated), nested ids: no
     assert!(p("GET", "/api/orders/1002?id=1002&id=01002", "").is_empty());
     assert!(p("GET", "/api/orders/1002?tag=a&tag=b&customer_id=5", "").is_empty());
@@ -696,9 +746,13 @@ fn location_and_bodies_teach_ownership() {
         [t.key("42")]
     );
     assert_eq!(
-        b.location_keys("/v1/orders/9f1c0d6e2b7a4c3d/items/12"),
-        [t.key("9f1c0d6e2b7a4c3d")],
-        "the ids in a configured namespace only"
+        b.location_keys("/v1/orders/9f1c0d6e2b7a4c3d"),
+        [t.key("9f1c0d6e2b7a4c3d")]
+    );
+    assert!(
+        b.location_keys("/v1/orders/9f1c0d6e2b7a4c3d/items/12")
+            .is_empty(),
+        "only the last segment: the order is what the item was added to"
     );
     assert!(b.location_keys("/v1/carts/9f1c0d6e2b7a4c3d").is_empty());
     assert!(b.location_keys("/api/orders/new").is_empty(), "a word");
@@ -1066,7 +1120,7 @@ fn flagged_and_refused_windows_stay_out_of_the_baseline() {
     let c = t.state.compiled();
     for u in 0..40u64 {
         for i in 0..4u64 {
-            let (_, ticket) = c.bola.check(
+            let (_, mut ticket) = c.bola.check(
                 &t.state.learned.bola,
                 &t.state.runtime.metrics,
                 user(100 + u),
@@ -1075,7 +1129,7 @@ fn flagged_and_refused_windows_stay_out_of_the_baseline() {
                 T0,
             );
             if u < 30 && i == 3 {
-                ticket.refused(&t.state.learned.bola);
+                ticket.refused(&t.state.learned.bola, false);
             }
         }
         t.get(100 + u, "1", 200, T0 + 1000);
@@ -1156,4 +1210,292 @@ fn response_reading_has_a_global_budget() {
         m.contains("pattern_guard_bola_unread_responses_total 1"),
         "{m}"
     );
+}
+
+#[test]
+fn requests_that_name_an_object_never_teach_it() {
+    let t = T::new(&format!("unowned = 1\nsequential = 0\n{ORDERS}"));
+    let json = [("content-type", "application/json")];
+    // a sub-route, a filter echo, an error echo of a sent field, a method that isn't judged
+    t.answer(
+        MALLORY,
+        "GET",
+        "/api/orders/1077/items",
+        200,
+        &json,
+        r#"{"order_id": 1077, "items": []}"#,
+        T0,
+    );
+    t.answer(
+        MALLORY,
+        "GET",
+        "/api/shipments?order_id=1078",
+        200,
+        &json,
+        r#"{"filters": {"order_id": "1078"}, "data": []}"#,
+        T0,
+    );
+    t.exchange(
+        user(MALLORY),
+        "POST",
+        "/api/search",
+        r#"{"order_id": 1079}"#,
+        200,
+        &json,
+        r#"{"success": false, "order_id": 1079}"#,
+        T0,
+    );
+    t.answer(
+        MALLORY,
+        "POST",
+        "/api/orders/1080",
+        200,
+        &json,
+        r#"{"id": 1080}"#,
+        T0,
+    );
+    // the parents of a created object's Location
+    t.answer(
+        MALLORY,
+        "POST",
+        "/api/orders/1081/items",
+        201,
+        &[("location", "/api/orders/1081/items/5")],
+        "",
+        T0,
+    );
+    for id in ["1077", "1078", "1079", "1080", "1081"] {
+        assert!(!t.owns(MALLORY, id), "{id}");
+        assert_eq!(
+            T::signals(&t.get(MALLORY, id, 200, T0 + 1)),
+            ["unowned"],
+            "{id}"
+        );
+    }
+    // what the user didn't name still teaches: a list of their own orders
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/orders?status=open",
+        200,
+        &json,
+        r#"{"orders": [{"id": 5}, {"id": 6}]}"#,
+        T0,
+    );
+    assert!(t.owns(ALICE, "5") && t.owns(ALICE, "6"));
+    // a refused request's answer (forwarded in detect mode) teaches nothing
+    let c = t.state.compiled();
+    let (_, mut ticket) = c.bola.check(
+        &t.state.learned.bola,
+        &t.state.runtime.metrics,
+        user(MALLORY),
+        &parts("GET", "/api/orders?q=1%27%20OR%201=1", None),
+        b"",
+        T0,
+    );
+    ticket.refused(&t.state.learned.bola, true);
+    let resp = Response::builder()
+        .status(200)
+        .header("content-type", "application/json")
+        .body(crate::proxy::full(Bytes::from(
+            r#"{"orders": [{"id": 1090}]}"#,
+        )))
+        .unwrap();
+    let resp = ticket.settle(&t.state, &Method::GET, 200, resp);
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(resp.into_body().collect())
+        .unwrap();
+    assert!(!t.owns(MALLORY, "1090"));
+}
+
+#[test]
+fn padded_and_suffixed_ids_are_judged() {
+    let t = T::new(&format!("unowned = 1\nsequential = 0\n{ORDERS}"));
+    let padded = format!("{}1077", "0".repeat(300));
+    let hit = t.answer(
+        MALLORY,
+        "GET",
+        &format!("/api/orders/{padded}"),
+        200,
+        &[("content-type", "application/json")],
+        r#"{"id": 1077}"#,
+        T0,
+    );
+    assert_eq!(
+        T::signals(&hit),
+        ["unowned"],
+        "zeros are stripped before the length cap"
+    );
+    assert!(!t.owns(MALLORY, "1077"), "and its answer teaches nothing");
+    // a value too long to be an id is an opaque object, judged
+    let long = "a1".repeat(200);
+    assert_eq!(T::signals(&t.get(MALLORY, &long, 200, T0)), ["unowned"]);
+    // matrix parameters are stripped, as servlet containers do
+    t.own(ALICE, &["42"]);
+    assert_eq!(
+        T::signals(&t.get(ALICE, "42;jsessionid=x", 200, T0)),
+        Vec::<&str>::new()
+    );
+    assert_eq!(learn::normalize("5.0").as_deref(), Some("5"));
+    assert_eq!(learn::normalize("5.5").as_deref(), Some("5.5"));
+}
+
+#[test]
+fn objects_numbered_per_parent_are_scoped() {
+    let t = T::new(
+        "unowned = 1\nsequential = 0\n[[bola.endpoints]]\npath = \"/t/{tenant}/invoices/{id}\"\n",
+    );
+    let json = [("content-type", "application/json")];
+    t.answer(
+        ALICE,
+        "GET",
+        "/t/acme/invoices",
+        200,
+        &json,
+        r#"{"invoices": [{"id": 5}]}"#,
+        T0,
+    );
+    let get = |tenant: &str| {
+        t.answer(
+            ALICE,
+            "GET",
+            &format!("/t/{tenant}/invoices/5"),
+            200,
+            &[],
+            "",
+            T0 + 1,
+        )
+    };
+    assert!(get("acme").is_none(), "her own tenant's invoice 5");
+    assert_eq!(
+        T::signals(&get("globex")),
+        ["unowned"],
+        "another tenant's invoice 5"
+    );
+    // a create's Location is scoped the same way
+    t.answer(
+        ALICE,
+        "POST",
+        "/t/acme/invoices",
+        201,
+        &[("location", "/t/acme/invoices/9")],
+        "",
+        T0,
+    );
+    let get9 = |tenant: &str| {
+        t.answer(
+            ALICE,
+            "GET",
+            &format!("/t/{tenant}/invoices/9"),
+            200,
+            &[],
+            "",
+            T0 + 2,
+        )
+    };
+    assert!(get9("acme").is_none());
+    assert_eq!(T::signals(&get9("initech")), ["unowned"]);
+}
+
+#[test]
+fn objects_created_at_their_own_url_are_the_users() {
+    let t = T::new(&format!("sequential = 0\n{ORDERS}\naction = \"block\"\n"));
+    // an offline-first client creating orders under ids it chose
+    for i in 0..8 {
+        let id = format!("9f1c0d6e-2b7a-4c3d-8e9f-00000000000{i}");
+        let hit = t.answer(
+            ALICE,
+            "PUT",
+            &format!("/api/orders/{id}"),
+            201,
+            &[("location", &format!("/api/orders/{id}"))],
+            "",
+            T0 + i,
+        );
+        assert!(hit.is_none(), "create {i}");
+        assert!(t.owns(ALICE, &id));
+        assert!(t.get(ALICE, &id, 200, T0 + 10).is_none());
+    }
+    assert_eq!(t.window(ALICE).unowned, 0, "every create was taken back");
+}
+
+#[test]
+fn compound_keys_and_envelopes_teach() {
+    let t = T::new(&format!("unowned = 1\nsequential = 0\n{ORDERS}"));
+    let json = [("content-type", "application/json")];
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/orders",
+        200,
+        &json,
+        r#"{"myOrders": [{"id": 1}]}"#,
+        T0,
+    );
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/me",
+        200,
+        &json,
+        r#"{"recentOrders": [{"id": 2}], "order_history": [{"id": 3}], "orderList": [{"id": 4}]}"#,
+        T0,
+    );
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/orders",
+        200,
+        &json,
+        r#"{"id": "req-1", "data": [{"id": 5}, {"id": 6}]}"#,
+        T0,
+    );
+    for id in ["1", "2", "3", "4", "5", "6"] {
+        assert!(t.owns(ALICE, id), "{id}");
+    }
+    // an order's line items stay items
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/orders/7",
+        200,
+        &json,
+        r#"{"id": 7, "items": [{"id": 70}]}"#,
+        T0,
+    );
+    assert!(!t.owns(ALICE, "70"));
+    // other resources under compound keys stay out
+    t.answer(
+        ALICE,
+        "GET",
+        "/api/me",
+        200,
+        &json,
+        r#"{"customerAddresses": [{"id": 8}]}"#,
+        T0,
+    );
+    assert!(!t.owns(ALICE, "8"));
+}
+
+#[test]
+fn the_baseline_lifts_a_threshold_at_most_eightfold() {
+    let t = T::new(&format!("sequential = 0\n{ORDERS}"));
+    let ep = t.state.compiled().bola.endpoints[0].id;
+    {
+        let mut g = t.state.learned.bola.lock();
+        let b = g.baselines.get_or_insert_mut(ep, store::Baseline::default);
+        b.folded = 1_000;
+        b.level = [128, 384];
+    }
+    let mut last = None;
+    for i in 0..60u64 {
+        if let Some(h) = t.get(MALLORY, &(5000 + i * 97).to_string(), 200, T0) {
+            last = Some(h);
+            break;
+        }
+    }
+    let hit = last.expect("flagged within the cap");
+    assert_eq!(hit.counts[0], (40, 40), "unowned 5 × 8, not 128 × 3");
 }

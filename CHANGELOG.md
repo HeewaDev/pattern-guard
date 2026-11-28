@@ -220,22 +220,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BOLA detection** (`[bola]`, gateway, detect first): verified users (`[identity]`)
   touching objects that aren't theirs on configured endpoints (`[[bola.endpoints]]`,
   route templates such as `/api/orders/{id}`). Ownership is learned from the ids in each
-  user's own 2xx JSON answers (lists, the `Location` of a `201 Created`, and answers that
-  name the user as owner), read as they stream out within the JSON caps and
+  user's own 2xx JSON answers (lists, the last id of the `Location` of a `201 Created`, a
+  `PUT` create at the object's URL, and answers that name the user as owner), never an id
+  the request named itself (path, query, top-level body), read as they stream out within
+  the JSON caps and
   `max_response_bytes`, each within its resource: the endpoint's is the segment before
   the parameter and the parameter's name (`/api/orders/{order}` → `order`), an id's is
-  its key (`order_id`), the key around it (`"orders": [{"id": …}]`) or the route it
-  came from, so a product catalog never vouches for orders. Answers to someone else's
-  object or to a flagged request teach nothing; one answer adds at most half of
-  `max_ids_per_user`. Signals per user and endpoint within `window_secs` (900), counting
+  its key (`order_id`), the key around it (`"orders": [{"id": …}]`, `recentOrders`) or the
+  route it came from, so a product catalog never vouches for orders; an endpoint with
+  other parameters (`/t/{tenant}/invoices/{id}`) scopes its objects by them. Answers to
+  someone else's object (whatever the method), to a flagged request or to one another
+  layer blocks teach nothing; one answer adds at most half of `max_ids_per_user`. Ids are
+  read as applications parse them (leading zeros stripped before the length cap, `;`
+  matrix parameters dropped, `5.0` is 5; an over-long value is an opaque object). Signals per user and endpoint within `window_secs` (900), counting
   only objects that aren't the user's own: `unowned` (5 objects neither theirs nor
   shared), `distinct` (50), `sequential` (5 unowned numeric ids within a block of 16,
   among the last 32; at most 16), `not_found` (10 answers 403 / 404, at least half),
   `pollution` (the object named twice with different values, every value of a repeated
-  query or body field, empty pairs skipped); `unowned` and `distinct` rise to `factor` ×
-  the endpoint's normal level, learned from clean windows only (no signal, no refused
-  request) and moving at most one bucket (×2) an hour; objects that three other users got
-  are shared. Per-endpoint thresholds, `sensitivity = "high"` (halves them) and
+  query or body field, empty pairs skipped, keys matched in any case, `;` separating,
+  PHP's `order.id`); `unowned` and `distinct` rise to `factor` × the endpoint's normal
+  level, learned from clean windows only (no signal, no refused request), moving at most
+  one bucket (×2) an hour and at most to 8 × the configured threshold; objects that three
+  other users got are shared. An endpoint must name its resource (`/{id}` is refused). Per-endpoint thresholds, `sensitivity = "high"` (halves them) and
   `action`. The section's `action` is `log` by default (`challenge` / `block` apply in
   prevent mode) and independent of `mode`; a `bola` block never counts towards an IP
   ban. Users and objects are 64-bit SHA-256 hashes in capped LRUs (Bloom filters for

@@ -3883,7 +3883,16 @@ async fn bola_flags_an_enumerating_user_and_not_normal_users() {
     std::fs::create_dir_all(&dir).unwrap();
     let log = dir.join("detect.jsonl");
     let _ = std::fs::remove_file(&log);
-    let gw = start_gateway_toml(&bola_config(shop, &log, "mode = \"detect\"")).await;
+    // every client here is 127.0.0.1, which the engine would see as one actor walking ids
+    // (and whose lists, blocked, would teach nothing): it trusts the address, so this is
+    // about `[bola]` alone
+    let guard = dir.join("guard.toml");
+    std::fs::write(&guard, "[guard.actors.\"ip:127.0.0.1\"]\ntrusted = true\n").unwrap();
+    let extra = format!(
+        "mode = \"detect\"\nguard_config = {:?}",
+        guard.display().to_string()
+    );
+    let gw = start_gateway_toml(&bola_config(shop, &log, &extra)).await;
     let a = gw.addr;
     let ok = StatusCode::OK;
 

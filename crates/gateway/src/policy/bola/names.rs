@@ -60,8 +60,19 @@ impl Namespaces {
 
     /// The owned-object key of `value` (an id, normalised here) in namespace `i`.
     pub fn key(&self, i: usize, value: &str) -> Option<u64> {
+        self.key_in(i, "", value)
+    }
+
+    /// The owned-object key of `value` in namespace `i` under `scope`: the values of an
+    /// endpoint's other path parameters (`acme` for `/t/{tenant}/invoices/{id}`), so that
+    /// invoice 5 of one tenant never vouches for invoice 5 of another. `""`: unscoped.
+    pub fn key_in(&self, i: usize, scope: &str, value: &str) -> Option<u64> {
         let v = super::learn::normalize(value)?;
-        Some(crate::policy::hash(&self.scopes[i], &v))
+        Some(if scope.is_empty() {
+            crate::policy::hash(&self.scopes[i], &v)
+        } else {
+            crate::policy::hash(&format!("{}\u{1f}{scope}", self.scopes[i]), &v)
+        })
     }
 
     pub fn name(&self, i: usize) -> &str {
@@ -122,6 +133,99 @@ pub const WRAPPERS: &[&str] = &[
 /// Whether a [`noun`] is an envelope word.
 pub fn is_wrapper(noun: &str) -> bool {
     WRAPPERS.contains(&noun)
+}
+
+/// Envelope words that never name sub-objects, as [`noun`]s: under an object that showed
+/// its own `id` they still wrap the answer, not its parts (`{"id": "req-1", "data":
+/// [{"id": 1}]}`: a request id, then the orders). `items`, `rows`, `entries`, … under an
+/// object are its parts (an order's line items).
+const PURE_WRAPPERS: &[&str] = &[
+    "data",
+    "result",
+    "content",
+    "payload",
+    "respon",
+    "object",
+    "element",
+    "collection",
+    "valu",
+    "bodi",
+    "embedded",
+    "attribut",
+];
+
+/// Whether a [`noun`] is an envelope word that never names sub-objects.
+pub fn is_pure_wrapper(noun: &str) -> bool {
+    PURE_WRAPPERS.contains(&noun)
+}
+
+/// What a JSON key that isn't an id key says about the ids below it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyNs {
+    /// An envelope word (its [`noun`]): what it wraps keeps the enclosing namespace.
+    Wrapper(String),
+    /// A configured namespace.
+    Ns(usize),
+    /// Names something that isn't configured: ids below it are no endpoint's.
+    Other,
+}
+
+/// The words of a key: split at `_`, `-`, spaces, dots and camelCase boundaries
+/// (`recentOrders` → `recent`, `Orders`; `order_history` → `order`, `history`).
+pub fn words(k: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for part in k.split(['_', '-', ' ', '.']).filter(|p| !p.is_empty()) {
+        let b = part.as_bytes();
+        let mut start = 0;
+        for i in 1..b.len() {
+            let lower_to_upper = b[i].is_ascii_uppercase()
+                && (b[i - 1].is_ascii_lowercase() || b[i - 1].is_ascii_digit());
+            // `HTMLParser`: the last capital of a run starts the next word
+            let acronym_end = b[i].is_ascii_lowercase()
+                && i >= 2
+                && b[i - 1].is_ascii_uppercase()
+                && b[i - 2].is_ascii_uppercase();
+            let at = if acronym_end { i - 1 } else { i };
+            if (lower_to_upper || acronym_end) && at > start {
+                out.push(&part[start..at]);
+                start = at;
+            }
+        }
+        out.push(&part[start..]);
+    }
+    out
+}
+
+/// The namespace a key gives the ids below it: the whole key when it names a
+/// configured resource or an envelope; else the last of its words that names a
+/// configured resource (`myOrders`, `recentOrders`, `orderList`, `order_history` →
+/// `order`); a key made of envelope words only is an envelope; anything else is
+/// [`KeyNs::Other`].
+pub fn key_namespace(names: &Namespaces, k: &str) -> Option<KeyNs> {
+    let whole = noun(k)?;
+    if let Some(i) = names.index(&whole) {
+        return Some(KeyNs::Ns(i));
+    }
+    if is_wrapper(&whole) {
+        return Some(KeyNs::Wrapper(whole));
+    }
+    let mut all_wrappers = true;
+    let mut last_wrapper = None;
+    for w in words(k).into_iter().rev() {
+        let Some(n) = noun(w) else { continue };
+        if let Some(i) = names.index(&n) {
+            return Some(KeyNs::Ns(i));
+        }
+        if is_wrapper(&n) {
+            last_wrapper.get_or_insert(n);
+        } else {
+            all_wrappers = false;
+        }
+    }
+    Some(match last_wrapper {
+        Some(w) if all_wrappers => KeyNs::Wrapper(w),
+        _ => KeyNs::Other,
+    })
 }
 
 /// The last word of an id key's prefix (`parentOrder` → `Order`, `shipping_address` →
@@ -282,6 +386,46 @@ mod tests {
         assert_eq!(last_word("owner-user"), "user");
         assert_eq!(last_word("v2Order"), "Order");
         assert_eq!(last_word("ORDER"), "ORDER");
+    }
+
+    #[test]
+    fn compound_keys_name_their_resource() {
+        let mut names = Namespaces::default();
+        let order = names.add(n("orders"));
+        let item = names.add(n("items"));
+        for k in [
+            "myOrders",
+            "recentOrders",
+            "orderList",
+            "order_history",
+            "ORDERS",
+            "past-orders",
+        ] {
+            assert_eq!(key_namespace(&names, k), Some(KeyNs::Ns(order)), "{k}");
+        }
+        assert_eq!(key_namespace(&names, "lineItems"), Some(KeyNs::Ns(item)));
+        assert_eq!(
+            key_namespace(&names, "data"),
+            Some(KeyNs::Wrapper("data".into()))
+        );
+        assert_eq!(
+            key_namespace(&names, "dataRows"),
+            Some(KeyNs::Wrapper("row".into()))
+        );
+        assert_eq!(
+            key_namespace(&names, "customerAddresses"),
+            Some(KeyNs::Other)
+        );
+        assert_eq!(key_namespace(&names, "_-"), None);
+        assert_eq!(words("recentOrders"), ["recent", "Orders"]);
+        assert_eq!(words("HTMLParser"), ["HTML", "Parser"]);
+        assert_eq!(words("order_history"), ["order", "history"]);
+        // scoped keys differ by scope, and the empty scope is the plain key
+        assert_ne!(
+            names.key_in(order, "acme", "5"),
+            names.key_in(order, "globex", "5")
+        );
+        assert_eq!(names.key_in(order, "", "5"), names.key(order, "5"));
     }
 
     #[test]

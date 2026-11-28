@@ -4,7 +4,7 @@
 //! * **JSON bodies** (a content type naming JSON, not compressed): the scalars of
 //!   id-like fields (`id`, `_id`, `*_id`, `*Id`, `uuid`, `*_uuid`, and lists of them:
 //!   `ids`, `*_ids`, `*Ids`) anywhere in the document, read in one pass without building
-//!   a tree, within the WAF's JSON caps (depth 32, 1 000 items per object or array) and
+//!   a tree, within its JSON caps (depth 32, 1 000 items per object or array) and
 //!   `bola.max_response_bytes`. A truncated body gives the ids before the cut. Only ids
 //!   in a namespace of a configured endpoint are kept, and one response adds at most
 //!   half a Bloom generation (`Limits::per_response`).
@@ -40,13 +40,13 @@ use bytes::Bytes;
 use hyper::body::{Frame, SizeHint};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use super::names::{self, Namespaces};
+use super::names::{self, KeyNs, Namespaces};
 use super::store::{Counted, Limits, MAX_TEED_BYTES};
 use crate::identity::Claim;
 use crate::proxy::Body;
 use crate::state::State;
 
-/// The WAF's JSON caps.
+/// JSON caps of the reader (depth, and items per object or array).
 const MAX_DEPTH: usize = 32;
 const MAX_ITEMS: usize = 1_000;
 /// Most ids collected from one response: what one response may add at the largest
@@ -55,16 +55,28 @@ pub const MAX_IDS_PER_RESPONSE: usize = 2_048;
 /// Longest id value kept (longer values are not ids).
 const MAX_ID_BYTES: usize = 256;
 
-/// The canonical text of an id: trimmed; digits without leading zeros; UUIDs in lower
-/// case. Empty or over-long values are not ids.
+/// The canonical text of an id: what precedes a `;` (matrix parameters, which servlet
+/// containers strip before routing: `1077;x=y` is 1077), trimmed; digits without leading
+/// zeros (stripped before the length cap, so `000…0001077` is 1077, as the application's
+/// integer parsing reads it) and without a zero fraction (`5.0`); UUIDs in lower case.
+/// Empty or over-long values are not ids.
 pub fn normalize(raw: &str) -> Option<Cow<'_, str>> {
-    let v = raw.trim();
-    if v.is_empty() || v.len() > MAX_ID_BYTES {
+    let v = raw.split(';').next().unwrap_or("").trim();
+    if v.is_empty() {
         return None;
     }
-    if v.bytes().all(|b| b.is_ascii_digit()) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let v = match v.split_once('.') {
+        Some((int, frac)) if digits(int) && digits(frac) && frac.bytes().all(|b| b == b'0') => int,
+        _ => v,
+    };
+    if digits(v) {
         let t = v.trim_start_matches('0');
-        return Some(Cow::Borrowed(if t.is_empty() { "0" } else { t }));
+        let t = if t.is_empty() { "0" } else { t };
+        return (t.len() <= MAX_ID_BYTES).then_some(Cow::Borrowed(t));
+    }
+    if v.len() > MAX_ID_BYTES {
+        return None;
     }
     if is_uuid(v) && v.bytes().any(|b| b.is_ascii_uppercase()) {
         return Some(Cow::Owned(v.to_ascii_lowercase()));
@@ -135,6 +147,19 @@ fn owner_field(k: &str) -> bool {
 /// (`{"data": {"owner": {"id": …}}}`).
 const OWNER_DEPTH: usize = 2;
 
+/// Where a response's ids land: the namespace of the route it answers, that route's
+/// scope (its endpoint's other path parameters, see `Namespaces::key_in`), and the values
+/// the request itself named (path segments, query and top-level body values), which are
+/// never learned: an answer that echoes a filter (`?order_id=1077`), a parent
+/// (`/orders/1077/items`) or a field the client sent names what the client asked for, not
+/// what it owns.
+#[derive(Debug, Default, Clone)]
+pub struct Landing {
+    pub route: Option<usize>,
+    pub scope: String,
+    pub named: Vec<String>,
+}
+
 /// What a JSON response holds for ownership.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Scan {
@@ -148,16 +173,26 @@ pub struct Scan {
 /// the route it answers, and (with a `claim`) whether it names the user as an owner (see
 /// the module docs).
 pub fn scan(text: &[u8], names: &Namespaces, route: Option<usize>, claim: Option<Claim>) -> Scan {
+    let ctx = Landing {
+        route,
+        ..Landing::default()
+    };
+    scan_in(text, names, &ctx, claim)
+}
+
+/// [`scan`] in a [`Landing`].
+pub fn scan_in(text: &[u8], names: &Namespaces, ctx: &Landing, claim: Option<Claim>) -> Scan {
     let mut out = Scan::default();
     let mut de = serde_json::Deserializer::from_slice(text);
     let _ = Walk {
         depth: 0,
         take: Take::No,
-        ns: route,
+        ns: ctx.route,
         owner: false,
         shallow: claim.is_some(),
         claim,
         names,
+        ctx,
         out: &mut out,
     }
     .deserialize(&mut de);
@@ -190,14 +225,24 @@ struct Walk<'o, 'n> {
     shallow: bool,
     claim: Option<Claim>,
     names: &'n Namespaces,
+    ctx: &'n Landing,
     out: &'o mut Scan,
 }
 
 impl<'n> Walk<'_, 'n> {
     fn push(&mut self, v: &str) {
         if self.take != Take::No && self.out.ids.len() < MAX_IDS_PER_RESPONSE {
-            if let Some(k) = self.ns.and_then(|i| self.names.key(i, v)) {
-                self.out.ids.push(k);
+            if let (Some(i), Some(n)) = (self.ns, normalize(v)) {
+                if !self.ctx.named.iter().any(|x| *x == *n) {
+                    let scope = if self.ns == self.ctx.route {
+                        self.ctx.scope.as_str()
+                    } else {
+                        ""
+                    };
+                    if let Some(k) = self.names.key_in(i, scope, &n) {
+                        self.out.ids.push(k);
+                    }
+                }
             }
         }
         if self.owner && !self.out.names_user && self.claim.is_some_and(|c| c.matches(v)) {
@@ -214,6 +259,7 @@ impl<'n> Walk<'_, 'n> {
             shallow,
             claim: self.claim,
             names: self.names,
+            ctx: self.ctx,
             out: &mut *self.out,
         }
     }
@@ -291,9 +337,15 @@ impl<'de> Visitor<'de> for Walk<'_, '_> {
                         }
                     }
                 }
-                None => match names::noun(&k) {
-                    Some(n) if names::is_wrapper(&n) && !entity => (Take::No, self.ns),
-                    Some(n) => (Take::No, self.names.index(&n)),
+                None => match names::key_namespace(self.names, &k) {
+                    Some(KeyNs::Ns(i)) => (Take::No, Some(i)),
+                    // an envelope keeps the namespace; under an object that showed its id,
+                    // `items`, `rows`, … are its parts, `data` or `results` still wrap
+                    Some(KeyNs::Wrapper(n)) if !entity || names::is_pure_wrapper(&n) => {
+                        (Take::No, self.ns)
+                    }
+                    Some(KeyNs::Wrapper(n)) => (Take::No, self.names.index(&n)),
+                    Some(KeyNs::Other) => (Take::No, None),
                     None => (Take::No, self.ns),
                 },
             };
@@ -344,9 +396,9 @@ pub fn learnable(headers: &hyper::HeaderMap) -> bool {
 /// Where the learner records what it read.
 pub struct Sink {
     pub state: Arc<State>,
-    /// The configured namespaces, and the one of the route the response answers.
+    /// The configured namespaces, and where the response's ids land.
     pub names: Arc<Namespaces>,
-    pub route: Option<usize>,
+    pub ctx: Landing,
     pub user: u64,
     pub limits: Limits,
     /// The ids may be learned (the request was no access to someone else's object and
@@ -360,7 +412,7 @@ pub struct Sink {
 impl Sink {
     fn record(&self, body: &[u8]) {
         let claim = self.vouch.as_ref().map(|(c, _)| *c);
-        let scan = scan(body, &self.names, self.route, claim);
+        let scan = scan_in(body, &self.names, &self.ctx, claim);
         let bola = &self.state.learned.bola;
         let vouched = self.vouch.as_ref().filter(|_| scan.names_user);
         if self.teaches || vouched.is_some() {

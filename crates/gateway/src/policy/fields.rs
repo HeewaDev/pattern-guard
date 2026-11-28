@@ -270,18 +270,21 @@ pub(super) fn any_value(
         .unwrap_or("");
     let lower = ct.trim_start().to_ascii_lowercase();
     if lower.starts_with("multipart/") {
-        return (form_fields(raw, ct).iter()).any(|(k, v)| names.contains(&k.as_str()) && f(v));
+        return (form_fields(raw, ct).iter())
+            .any(|(k, v)| names.iter().any(|n| pollution_key_is(k, n)) && f(v));
     }
     let text = body_text(raw, ct);
     let looks_json = text.trim_start().starts_with(['{', '[']);
     let mut found = false;
     let form = |found: &mut bool, f: &mut dyn FnMut(&str) -> bool| {
-        text.split('&').filter(|p| !p.is_empty()).any(|pair| {
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            let named = names.iter().any(|n| form_key_is(k, n));
-            *found |= named;
-            named && f(&form_decode(v))
-        })
+        text.split(['&', ';'])
+            .filter(|p| !p.is_empty())
+            .any(|pair| {
+                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                let named = names.iter().any(|n| pollution_key_is(k, n));
+                *found |= named;
+                named && f(&form_decode(v))
+            })
     };
     if lower.starts_with("application/x-www-form-urlencoded") {
         if form(&mut found, &mut f) {
@@ -301,7 +304,13 @@ pub(super) fn any_value(
 /// one of `names` (every duplicate counts); `None` when `text` isn't valid JSON.
 fn json_any(text: &str, names: &[&str], f: &mut dyn FnMut(&str) -> bool) -> Option<bool> {
     let mut de = serde_json::Deserializer::from_str(text);
-    let hit = TopLevel { names, f }.deserialize(&mut de).ok()?;
+    let hit = TopLevel {
+        names,
+        all: false,
+        f,
+    }
+    .deserialize(&mut de)
+    .ok()?;
     de.end().ok()?;
     Some(hit)
 }
@@ -309,6 +318,8 @@ fn json_any(text: &str, names: &[&str], f: &mut dyn FnMut(&str) -> bool) -> Opti
 /// The top-level object of a JSON document, read for [`json_any`].
 struct TopLevel<'a, 'f> {
     names: &'a [&'a str],
+    /// Every key, not only `names`.
+    all: bool,
     f: &'f mut dyn FnMut(&str) -> bool,
 }
 
@@ -330,7 +341,7 @@ impl<'de> Visitor<'de> for TopLevel<'_, '_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
         let mut hit = false;
         while let Some(k) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-            if !hit && self.names.contains(&k.as_ref()) {
+            if !hit && (self.all || self.names.iter().any(|n| pollution_key_is(&k, n))) {
                 if let Some(v) = map.next_value_seed(Scalar)? {
                     hit = (self.f)(&v);
                 }
@@ -421,6 +432,76 @@ impl<'de> Visitor<'de> for Scalar {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         while seq.next_element::<IgnoredAny>()?.is_some() {}
         Ok(None)
+    }
+}
+
+/// Whether a raw parameter key (form, query or JSON) is `name` the way a lenient
+/// framework binds it: decoded, case-insensitive (ASP.NET, Newtonsoft), with `.` and
+/// spaces read as `_` (PHP turns `order.id` and `order id` into `order_id`).
+pub(super) fn pollution_key_is(raw: &str, name: &str) -> bool {
+    if raw.len() > name.len() * 3 + 8 {
+        return false;
+    }
+    let k = if raw.contains(['%', '+']) {
+        form_decode(raw)
+    } else {
+        raw.to_string()
+    };
+    k.len() == name.len()
+        && k.bytes().zip(name.bytes()).all(|(a, b)| {
+            let a = if matches!(a, b'.' | b' ') { b'_' } else { a };
+            a.eq_ignore_ascii_case(&b)
+        })
+}
+
+/// The values a request names: up to `max` values of its top-level fields (form and
+/// multipart fields; the scalars of a JSON object's top-level keys), read from the first
+/// `max_bytes` of the body, each passed to `f`. A JSON body is read as JSON, anything else
+/// as form fields.
+pub(super) fn each_value(
+    raw: &[u8],
+    parts: &Parts,
+    max_bytes: usize,
+    max: usize,
+    f: &mut dyn FnMut(&str),
+) {
+    let raw = &raw[..raw.len().min(max_bytes)];
+    let ct = (parts.headers.get("content-type"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if ct
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("multipart/")
+    {
+        for (_, v) in form_fields(raw, ct).iter().take(max) {
+            f(v);
+        }
+        return;
+    }
+    let text = body_text(raw, ct);
+    if text.trim_start().starts_with('{') {
+        let mut n = 0;
+        let mut each = |v: &str| {
+            if n < max {
+                n += 1;
+                f(v);
+            }
+            false
+        };
+        let mut de = serde_json::Deserializer::from_str(&text);
+        // a body cut at `max_bytes` gives the values before the cut
+        let _ = TopLevel {
+            names: &[],
+            all: true,
+            f: &mut each,
+        }
+        .deserialize(&mut de);
+        return;
+    }
+    for pair in text.split(['&', ';']).filter(|p| !p.is_empty()).take(max) {
+        let (_, v) = pair.split_once('=').unwrap_or((pair, ""));
+        f(&form_decode(v));
     }
 }
 

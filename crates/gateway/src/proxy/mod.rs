@@ -132,7 +132,7 @@ pub async fn handle(
         .operations
         .check(&state.learned.operations, ip, &parts, &body);
     // BOLA: a verified user on an object endpoint (settled with the response below)
-    let (bola_hit, bola_ticket) = (c.bola).check(
+    let (bola_hit, mut bola_ticket) = (c.bola).check(
         &state.learned.bola,
         &state.runtime.metrics,
         user,
@@ -428,7 +428,7 @@ pub async fn handle(
     if action >= Action::Challenge {
         // (a refused request's window says nothing about normal use: kept out of the
         // BOLA baseline, in detect mode too)
-        bola_ticket.refused(&state.learned.bola);
+        bola_ticket.refused(&state.learned.bola, action == Action::Block);
     }
 
     let enforce = c.cfg.mode == Mode::Prevent;
