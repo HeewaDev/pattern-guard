@@ -112,7 +112,9 @@ it has been inspected). A delimiter is matched as RFC 2046 defines it: `--bounda
 the body or of a line, then `--` (closing) or transport padding and a line break; `--boundary` in
 the middle of a line or followed by anything else is content, as Go, Werkzeug and busboy read it.
 Parts after the closing delimiter are parsed too, because PHP parses them (it only looks for the
-next `--boundary` line), and add `multipart_part_after_close` (5). It reads at most 256 fields and 1 024 parts in all (more → `inspection_limit`;
+next `--boundary` line), and add `multipart_part_after_close` (5). In a body whose first delimiter line
+ends in CRLF, a delimiter that a bare LF precedes adds `multipart_bare_lf_delimiter` (7): Go reads it as
+content, PHP as a part, so the two would see different parts. It reads at most 256 fields and 1 024 parts in all (more → `inspection_limit`;
 files don't count against the 256, so an upload of a few hundred photos parses whole) and each part's
 header block up to 8 KiB (longer → `inspection_limit` and `multipart_header_too_large`; the content
 after the real end of the headers is still found), so field and file names are bounded. It records

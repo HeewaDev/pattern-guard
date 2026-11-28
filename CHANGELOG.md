@@ -430,7 +430,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closing delimiter, which PHP parses, was ignored. Each scored 0. A delimiter is now
   matched as RFC 2046 defines it: at the start of the body or of a line, followed by
   `--` or by transport padding and a line break. Parts after the closing delimiter are
-  inspected and add the anomaly `multipart_part_after_close` (5).
+  inspected and add the anomaly `multipart_part_after_close` (5). A delimiter line that
+  a bare LF precedes in a body whose lines end in CRLF is the anomaly
+  `multipart_bare_lf_delimiter` (7): Go reads it as content and PHP as a new part, so one
+  of them sees a header block or a field that the other reads as a value or file content.
 - **WAF padding bypass** (high): each value was cut at 8 KiB and the gateway inspected only
   the first `inspect_body_bytes` (64 KiB) of a body, but forwarded all of it, and nothing
   recorded that part went unread. A payload behind 9 000 junk characters in a form or

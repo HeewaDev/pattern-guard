@@ -53,6 +53,8 @@ pub(crate) struct Parts<'a> {
     pub truncated: bool,
     /// A part's header block was longer than `MAX_HEADER_BYTES`: only its start was read.
     pub headers_cut: bool,
+    /// The first delimiter line ended in CRLF: the body's lines do.
+    crlf: bool,
 }
 
 /// Charsets a part may declare. Anything else (UTF-7, UTF-16, Shift-JIS, ...) is how
@@ -96,9 +98,13 @@ pub(crate) fn parse<'a>(body: &'a [u8], boundary: &str) -> Option<Parts<'a>> {
         anomalies: Vec::new(),
         truncated: false,
         headers_cut: false,
+        crlf: false,
     };
     parts.next = match parts.find_delim(0)? {
-        (_, Delim::Part(start)) => Some(start),
+        (_, Delim::Part(start)) => {
+            parts.crlf = start >= 2 && &body[start - 2..start] == b"\r\n";
+            Some(start)
+        }
         (at, Delim::Close) => parts.after_close(at),
     };
     Some(parts)
@@ -154,13 +160,27 @@ impl Parts<'_> {
     fn after_close(&mut self, at: usize) -> Option<usize> {
         let mut from = (at + self.delim_len + 2).min(self.body.len());
         loop {
-            match self.find_delim(from)? {
-                (_, Delim::Part(start)) => {
+            let (at, delim) = self.find_delim(from)?;
+            self.check_line_ending(at);
+            match delim {
+                Delim::Part(start) => {
                     self.anomaly("multipart_part_after_close", 5.0);
                     return Some(start);
                 }
-                (at, Delim::Close) => from = (at + self.delim_len + 2).min(self.body.len()),
+                Delim::Close => from = (at + self.delim_len + 2).min(self.body.len()),
             }
+        }
+    }
+
+    /// Records a delimiter line at `at` that a bare LF precedes in a body whose lines end in
+    /// CRLF. Parsers disagree on it: PHP and this parser start a part there, Go's
+    /// `mime/multipart` reads it as content. Either way one of them sees a part, or a
+    /// header block, that the other reads as a value or as file content, which is how a
+    /// payload is hidden; no client mixes line endings, and the boundary is random, so it
+    /// is an evasion (7).
+    fn check_line_ending(&mut self, at: usize) {
+        if self.crlf && at > 0 && !(at >= 2 && self.body[at - 2] == b'\r') {
+            self.anomaly("multipart_bare_lf_delimiter", 7.0);
         }
     }
 
@@ -182,6 +202,9 @@ impl<'a> Iterator for Parts<'a> {
             return None;
         }
         let end = self.find_delim(start);
+        if let Some((at, _)) = end {
+            self.check_line_ending(at);
+        }
         let raw = &self.body[start..end.map_or(self.body.len(), |(at, _)| at)];
         // strip the line break that belongs to the next delimiter
         let raw = raw
@@ -704,6 +727,34 @@ mod tests {
             .flat_map(u16::to_le_bytes)
             .collect();
         assert!(is_binary(&utf16));
+    }
+
+    #[test]
+    fn a_bare_lf_delimiter_in_a_crlf_body_is_an_evasion() {
+        // Go reads `\n--b` in a CRLF body as content, PHP as a new part
+        let body = b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n--b\r\nX-Hide: ' OR 1=1 --\r\n\r\ny\r\n--b--\r\n";
+        let (_, anomalies) = parse_all(body, "b");
+        assert!(
+            anomalies.contains(&"multipart_bare_lf_delimiter"),
+            "{anomalies:?}"
+        );
+        // the same before the closing delimiter
+        let body = b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n--b--\r\n";
+        assert!(
+            parse_all(body, "b")
+                .1
+                .contains(&"multipart_bare_lf_delimiter")
+        );
+        // a body of LF lines throughout, or of CRLF lines throughout, is fine
+        let lf = b"--b\nContent-Disposition: form-data; name=\"a\"\n\nx\n--b\nContent-Disposition: form-data; name=\"c\"\n\ny\n--b--\n";
+        let crlf = b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--b--\r\n";
+        for body in [&lf[..], &crlf[..]] {
+            assert!(
+                !parse_all(body, "b")
+                    .1
+                    .contains(&"multipart_bare_lf_delimiter")
+            );
+        }
     }
 
     #[test]

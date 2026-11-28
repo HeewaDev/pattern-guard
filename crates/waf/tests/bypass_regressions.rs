@@ -957,6 +957,24 @@ fn multipart_delimiters_are_matched_as_parsers_match_them() {
         request_score(&w, &[], ct, body.as_bytes()) >= BLOCK,
         "after close"
     );
+    // a bare `\n--B` in a CRLF body: Go reads it as content, PHP as a part, so a payload
+    // in its "header block" reaches Go uninspected, and a field hidden in a file part
+    // reaches PHP; it is flagged
+    let body = format!(
+        "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\n--B\r\nX: {SQLI}\r\n\r\ny\r\n--B--\r\n"
+    );
+    assert!(
+        request_score(&w, &[], ct, body.as_bytes()) >= BLOCK,
+        "bare LF delimiter"
+    );
+    let file = b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\x00\x01\x02\n--B\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nhidden\r\n--B--\r\n";
+    assert!(
+        request_score(&w, &[], ct, file) >= BLOCK,
+        "a field hidden in a file"
+    );
+    // LF lines throughout are fine
+    let lf = "--B\nContent-Disposition: form-data; name=\"a\"\n\nO'Brien\n--B\nContent-Disposition: form-data; name=\"b\"\n\nprose and more prose\n--B--\n";
+    assert!(request_score(&w, &[], ct, lf.as_bytes()) < BLOCK, "LF body");
     // benign: dashes, signatures and the boundary inside lines
     let body = format!(
         "{}{}{}--B--\r\n",
