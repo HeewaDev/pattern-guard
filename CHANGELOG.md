@@ -422,6 +422,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **WAF panic on a crafted URL host** (medium, found by the 24 h fuzz run): a host with a
+  `0x` part holding a non-ASCII character, such as an invalid byte decoded to U+FFFD
+  (`ftp://0xet x\xff/`), made the SSRF analysis cut the hex digits through the character
+  and panic. The request's task died instead of being judged. A `0x` part that isn't hex
+  digits is now no number, as it was meant to be. Both crash inputs are regression tests
+  (`crates/waf/tests/fuzz_crashes.rs`) and fuzz seeds.
 - **Multipart delimiters** (medium, since multipart parsing was added): `--boundary` was
   taken as a delimiter anywhere, so the WAF and the application's parser disagreed on
   where parts begin and end. `x--boundary--` in a value made the WAF stop while Go, PHP,

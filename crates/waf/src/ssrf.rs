@@ -286,6 +286,11 @@ fn parse_ipv4_lenient(host: &str) -> Option<(Ipv4Addr, bool)> {
     let mut nums = Vec::with_capacity(4);
     for p in &parts {
         let n = if let Some(h) = p.strip_prefix("0x") {
+            // hex digits only: anything else is no number, and cutting it below would
+            // slice through a character (`0x` and U+FFFD from an invalid byte)
+            if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
             // `0x41414141a9fea9fe`: some parsers keep only the low 32 bits
             let h = if h.len() > 8 { &h[h.len() - 8..] } else { h };
             u64::from_str_radix(h, 16).ok()?
@@ -369,6 +374,31 @@ mod tests {
 
     fn score(s: &Ssrf, v: &str) -> f64 {
         s.scan(v, None).iter().map(|(_, w)| w).sum()
+    }
+
+    #[test]
+    fn a_hex_part_with_other_characters_is_no_number() {
+        // found by fuzzing: the last 8 bytes of `\u{FFFD}aaaaaaa` start inside U+FFFD
+        for host in [
+            "0x\u{FFFD}aaaaaaa",
+            "0xet x\u{FFFD}",
+            "0x\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+        ] {
+            assert_eq!(parse_ipv4_lenient(host), None, "{host}");
+        }
+        let s = Ssrf::new();
+        assert_eq!(
+            score(&s, "ftp://0xet x\u{FFFD}/pl"),
+            score(&s, "ftp://example/pl")
+        );
+        assert_eq!(
+            parse_ipv4_lenient("0x7f.1").map(|(a, _)| a),
+            Some(Ipv4Addr::new(127, 0, 0, 1))
+        );
+        assert_eq!(
+            parse_ipv4_lenient("0x41414141a9fea9fe").map(|(a, _)| a),
+            Some(Ipv4Addr::new(169, 254, 169, 254))
+        );
     }
 
     #[test]
