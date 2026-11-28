@@ -21,6 +21,9 @@ use serde_json::{Map, Value};
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_NODES: usize = 2_000_000;
+/// Text a YAML document may expand to (scalars and keys, aliases counted at their full
+/// size): twice the largest file, so anchors save typing but can't multiply memory.
+const MAX_YAML_BYTES: usize = 2 * MAX_FILE_BYTES as usize;
 const MAX_YAML_DEPTH: usize = 256;
 const MAX_OPERATIONS: usize = 20_000;
 /// Body schemas are read this deep; deeper fields are accepted unseen.
@@ -83,6 +86,9 @@ pub struct Operation {
     /// Any query parameter is fine (a free-form object parameter).
     query_open: bool,
     body: Body,
+    /// The document lists a 3xx response (`/oauth/authorize`, `/logout`): a redirect is
+    /// how the operation answers, so it counts as use.
+    redirects: bool,
 }
 
 impl Operation {
@@ -118,6 +124,11 @@ impl Operation {
                     .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
         });
         if open { None } else { Some(false) }
+    }
+
+    /// Whether the document lists a 3xx response for the operation.
+    pub fn redirects(&self) -> bool {
+        self.redirects
     }
 
     /// Literal segments: more is a better (more specific) match.
@@ -269,6 +280,63 @@ impl ApiSpec {
             }
         }
         best.map(|(i, _)| i)
+    }
+
+    /// The inventory template of a request that operation `i` documents, matched against
+    /// its raw path `raw` (see [`ApiSpec::find`]; `template` is its discovery template).
+    /// Segments at the operation's parameters become a placeholder, the discovery
+    /// template's own (`{n}`, `{uuid}`, …) or `{param}`, and a segment that mixes text and
+    /// parameters keeps its text (`{param}.json`). Literal segments stay as documented. So
+    /// a documented parameter never keeps a value (`/users/alice` under
+    /// `/users/{username}` is `/users/{param}`), and a documented literal is never
+    /// collapsed or taken for a token (`/api/getS3PresignedURL`). `None` when the two paths
+    /// don't line up or the operation doesn't match.
+    pub fn template_of(&self, i: usize, raw: &str, template: &str) -> Option<String> {
+        use crate::observability::template::{PARAM, is_placeholder};
+        let op = self.ops.get(i)?;
+        if raw.len() > MAX_MATCH_BYTES {
+            return None;
+        }
+        let (raw_segs, t_segs) = (split(raw), split(template));
+        if raw_segs.len() != t_segs.len() {
+            return None;
+        }
+        for base in &self.bases {
+            let Some(rest) = strip_base(&raw_segs, base) else {
+                continue;
+            };
+            if op.segs.len() != rest.len()
+                || !op.segs.iter().zip(rest).all(|(s, t)| seg_matches(s, t))
+            {
+                continue;
+            }
+            let head = raw_segs.len() - rest.len();
+            let mut out = String::with_capacity(template.len());
+            for (k, t) in t_segs.iter().enumerate() {
+                out.push('/');
+                if k < head {
+                    out.push_str(t);
+                    continue;
+                }
+                match &op.segs[k - head] {
+                    Seg::Lit(l) => out.push_str(l),
+                    Seg::Param(_) => out.push_str(if is_placeholder(t) { t } else { PARAM }),
+                    Seg::Mixed(pieces) => {
+                        for p in pieces {
+                            match p {
+                                Piece::Lit(l) => out.push_str(l),
+                                Piece::Param => out.push_str(PARAM),
+                            }
+                        }
+                    }
+                }
+            }
+            if out.is_empty() || (template.len() > 1 && template.ends_with('/')) {
+                out.push('/');
+            }
+            return Some(out);
+        }
+        None
     }
 }
 
@@ -448,6 +516,10 @@ fn operation(
         query_prefixes,
         query_open,
         body,
+        redirects: op
+            .get("responses")
+            .and_then(Value::as_object)
+            .is_some_and(|r| r.keys().any(|k| k.starts_with('3'))),
     }
 }
 
@@ -658,7 +730,9 @@ enum Frame {
 
 /// A YAML document (the first one in the stream) as JSON values. Plain scalars become
 /// null, booleans and numbers as YAML 1.2 core reads them; quoted ones stay strings.
-/// Anchors and aliases are expanded within `MAX_NODES` values; `<<` merge keys apply.
+/// Anchors and aliases are expanded within `MAX_NODES` values and `MAX_YAML_BYTES` of
+/// text (an alias of a long scalar counts its length, not one value); `<<` merge keys
+/// apply.
 pub(crate) fn yaml_to_json(text: &str) -> Result<Value, String> {
     use yaml_rust2::parser::{Event, Parser};
     use yaml_rust2::scanner::TScalarStyle;
@@ -667,6 +741,9 @@ pub(crate) fn yaml_to_json(text: &str) -> Result<Value, String> {
     let mut stack: Vec<Frame> = Vec::new();
     let mut anchors: HashMap<usize, Value> = HashMap::new();
     let mut nodes = 0usize;
+    let mut bytes = 0usize;
+    let too_large =
+        || format!("YAML document larger than {MAX_NODES} values or {MAX_YAML_BYTES} bytes");
     let mut root: Option<Value> = None;
     loop {
         let (ev, _) = parser
@@ -690,6 +767,7 @@ pub(crate) fn yaml_to_json(text: &str) -> Result<Value, String> {
                 None => return Err("invalid YAML (unbalanced)".into()),
             },
             Event::Scalar(s, style, anchor, tag) => {
+                bytes += s.len();
                 let quoted = style != TScalarStyle::Plain
                     || tag.is_some_and(|t| t.suffix == "str" || t.suffix.ends_with(":str"));
                 (yaml_scalar(s, quoted), anchor)
@@ -697,24 +775,28 @@ pub(crate) fn yaml_to_json(text: &str) -> Result<Value, String> {
             Event::Alias(id) => {
                 let v = anchors.get(&id).ok_or("invalid YAML (unknown alias)")?;
                 // counted before it is copied, so a bomb never gets built
-                nodes += count(v, MAX_NODES + 1 - nodes);
-                if nodes > MAX_NODES {
-                    return Err(format!("YAML document larger than {MAX_NODES} values"));
+                let (n, b) = size(v, MAX_NODES + 1 - nodes, MAX_YAML_BYTES + 1 - bytes);
+                nodes += n;
+                bytes += b;
+                if nodes > MAX_NODES || bytes > MAX_YAML_BYTES {
+                    return Err(too_large());
                 }
                 (v.clone(), 0)
             }
             _ => continue,
         };
         nodes += 1;
-        if nodes > MAX_NODES {
-            return Err(format!("YAML document larger than {MAX_NODES} values"));
+        if nodes > MAX_NODES || bytes > MAX_YAML_BYTES {
+            return Err(too_large());
         }
         if anchor > 0 {
             // the anchored copy is memory too: nested anchors around a large value would
             // otherwise keep a copy per level
-            nodes += count(&value, MAX_NODES + 1 - nodes);
-            if nodes > MAX_NODES {
-                return Err(format!("YAML document larger than {MAX_NODES} values"));
+            let (n, b) = size(&value, MAX_NODES + 1 - nodes, MAX_YAML_BYTES + 1 - bytes);
+            nodes += n;
+            bytes += b;
+            if nodes > MAX_NODES || bytes > MAX_YAML_BYTES {
+                return Err(too_large());
             }
             anchors.insert(anchor, value.clone());
         }
@@ -784,21 +866,27 @@ fn yaml_scalar(s: String, quoted: bool) -> Value {
 }
 
 /// Values in `v`, counting at most to `max`.
-fn count(v: &Value, max: usize) -> usize {
-    let mut n = 0;
+/// The values in `v` and the bytes of text (strings and keys) they hold, counted up to
+/// `max_nodes` and `max_bytes` (it stops once either is reached).
+fn size(v: &Value, max_nodes: usize, max_bytes: usize) -> (usize, usize) {
+    let (mut n, mut b) = (0, 0);
     let mut todo = vec![v];
     while let Some(v) = todo.pop() {
         n += 1;
-        if n >= max {
-            return n;
-        }
         match v {
+            Value::String(s) => b += s.len(),
             Value::Array(a) => todo.extend(a),
-            Value::Object(m) => todo.extend(m.values()),
+            Value::Object(m) => {
+                b += m.keys().map(String::len).sum::<usize>();
+                todo.extend(m.values());
+            }
             _ => {}
         }
+        if n >= max_nodes || b >= max_bytes {
+            break;
+        }
     }
-    n
+    (n, b)
 }
 
 #[cfg(test)]
@@ -1010,11 +1098,47 @@ paths:
         nested.push_str(&"]".repeat(250));
         let e = yaml_to_json(&nested).unwrap_err();
         assert!(e.contains("larger than"), "{e}");
+        // aliases of a long scalar count its bytes: 1 MiB anchored, 2 000 aliases (8 KB of
+        // YAML) would need 2 GiB; it is refused before a copy is made
+        let mut wide = format!("a: &a \"{}\"\nb: [", "x".repeat(1024 * 1024));
+        wide.push_str(&vec!["*a"; 2000].join(", "));
+        wide.push_str("]\n");
+        let t = std::time::Instant::now();
+        let e = yaml_to_json(&wide).unwrap_err();
+        assert!(e.contains("bytes"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        // within the budget, aliases of long scalars are fine
+        let mut ok = format!("a: &a \"{}\"\nb: [", "x".repeat(1024));
+        ok.push_str(&vec!["*a"; 100].join(", "));
+        ok.push_str("]\n");
+        assert_eq!(
+            yaml_to_json(&ok).unwrap()["b"].as_array().unwrap().len(),
+            100
+        );
         // nesting: the scanner refuses deep flow collections, this reader deep block ones
         let deep = format!("{}1{}", "[".repeat(1000), "]".repeat(1000));
         assert!(yaml_to_json(&deep).is_err());
         let deep = format!("{}1\n", "- ".repeat(1000));
         assert!(yaml_to_json(&deep).unwrap_err().contains("deeper"));
+    }
+
+    #[test]
+    fn documented_redirects() {
+        let spec = ApiSpec::from_json_str(
+            r#"{"openapi": "3.0.0", "paths": {
+                "/oauth/authorize": {"get": {"responses": {"302": {"description": "to the client"}}}},
+                "/logout": {"post": {"responses": {"3XX": {"description": "home"}}}},
+                "/orders": {"get": {"responses": {"200": {"description": "ok"}}}}}}"#,
+        )
+        .unwrap();
+        let redirects = |m: &str, p: &str| {
+            spec.operation(spec.find(m, p).unwrap())
+                .unwrap()
+                .redirects()
+        };
+        assert!(redirects("GET", "/oauth/authorize"));
+        assert!(redirects("POST", "/logout"));
+        assert!(!redirects("GET", "/orders"));
     }
 
     #[test]

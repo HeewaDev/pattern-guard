@@ -650,29 +650,42 @@ classify_one_in = 10       # classify the JSON of 1 in N responses for sensitive
 kept, so `/api/v1/…` and `/api/v2/…` stay apart, e-mail addresses become `{email}`, and
 segments that look generated become `{token}`: letters and digits mixed the way random
 strings mix them (`/s/V1StGXR8_Z5jdHi6B-myT`, `/reset/aB3dE5fG7hI9`, `cus_NffrFeUfNV2Hib`),
-while names with digits stay (`v1beta1`, `oauth2callback`, `sha256sum`). Values that look
-like words (usernames, slugs, file names) are recognised by their number: once one parent
-(`/users`) has 64 distinct literal children in confirmed routes, its other children become
-`{param}` (`/users/{param}/orders`); the 64 keep their names.
+and 8–15 characters of upper case, lower case and digits that change class at least every
+other character (`/s/9DbyByTvJ0`), while names with digits stay (`v1beta1`,
+`oauth2callback`, `sha256sum`). Values that look like words (usernames, slugs, file names)
+are recognised by their number: once one parent (`/users`) has 64 distinct literal children
+in confirmed routes (the root: 256, so `/graphql` or `/api` deployed later keeps its name),
+its other children become `{param}` (`/users/{param}/orders`); the first ones keep their
+names.
+
+With a spec, a **documented** request is templated from its operation instead: the raw path
+is matched first, so an operation name that looks generated (`/api/getS3PresignedURL`)
+stays itself, a documented literal (`/users/search`) is never collapsed, and every value at a
+documented parameter becomes a placeholder (`/users/alice` under `/users/{username}` is
+`/users/{param}`, `/files/report.json` under `/files/{name}.json` is
+`/files/{param}.json`).
 
 **Evidence and confirmation.** Only evidence that an endpoint exists shapes the inventory:
 a **clean** request (allowed, no WAF finding, no behavioural flag; in detect mode, one that
 would have been allowed) that isn't a well-known scanner probe (`/.env`, `/wp-admin`,
-`.bak`, …, the engine's probe list), answered by the application with a 2xx or 304 (for
-methods other than `GET` and `HEAD`, also a 3xx: the redirect after a form post). A 401, a
-login redirect for a `GET`, a 404 or a blocked request is no evidence: an application that
-checks credentials before it routes, or a single-page app that answers 200 to every path,
-can't turn a scanner's probes into routes.
+`.bak`, …, the engine's probe list) and isn't an `OPTIONS` preflight, answered by the
+application with a 2xx or 304, or with a 3xx for an operation the spec documents with a 3xx
+response (`/oauth/authorize`, `/logout`). A 401, a 403, any other redirect (also after a
+`POST`), a 404 or a blocked request is no evidence: an application that checks credentials
+before it routes, or a single-page app that answers 200 to every path, can't turn a
+scanner's probes into routes. A request that is no evidence adds no route and doesn't
+refresh one's place in the tables.
 
 A route is **confirmed** when the spec documents it, or once evidence for it came from
-`confirm_clients` distinct clients (by address; IPv6 by /64) or on as many distinct days
-(UTC; an endpoint only one admin or partner uses). Only confirmed routes learn
-parameters, raise shadow and change alerts, appear in the draft OpenAPI and are persisted.
-Every other route is **on probation**: counted (requests, blocks, statuses, first and last
-seen, labels) in a table of 10 000 that forgets the least recently seen route when it needs
-the room, and listed in `/inventory` with `"confirmed": false`. Confirmed routes are capped
-at 10 000 the same way, so neither a scanner nor a flood of junk keeps a new real route
-from being confirmed.
+`confirm_clients` distinct clients (by address; IPv6 by /48, since one subscriber usually
+holds a /56 or a /48) or on as many distinct days (UTC; an endpoint only one admin or
+partner uses). Only confirmed routes learn parameters, raise shadow and change alerts,
+appear in the draft OpenAPI and are persisted. A route with evidence that isn't confirmed
+yet is **on probation**: counted (requests, blocks, statuses, first and last seen, labels)
+in a table of 10 000 that forgets the least recently seen route when it needs the room, and
+listed in `/inventory` with `"confirmed": false`. Confirmed routes are capped at 10 000 the
+same way. Since 404s, blocked requests and probes add nothing, a flood of junk can't push a
+waiting route out or reset its count of clients and days.
 
 The inventory records requests, blocks, up to 16 status codes, first and last seen, and
 how often the application itself answered (**served**: not blocked by the gateway, and not
@@ -698,7 +711,7 @@ how often the application itself answered (**served**: not blocked by the gatewa
 | Alert | When | How often |
 |---|---|---|
 | `shadow` | A confirmed route the spec doesn't document: evidence for it came from `confirm_clients` distinct clients or on as many distinct days | once per route |
-| `zombie` | A documented operation was unused for `zombie_after_days`, counted from its last use or from when it was first seen in a loaded spec (checked every minute). A use is a clean request the application answered with a 2xx or 3xx, or a request from the allow list or an `allow` rule that the application answered (those skip inspection and are otherwise not recorded), so attack traffic doesn't keep a zombie alive and a partner's webhook isn't one | once, again after it was used and went unused again |
+| `zombie` | A documented operation was unused for `zombie_after_days`, counted from its last use or from when it was first seen in a loaded spec (checked every minute). A use is evidence for the operation (see above: a clean request answered with a 2xx or 304, or a 3xx the operation documents), or the same answer to a request from the allow list or an `allow` rule (those skip inspection and are otherwise not recorded). Attack traffic, `OPTIONS` preflights (CORS middleware answers them for any path), a login redirect and a 400 or 401 on an allow-ruled path don't keep a zombie alive, and a partner's webhook isn't one | once, again after it was used and went unused again |
 | `change` | A request carried a parameter or body field the documenting operation doesn't declare. Where the spec doesn't say (no parameters or body schema, a free-form object), on an undocumented route, or without a spec: a parameter first seen after the route's first `learn_requests` evidence requests | once per parameter and route |
 
 Matching follows the spec: base paths from `servers[].url` (variables at their defaults)
@@ -710,9 +723,10 @@ or `basePath`, path templates with typed parameters (an `integer` parameter does
 are read; external `$ref`s and free-form objects (`additionalProperties`, objects without
 properties) count as "doesn't say". The file is read at startup and on every reload; an
 unreadable or invalid spec is refused like any config error (at most 16 MiB, 2 000 000
-YAML values with aliases expanded and anchored copies counted, 20 000 operations). A
-route is matched once per spec, outside the inventory's lock, in time linear in the
-template's length; templates longer than 512 bytes match nothing.
+YAML values and 32 MiB of text with aliases expanded and anchored copies counted, so an
+alias of a long scalar counts its length; 20 000 operations). A path is matched once per
+spec (4 096 matches cached), outside the inventory's lock, in time linear in its length;
+paths longer than 512 bytes match nothing.
 
 Each alert is counted in `pattern_guard_api_alerts_total{kind="shadow"|"zombie"|"change"}`
 and written to the decision log as its own line, `event_type: "api"` (at most 60 lines a
@@ -743,8 +757,9 @@ codes seen, and `security` where requests carried credentials. `x-pattern-guard`
 operation gives the request count, first and last seen, and with a spec whether it is
 documented. Review it before you use it as your API description; the gateway loads it as
 `[api] spec`. In the simulator (`cargo run --release -p pattern-guard-redteam --bin
-discovery`, 1 h) the draft documents 21 of the 25 route templates the application answered
-(19 559 of 19 563 distinct routes, 96.6 % of the requests): the four it leaves out are an
+discovery`, 1 h) the draft documents 20 of the 24 route templates the application answered
+with evidence (19 558 of 19 562 distinct routes, 96.6 % of the requests; a form post that
+redirects is no evidence): the four it leaves out are an
 ops dashboard and a partner sync, each one client on one day (confirmed on the third day
 they are used), and a flood on a fresh endpoint that the behavioural engine flags. A draft
 exported halfway through documents 100 % of the routes first seen afterwards.
@@ -758,14 +773,24 @@ exported halfway through documents 100 % of the routes first seen afterwards.
   alerts of such an application with that in mind. With `confirm_clients = 1`, one clean
   request is enough again.
 - An undocumented route one client uses is confirmed on the `confirm_clients`-th day it is
-  used, not before; a `GET` that only ever redirects is never confirmed and isn't in the
-  draft.
+  used, not before; an undocumented route that only ever redirects (a form that posts and
+  redirects, a `GET` behind a login) is never confirmed and isn't in the draft: document
+  it, with its 3xx response.
+- Clients that share a /48 count once, so an undocumented route used only from one mobile
+  carrier's pool may wait for its days.
 - Until a parent has 64 confirmed literal children, the routes of rarely visited
   usernames or slugs are on probation with their names, listed in `/inventory` (never
-  persisted, exported or alerted on). A JSON object keyed by usernames keeps those keys
-  as parameter names (up to 32 per route).
-- The collapser and probation start empty after a restart; the persisted confirmed routes
-  teach the collapser their shape again.
+  persisted, exported or alerted on). Letters-only tokens (`/s/kHgTqWxZ`) and about a
+  quarter of 8-character mixed ones look like names until their parent collapses. A JSON
+  object keyed by usernames keeps those keys as parameter names (up to 32 per route).
+- Undocumented RPC-style names that look generated (`/api/getS3PresignedURL` without a
+  spec) share one `{token}` route.
+- An application that answers 200 to every path, probed with deep junk paths from
+  `confirm_clients` addresses, can still confirm junk and push rarely used confirmed routes
+  out of the 10 000.
+- Probation starts empty after a restart; the persisted confirmed routes teach the
+  collapser their shape again (in the order they were first seen, so the names it kept
+  stay kept) and keep their order of recent use.
 
 
 ## Sensitive data: endpoint labels and log masking
@@ -809,11 +834,15 @@ number); grouped, or under a card-like name, it is.
 decision log and the console line mask:
 
 - `http.url`: query values by their name and look (`card=4111********1111`,
-  `email=j***@example.com`, `password=********`, `pass=********`, `ssn=***-**-**89`,
-  `api_key=f3Kq********`, `key=f3Kq********` for a random key, `iban=DE89**************3000`),
-  and path segments by their look (`/cards/4111********1111`, `/users/j***@example.com`,
-  `/bot1102********/sendMessage`) and a token after a credential segment
-  (`/reset/********`, `/invite/V1St********`, `/share/…`, `/verify/…`). A card number
+  `email=j***@example.com`, `password=********`, `pass=********`, `db_root_pass=********`,
+  `otp=******`, `ssn=***-**-**89`, `api_key=f3Kq********`, `key=f3Kq********` for a random
+  key, `iban=DE89**************3000`), and path segments by their look
+  (`/cards/4111********1111`, `/users/j***@example.com`, `/bot1102********/sendMessage`,
+  `;jsessionid=A1B2********`), a token after a credential segment (`/reset/********`,
+  `/invite/V1St********`, `/share/…`, `/hooks/…`, `/download/…`) and a one-time code after
+  `/verify/` or `/otp/` (`/verify/******`). An e-mail address is taken to be letters,
+  digits and `. _ + -` before the `@`, so appending `@x.io` to a URL masks only that
+  address: `?url=http://169.254.169.254/latest/?a@b.co` keeps its target in the log. A card number
   (Luhn and a scheme) or an IBAN is masked whatever its name or the segment before it
   says (`order_id=4111********1111`, `/accounts/DE89**************3000`). A masked value is
   percent-encoded again (`&`, `=`, `#`, `/`, `+`, `%` and non-ASCII as `%XX`, a space as `+`
@@ -821,11 +850,14 @@ decision log and the console line mask:
   sent; everything else is logged as received;
 - WAF `sample`: card numbers, IBANs, e-mail addresses and known secret formats in it, and
   values a credential name marks (`cvv`, `api_key`, `sid`). An attack in a password
-  field stays readable: it is the evidence. A serialised Java, .NET or Ruby object under a
-  credential name (a `JSESSIONID` of `rO0AB…`) keeps its first 64 characters, the stream
-  header and first class name, and a PHP object its class name (`O:8:"stdClass"********`):
-  that is the evidence of a deserialisation attack; Python pickles and other formats whose
-  first bytes can be data are masked like any token. The WAF cuts a sample at 160 bytes
+  field stays readable: it is the evidence. A serialised object under a credential name
+  keeps its stream header and first class name, the evidence of a deserialisation attack,
+  when its head decodes to a class descriptor: Java (`rO0ABXNy…`, `aced00057372…`) up to
+  the class name (`java.util.PriorityQueue`), Ruby Marshal up to the object's class, a PHP
+  object its class name (`O:8:"stdClass"********`), .NET only its 12-character header. A
+  class name of at most 64 characters that doesn't look generated, and the kept head is
+  masked like free text. A serialised string (`rO0ABXQ…`), a token in the class-name slot,
+  Python pickles and other formats whose first bytes can be data are masked like any token. The WAF cuts a sample at 160 bytes
   without a mark, so in a sample that long a run of 7 digits or more at the end is masked
   but for its first 4, whatever it is;
 - WAF `location`, `reasons` and `http.http_user_agent`: card numbers, IBANs, e-mail
@@ -1175,7 +1207,7 @@ attacker-sized value:
 | Decoy marks: subnets, fingerprints and accounts touched (`[deception]`) | 100 000 per table (least recently used evicted; expired marks dropped when met) | fixed: a /24 or /64 prefix, or a 64-bit hash, and an expiry |
 | HTML pages and robots.txt being rewritten (`[deception]`) | `deception.max_body_bytes` each (default 512 KiB), for at most one second | the response body |
 | Reputation store: each external source (every CrowdSec origin, Suricata, Wazuh) | `limits.max_intel_entries_per_source` (default 500 000); the source's entry closest to expiry is dropped, entries without expiry last | ~350 bytes (≈ 170 MiB for a full source) |
-| API inventory | 10 000 confirmed and 10 000 probation routes (each the least recently seen first out); 32 parameters per route and 100 000 in all (confirmed routes only); 16 status codes per route; 16 client hashes per probation route; 20 000 tracked spec operations; the template collapser: 4 096 parents (least recently used out) of 64 child hashes, 16 segments deep | method + template, cut at 512 bytes; parameter names of at most 128 bytes with 11 type counters, never a value; `[protocol]` rejects are not recorded; `/inventory` copies the table 256 routes per hold of its lock and serialises it afterwards. Full: ~37 MiB confirmed, a few MiB more on probation |
+| API inventory | 10 000 confirmed and 10 000 probation routes (each the least recently seen first out); 32 parameters per route and 100 000 in all (confirmed routes only); 16 status codes per route; 16 client hashes per probation route; 20 000 tracked spec operations; the template collapser: 4 096 parents (least recently used out) of 64 child hashes (the root 256), 16 segments deep; 4 096 cached spec matches; 1 024 labels waiting for their route | method + template, cut at 512 bytes; parameter names of at most 128 bytes with 11 type counters, never a value; `[protocol]` rejects are not recorded; `/inventory` copies the table 256 routes per hold of its lock and serialises it afterwards. Full: ~37 MiB confirmed, a few MiB more on probation |
 | Responses being classified (`[api] classify_one_in`) | 64 at a time; more are not sampled | the first `response_inspection.max_bytes` (256 KiB) of the body: ≤ 16 MiB in all |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 

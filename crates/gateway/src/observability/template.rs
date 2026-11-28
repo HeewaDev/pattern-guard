@@ -16,6 +16,10 @@ use lru::LruCache;
 
 /// Distinct literal children a parent keeps before new ones become `{param}`.
 pub const MAX_CHILDREN: usize = 64;
+/// The same for the root (`/about`, `/favicon-32x32.png`, `/api`, …): top-level segments
+/// are rarely values, and a site has many, so a route family deployed later (`/graphql`,
+/// `/api/v2`) keeps its name.
+pub const MAX_ROOT_CHILDREN: usize = 256;
 /// Parents whose children are tracked (least recently used ones are forgotten).
 pub const MAX_PARENTS: usize = 4096;
 /// Segments of a template that are tracked; deeper ones pass as they are, so one long path
@@ -119,6 +123,26 @@ const TECHNICAL: &[&str] = &[
     "vp", "win", "x",
 ];
 
+/// A short generated value that [`generated`] lets through: 8–15 letters and digits, upper
+/// and lower case both, changing class (upper, lower, digit) at least every other
+/// character, the way random base62 does (`9DbyByTvJ0`, `kHgTqWxZ`). Words in camel case
+/// change class once per word (`getUserProfile`, `pageSize`, `iPhone15`); a name that
+/// changes as often (`iPhone15ProMax`) is taken for a value, which costs a route its name,
+/// never a value its secrecy.
+pub fn short_token(s: &str) -> bool {
+    let b = s.as_bytes();
+    if !(8..=15).contains(&b.len())
+        || !b.iter().all(u8::is_ascii_alphanumeric)
+        || !b.iter().any(u8::is_ascii_uppercase)
+        || !b.iter().any(u8::is_ascii_lowercase)
+    {
+        return false;
+    }
+    let class = |c: u8| (c.is_ascii_uppercase(), c.is_ascii_digit());
+    let changes = b.windows(2).filter(|w| class(w[0]) != class(w[1])).count();
+    changes * 2 >= b.len() - 1
+}
+
 /// A short id used as a name: one to five letters and then three or more digits (`abc123`,
 /// `u10042`), unless the letters are a technical prefix (`sha`, `rfc`, `iso`, `x`, …).
 pub fn short_id(s: &str) -> bool {
@@ -174,6 +198,15 @@ fn tracked(i: usize, seg: &str) -> bool {
     i <= MAX_DEPTH && !seg.is_empty() && !is_placeholder(seg) && !is_version(seg)
 }
 
+/// Children kept by the parent of segment `i` (1 is the first segment after the root).
+fn limit(i: usize) -> usize {
+    if i == 1 {
+        MAX_ROOT_CHILDREN
+    } else {
+        MAX_CHILDREN
+    }
+}
+
 impl Collapse {
     /// `template` with the literal segments its parents no longer keep as `{param}`.
     pub fn apply(&mut self, template: &str) -> String {
@@ -213,7 +246,7 @@ impl Collapse {
                 } else {
                     let child = hash(0, seg);
                     if c.kept.contains(&child) {
-                    } else if c.kept.len() < MAX_CHILDREN {
+                    } else if c.kept.len() < limit(i) {
                         c.kept.push(child);
                     } else {
                         c.full = true;
@@ -263,6 +296,60 @@ mod tests {
         ] {
             assert!(!generated(v), "{v}");
         }
+    }
+
+    #[test]
+    fn short_tokens() {
+        for v in ["9DbyByTvJ0", "kHgTqWxZ", "aZ3kQ9pLmX2", "Qw8ErT5yUi1oP"] {
+            assert!(short_token(v), "{v}");
+        }
+        for v in [
+            "getUserProfile",
+            "pageSize",
+            "firstName",
+            "myHTTPClient",
+            "Settings",
+            "README",
+            "v1beta1",
+            "abcdefgh",
+            "a1b2c3",
+            "x-api-key",
+            "userId42",
+        ] {
+            assert!(!short_token(v), "{v}");
+        }
+        // random base62 of 8 to 12 characters: most are caught (measured: 74 % at 8,
+        // more when longer; before this rule 5-20 %). The rest stay until their parent
+        // collapses
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        for len in [8usize, 10, 12] {
+            let mut caught = 0;
+            for _ in 0..1000 {
+                let t: String = (0..len)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        alphabet[(x % 62) as usize] as char
+                    })
+                    .collect();
+                caught += usize::from(short_token(&t) || generated(&t));
+            }
+            assert!(caught >= 700, "{len}: {caught}/1000");
+        }
+    }
+
+    #[test]
+    fn the_root_keeps_more_children() {
+        let mut c = Collapse::default();
+        for i in 0..MAX_ROOT_CHILDREN {
+            c.remember(&format!("/page-{}", "x".repeat(i + 1)));
+        }
+        assert_eq!(c.apply("/graphql"), "/graphql", "room is left at the root");
+        c.remember("/one-too-many");
+        assert_eq!(c.apply("/graphql"), "/{param}");
+        assert_eq!(c.apply("/page-x"), "/page-x");
     }
 
     #[test]

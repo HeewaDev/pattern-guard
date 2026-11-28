@@ -99,7 +99,7 @@ pub(super) async fn forward_to(
         .classifier
         .as_ref()
         .filter(|_| classify)
-        .and_then(|cl| cl.sample(state, parts.method.as_str(), pq));
+        .and_then(|cl| cl.sample(state, c.api_spec.as_deref(), parts.method.as_str(), pq));
     let uri = match Uri::builder()
         .scheme(scheme.clone())
         .authority(authority.clone())

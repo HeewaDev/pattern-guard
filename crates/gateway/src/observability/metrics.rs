@@ -63,7 +63,7 @@ pub struct Metrics {
     /// is enforced on it).
     pub shadow_active: AtomicU64,
     block_responses: Mutex<HashMap<&'static str, u64>>,
-    /// Routes in the API inventory.
+    /// Confirmed routes in the API inventory.
     pub api_routes: AtomicU64,
     /// API discovery alerts by kind (shadow, zombie, change).
     api_alerts: [AtomicU64; 3],
@@ -327,7 +327,7 @@ impl Metrics {
         }
         let _ = writeln!(
             s,
-            "# HELP pattern_guard_api_routes Routes in the API inventory.\n# TYPE pattern_guard_api_routes gauge\npattern_guard_api_routes {}",
+            "# HELP pattern_guard_api_routes Confirmed routes in the API inventory.\n# TYPE pattern_guard_api_routes gauge\npattern_guard_api_routes {}",
             self.api_routes.load(Relaxed)
         );
         c(

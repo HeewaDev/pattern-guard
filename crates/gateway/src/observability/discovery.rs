@@ -64,23 +64,26 @@ const BODY_LIMITS: Limits = Limits {
 };
 const MAX_HOST: usize = 256;
 
-/// The discovery template of a path: the engine's route template
+/// The discovery template of a path (a request target; the query is dropped): the
+/// engine's route template
 /// (`pattern_guard::normalize`: numbers, UUIDs, hex and tokens become `{n}`, `{uuid}`,
 /// `{hex}`, `{token}`), except that API version segments (`v1`, `V2`, `v10`) are kept,
 /// so `/api/v1/…` and `/api/v2/…` stay apart, e-mail addresses (also with `%40`) become
-/// `{email}`, and segments that look generated (`V1StGXR8_Z5jdHi6B-myT`, see
-/// [`template::generated`]) become `{token}`, so a route never names one. The query
-/// string is dropped. The inventory also collapses literal segments by their number
-/// ([`template::Collapse`], see `Inventory::route_of`).
+/// `{email}`, and segments that look generated (`V1StGXR8_Z5jdHi6B-myT`, `9DbyByTvJ0`,
+/// see [`template::generated`] and [`template::short_token`]) become `{token}`, so a
+/// route never names one. The query string is dropped. The inventory also templates
+/// documented requests from their operation and collapses literal segments by their number
+/// ([`template::Collapse`], see `Inventory::prepare`).
 pub fn template(path_and_query: &str) -> String {
     let path = path_and_query.split(['?', '#']).next().unwrap_or("");
     let t = pattern_guard::normalize::normalize_path(path).template;
     let email = |s: &str| {
         (s.contains('@') && is_email(s)) || (s.contains("%40") && is_email(&s.replace("%40", "@")))
     };
+    let token = |s: &str| template::generated(s) || template::short_token(s);
     if !path
         .split('/')
-        .any(|s| template::is_version(s) || email(s) || template::generated(s))
+        .any(|s| template::is_version(s) || email(s) || token(s))
     {
         return t;
     }
@@ -91,7 +94,7 @@ pub fn template(path_and_query: &str) -> String {
                 raw
             } else if email(raw) {
                 "{email}"
-            } else if template::generated(raw) {
+            } else if token(raw) {
                 "{token}"
             } else {
                 tm
@@ -105,6 +108,9 @@ pub fn template(path_and_query: &str) -> String {
 /// generated token or short id) as its placeholder (`{n}`, `{uuid}`, `{email}`, `{date}`,
 /// `{hex}`, `{token}`, `{id}`), else itself.
 fn name_part(k: &str) -> Cow<'_, str> {
+    if template::short_token(k) {
+        return "{token}".into();
+    }
     if !k.bytes().any(|b| b.is_ascii_digit() || b == b'@') {
         return k.into();
     }
@@ -162,23 +168,17 @@ pub fn served(status: u16, blocked: bool) -> bool {
 }
 
 /// Whether an answer of the application to a clean request is evidence that the route
-/// exists: a 2xx or 304, or for methods other than `GET` and `HEAD` any 3xx (the redirect
-/// after a form post). A 401 or a redirect to a login page for a `GET` is not: an
-/// application that checks credentials before it routes answers so for any path.
-pub fn evidence(method: &str, status: u16) -> bool {
-    (200..300).contains(&status)
-        || status == 304
-        || ((300..400).contains(&status) && !matches!(method, "GET" | "HEAD"))
-}
-
-/// Whether an answer to a clean request means a documented operation is in use (a 2xx or
-/// 3xx).
-pub fn in_use(status: u16) -> bool {
-    (200..400).contains(&status)
+/// exists: a 2xx or a 304. A 401, a 403 or a redirect is not, whatever the method: an
+/// application that checks credentials before it routes (an SSO proxy, auth middleware
+/// mounted before the routes) answers so for any path, also to a `POST`. A redirect counts
+/// only for an operation the spec documents with a 3xx (see `record`).
+pub fn evidence(status: u16) -> bool {
+    (200..300).contains(&status) || status == 304
 }
 
 /// The client a request counts for when routes are confirmed: its address, or for IPv6
-/// its /64 (one host usually has a whole /64).
+/// its /48. A subscriber is usually given a /56 or a /48 (256 to 65 536 /64s), so one
+/// host could otherwise count as many clients; clients that share a /48 count once.
 pub fn client_key(ip: IpAddr) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -186,7 +186,7 @@ pub fn client_key(ip: IpAddr) -> u64 {
         IpAddr::V4(v4) => v4.octets().hash(&mut h),
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => v4.octets().hash(&mut h),
-            None => v6.octets()[..8].hash(&mut h),
+            None => v6.octets()[..6].hash(&mut h),
         },
     }
     h.finish()
@@ -498,16 +498,19 @@ pub(crate) fn record(
     let method = seen.parts.method.as_str();
     let probe = pattern_guard::normalize::is_probe_path(seen.parts.uri.path(), &[]);
     let clean = seen.clean && !blocked;
-    let evidence = clean && !probe && method != "OPTIONS" && evidence(method, status);
     let inv = &state.learned.inventory;
     let spec = c.api_spec.as_deref();
     // the template and the spec match, found outside the lock
-    let (template, cached) = inv.prepare(method, path_q, spec.map(|s| s.id));
-    let op = match (spec, cached) {
-        (Some(_), Some(i)) => i,
-        (Some(spec), None) => spec.find(method, &template),
-        (None, _) => None,
-    };
+    let (template, op) = inv.prepare(method, path_q, spec);
+    let redirects = op
+        .and_then(|i| spec?.operation(i))
+        .is_some_and(|o| o.redirects());
+    // an OPTIONS preflight is answered by CORS middleware for any path: never evidence,
+    // never a use
+    let evidence = clean
+        && !probe
+        && method != "OPTIONS"
+        && (evidence(status) || (redirects && (300..400).contains(&status)));
     let served = served(status, blocked);
     let params =
         evidence.then(|| request_params(seen.parts, seen.body, c.cfg.waf.inspect_body_bytes));
@@ -518,7 +521,7 @@ pub(crate) fn record(
         blocked,
         served,
         evidence,
-        used: clean && in_use(status),
+        used: evidence,
         client: client_key(seen.ip),
         op,
         params: params
@@ -540,22 +543,24 @@ pub(crate) fn record(
 }
 
 /// A request that skipped inspection (the allow list, an `allow` rule): it marks the
-/// documented operation it calls as used when the application answered, and is otherwise
-/// not recorded (it is no evidence about the rest of the inventory).
+/// documented operation it calls as used when the answer is evidence (a 2xx or 304, or a
+/// 3xx the operation documents), and is otherwise not recorded (it is no evidence about
+/// the rest of the inventory). Allow rules can match what a client controls (a path, a user
+/// agent), so a scanner's 400s and 401s on an allow-ruled webhook don't keep a retired one
+/// alive.
 pub(crate) fn record_trusted(state: &State, c: &Compiled, method: &str, path_q: &str, status: u16) {
     let Some(spec) = c.api_spec.as_deref() else {
         return;
     };
-    if !served(status, false) {
+    if method == "OPTIONS" || !served(status, false) {
         return;
     }
     let inv = &state.learned.inventory;
-    let (template, cached) = inv.prepare(method, path_q, Some(spec.id));
-    let op = match cached {
-        Some(i) => i,
-        None => spec.find(method, &template),
+    let (_, op) = inv.prepare(method, path_q, Some(spec));
+    let Some(op) = op.and_then(|i| spec.operation(i)) else {
+        return;
     };
-    if let Some(op) = op.and_then(|i| spec.operation(i)) {
+    if evidence(status) || (op.redirects() && (300..400).contains(&status)) {
         inv.mark_used(op, now_secs());
     }
 }
@@ -1127,25 +1132,25 @@ mod tests {
 
     #[test]
     fn evidence_of_an_endpoint() {
-        for (m, s, want) in [
-            ("GET", 200, true),
-            ("GET", 204, true),
-            ("GET", 304, true),
-            ("GET", 302, false),
-            ("HEAD", 301, false),
-            ("POST", 303, true),
-            ("GET", 401, false),
-            ("POST", 403, false),
-            ("GET", 404, false),
-            ("GET", 500, false),
+        for (s, want) in [
+            (200, true),
+            (204, true),
+            (304, true),
+            (302, false),
+            (301, false),
+            (303, false), // a POST redirected to a login page proves nothing either
+            (401, false),
+            (403, false),
+            (404, false),
+            (500, false),
         ] {
-            assert_eq!(evidence(m, s), want, "{m} {s}");
+            assert_eq!(evidence(s), want, "{s}");
         }
-        assert!(in_use(302) && in_use(200) && !in_use(401) && !in_use(404));
         let ip = |s: &str| client_key(s.parse().unwrap());
         assert_ne!(ip("198.51.100.1"), ip("198.51.100.2"));
         assert_eq!(ip("2001:db8:1:2::1"), ip("2001:db8:1:2:ffff::9"), "one /64");
-        assert_ne!(ip("2001:db8:1:2::1"), ip("2001:db8:1:3::1"));
+        assert_eq!(ip("2001:db8:1:2::1"), ip("2001:db8:1:ff00::1"), "one /48");
+        assert_ne!(ip("2001:db8:1:2::1"), ip("2001:db8:2:2::1"));
         assert_eq!(ip("::ffff:198.51.100.1"), ip("198.51.100.1"));
     }
 
@@ -1373,7 +1378,7 @@ mod tests {
             let pq = p.uri.path_and_query().unwrap().as_str().to_string();
             let params = request_params(&p, body, 1 << 16);
             let t = template(&pq);
-            let evidence = evidence(m, status);
+            let evidence = evidence(status);
             inv.observe(
                 &Observation {
                     method: m,

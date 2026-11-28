@@ -3168,12 +3168,18 @@ async fn api_discovery_reports_shadow_apis_and_changes_and_exports_a_draft() {
     assert_eq!(orders["params"][1]["type"], "integer");
     let export = inventory_route(&inv, "GET /api/internal/export");
     assert_eq!(export["spec"]["status"], "shadow");
-    let missing = inventory_route(&inv, "GET /missing");
-    assert_eq!(missing["spec"]["status"], "unserved");
-    assert_eq!(missing["confirmed"], false);
+    // a 404 is no evidence: it adds no route at all
+    let has = |route: &str| {
+        inv["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["route"] == route)
+    };
+    assert!(!has("GET /missing"));
     assert_eq!(
         (inv["confirmed"].as_u64(), inv["probation"].as_u64()),
-        (Some(3), Some(1))
+        (Some(3), Some(0))
     );
     let carts = inventory_route(&inv, "POST /api/v2/carts");
     assert_eq!(carts["auth"]["schemes"][0], "bearer");
@@ -3268,8 +3274,9 @@ async fn sensitive_responses_label_routes_and_the_log_is_masked() {
             inv.sensitivity("GET /api/cards/{n}") == Some(Class::Card)
         })
         .await;
+        let c = gw.state.compiled();
         assert_eq!(
-            inv.sensitivity_of("GET", "/api/cards/9?x=1"),
+            inv.sensitivity_of("GET", "/api/cards/9?x=1", c.api_spec.as_deref()),
             Some(Class::Card)
         );
         // an order number that passes Luhn and a request UUID are not sensitive
@@ -3395,8 +3402,16 @@ async fn scanner_probes_against_a_catch_all_app_are_no_shadow_apis() {
         ] {
             send(gw.addr, "GET", path, &[xff(ip)], "").await;
         }
+        // CORS preflights are answered for any path: no use of the operations they name,
+        // also from the allow list
+        for who in [ip, "198.51.100.99"] {
+            for path in ["/api/legacy", "/api/orders/1"] {
+                let r = send(gw.addr, "OPTIONS", path, &[xff(who)], "").await;
+                assert_eq!(r.status, StatusCode::OK);
+            }
+        }
     }
-    // attack traffic didn't mark the documented operation as used
+    // attack traffic and preflights didn't mark the documented operations as used
     let inv: serde_json::Value =
         serde_json::from_str(&send(gw.admin, "GET", "/inventory", &[], "").await.body).unwrap();
     assert_eq!(inv["spec"]["used"], 0, "{}", inv["spec"]);
@@ -3426,16 +3441,16 @@ async fn scanner_probes_against_a_catch_all_app_are_no_shadow_apis() {
         serde_json::from_str(&send(gw.admin, "GET", "/inventory", &[], "").await.body).unwrap();
     assert_eq!(inv["spec"]["used"], 1, "the webhook: {}", inv["spec"]);
     assert_eq!(inv["confirmed"], 1);
-    assert_eq!(
-        inventory_route(&inv, "GET /.env")["spec"]["status"],
-        "unconfirmed"
-    );
-    assert!(
-        !inv["routes"]
+    let has = |route: &str| {
+        inv["routes"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["route"] == "POST /api/webhook"),
+            .any(|r| r["route"] == route)
+    };
+    assert!(!has("GET /.env"), "a scanner probe is no evidence");
+    assert!(
+        !has("POST /api/webhook"),
         "trusted requests are no evidence about routes"
     );
     let d: serde_json::Value = serde_json::from_str(
@@ -3517,7 +3532,11 @@ async fn junk_routes_cannot_fill_the_inventory() {
     let inv: serde_json::Value =
         serde_json::from_str(&send(admin, "GET", "/inventory", &[], "").await.body).unwrap();
     assert_eq!(inv["confirmed"], 0);
-    assert_eq!(inv["probation"].as_u64(), Some(MAX_PROBATION as u64));
+    assert_eq!(
+        inv["probation"].as_u64(),
+        Some(0),
+        "404s add no route, so they can't push a waiting one out"
+    );
 
     // a new real route still gets confirmed, alerted on and labelled
     for ip in ["198.51.100.50", "198.51.100.51", "198.51.100.52"] {
@@ -3620,14 +3639,26 @@ async fn masking_keeps_the_url_structure_and_accounts_are_labelled() {
         assert!(!all.contains(raw), "{raw} in the log");
     }
     // the response is labelled: a card under `primaryAccountNumber`, an IBAN under
-    // `bank_account`
+    // `bank_account`. The attack is no evidence, so its label waits until a clean request
+    // adds the route.
+    let r = send(
+        gw.addr,
+        "GET",
+        "/api/accounts/DE89370400440532013000/balance",
+        &[client],
+        "",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
     let inv = &gw.state.learned.inventory;
+    let c = gw.state.compiled();
+    let spec = c.api_spec.as_deref();
     wait_for("the account labels", || {
-        inv.sensitivity_of("GET", "/api/accounts/DE89370400440532013000/balance")
+        inv.sensitivity_of("GET", "/api/accounts/DE89370400440532013000/balance", spec)
             == Some(Class::Card)
     })
     .await;
-    let route = inv.route_of("GET", "/api/accounts/DE89370400440532013000/balance");
+    let route = inv.route_of("GET", "/api/accounts/DE89370400440532013000/balance", spec);
     assert_eq!(route, "GET /api/accounts/{hex}/balance");
     let (_, r) = inv
         .snapshot()

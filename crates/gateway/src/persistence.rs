@@ -672,6 +672,12 @@ pub(crate) fn restore(state: &State, path: &Path) {
         }
         Read::Ok(saved) => {
             let (routes, params) = state.learned.inventory.restore(saved);
+            let n = state.learned.inventory.len() as u64;
+            state
+                .runtime
+                .metrics
+                .api_routes
+                .store(n, std::sync::atomic::Ordering::Relaxed);
             eprintln!(
                 "pattern-guard-gateway: restored {routes} API routes ({params} parameters) from {}",
                 file.display()

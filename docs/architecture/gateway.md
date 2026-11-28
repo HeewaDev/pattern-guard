@@ -349,7 +349,7 @@ A request that reaches the fuse takes these locks:
 | `intel` | `RwLock` | 1 read | single IPs and /64s are map lookups; other ranges a linear scan |
 | `in_flight` | `Mutex<HashMap>` | per request (enter and leave) | requests in flight per resolved client IP |
 | `conns` | `Mutex<HashMap>` | per connection, not per request | |
-| `inventory` | `Mutex<{LruCache, LruCache, Collapse}>` (≤ 10 000 confirmed and 10 000 probation routes, ≤ 100 000 parameters, 4 096 collapser parents) | 2× (template and cached match, then the record) | a route's spec match is cached per spec id and computed outside the lock; `/inventory`, the draft and saves copy 256 routes per hold |
+| `inventory` | `Mutex<{LruCache, LruCache, Collapse, LruCache, LruCache}>` (≤ 10 000 confirmed and 10 000 probation routes, ≤ 100 000 parameters, 4 096 collapser parents, 4 096 cached spec matches, 1 024 pending labels) | 2–3× (cached match, template, then the record) | a path's spec match is cached per spec id and computed outside the lock; `/inventory`, the draft and saves copy 256 routes per hold |
 | `metrics` | atomics + 3 small `Mutex<HashMap>` | WAF classes, `blocked_by`, feeds | |
 | decision log | `mpsc` (10 000 lines) + a byte budget (`decision_log_queue_bytes`, 16 MiB) | `try_send`, never blocks | lines are dropped (and counted) if the writer falls behind; client values truncated, ≤ 16 findings per line |
 | `waf` (`Inspector`) | immutable | none | the `RegexSet` lazy DFA cache is per thread |

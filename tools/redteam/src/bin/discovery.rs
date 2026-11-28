@@ -318,7 +318,7 @@ fn coverage(reqs: &[Req], statuses: &[u16], draft: &ApiSpec) -> Coverage {
         operations: draft.operations().len(),
     };
     for (r, &status) in reqs.iter().zip(statuses) {
-        if status == 0 || !discovery::evidence(&r.method, status) {
+        if status == 0 || !discovery::evidence(status) {
             continue;
         }
         c.served_requests += 1;

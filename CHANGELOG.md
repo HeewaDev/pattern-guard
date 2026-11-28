@@ -139,39 +139,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   draft OpenAPI `x-pattern-guard.data`; persisted with the inventory; new metrics
   `pattern_guard_responses_classified_total` and
   `pattern_guard_sensitive_responses_total{class}`; library accessor
-  `Inventory::sensitivity(route)` / `sensitivity_of(method, path)` returning
-  `hardening::classify::Class`. New key `[log] mask` (default on): `http.url` query
+  `Inventory::sensitivity(route)` / `sensitivity_of(method, path, spec)` returning
+  `hardening::classify::Class` (`Inventory::route_of(method, path, spec)` gives the key; pass
+  `Compiled::api_spec`). New key `[log] mask` (default on): `http.url` query
   values and path segments, WAF `sample` and `location`, `reasons`,
   `http.http_user_agent` and the console line are masked before they are cut
   (`4111********1111`, `j***@example.com`, `password=********`); field names and the rest
   of each line are unchanged. A card number or IBAN is masked whatever its name says
   (`order_id`, `/accounts/<iban>`), a random `key=` value and a token after a credential
-  segment (`/reset/`, `/invite/`, `/share/`) too; a masked URL value is percent-encoded
-  again; a serialised Java, .NET or Ruby object in WAF evidence keeps its first 64
-  characters (the class names), a PHP object its class name; the digits at the end of a
-  WAF sample cut at `pattern_guard::waf::SAMPLE_BYTES` (new public constant, 160) are
-  masked whatever they are.
+  segment (`/reset/`, `/invite/`, `/share/`, `/hooks/`, `/download/`), one-time codes
+  (`otp=`, `/verify/<digits>`) and `;jsessionid=` too; a masked URL value is
+  percent-encoded again; an e-mail address is masked with a conservative local part
+  (letters, digits, `. _ + -`), so an appended `@x.io` can't erase an SSRF target or a
+  redirect host from the log; a serialised object in WAF evidence keeps its stream header
+  and first class name only when it decodes to a class descriptor (Java, Ruby Marshal, a
+  PHP class name; .NET its header), never a serialised string or a token; the digits at the
+  end of a WAF sample cut at `pattern_guard::waf::SAMPLE_BYTES` (new public constant, 160)
+  are masked whatever they are.
 - **API discovery against the OpenAPI spec** (gateway). The inventory now records, per
   `METHOD /template` (API version segments such as `v1` kept; generated segments such as
-  `/s/V1StGXR8_Z5jdHi6B-myT` become `{token}`, and once a parent has 64 distinct literal
-  children in confirmed routes its other children become `{param}`), the parameters (query,
+  `/s/V1StGXR8_Z5jdHi6B-myT` or `/s/9DbyByTvJ0` become `{token}`, and once a parent has 64
+  distinct literal children in confirmed routes, the root 256, its other children become
+  `{param}`; a documented request is templated from its operation, its raw path matched
+  first, so documented literals stay and documented parameters never keep a value), the parameters (query,
   form, multipart and JSON body fields; names that are values, including generated tokens
   and short ids such as `abc123`, become placeholders) with counts per inferred type
   (integer, number, boolean, uuid, email, date, date-time, string, null, object, array;
   values are never kept), the kinds of credentials requests carry, and how often the
   application itself served it. Only **evidence** of an endpoint shapes it: a clean request
   (allowed, no WAF finding, no behavioural flag) that isn't a well-known scanner probe,
-  answered with a 2xx or 304 (a 3xx after a non-`GET`). A route is **confirmed** when the
-  spec documents it or evidence came from `[api] confirm_clients` distinct clients (new key,
-  default 3, 1–16; IPv6 by /64) or on as many days; every other route is on probation (10 000,
-  least recently seen out), so scanners against an application that answers 200 or 401 to
-  every path raise no shadow alerts and can't fill the inventory. Only confirmed routes
+  answered with a 2xx or 304, or a 3xx the spec documents for the operation; never an
+  `OPTIONS` preflight. A route is **confirmed** when the spec documents it or evidence came
+  from `[api] confirm_clients` distinct clients (new key, default 3, 1–16; IPv6 by /48) or on
+  as many days; a route with evidence that isn't confirmed is on probation (10 000, least
+  recently seen out), and a request that is no evidence adds no route and refreshes none, so
+  scanners against an application that answers 200 or 401 to every path raise no shadow
+  alerts, can't fill the inventory and can't push a waiting route out. Only confirmed routes
   learn parameters, raise alerts, are exported and persisted (10 000, least recently seen
   out). New `[api]` section: `spec` (OpenAPI 3.0 / 3.1 or Swagger 2.0, JSON or YAML, read
   again on reload; local `$ref`s), `zombie_after_days` (30), `learn_requests` (100),
   `confirm_clients` (3). Alerts never block: **shadow** (confirmed, not in the spec),
-  **zombie** (documented, unused for `zombie_after_days`; a use is a clean request answered
-  2xx / 3xx, or a request of the allow list or an `allow` rule) and **change** (a parameter
+  **zombie** (documented, unused for `zombie_after_days`; a use is evidence for the
+  operation, from any client or from the allow list or an `allow` rule) and **change** (a parameter
   the operation doesn't declare, or a new one after the learning period). Each is counted
   in the new metric `pattern_guard_api_alerts_total{kind}` and written to the decision log
   as a line of the new kind `event_type: "api"` with a `pattern_guard.api` object (`kind`,
@@ -182,12 +191,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `confirmed`, `probation` and `spec` (existing fields unchanged); new admin endpoint
   `/inventory/openapi.json` exports a draft OpenAPI 3.0.3 document of the confirmed routes.
   The confirmed routes are persisted in their own versioned file
-  `<persistence.path>.inventory` (at most ~30 MB), with every cap applied again on load.
-  Spec matching runs outside the inventory's lock in time linear in the template (at most
-  512 bytes). New dependency `yaml-rust2` (MIT OR Apache-2.0, MSRV 1.85, no `unsafe`
-  needed by us; alias expansion and anchored copies bounded). New simulator
+  `<persistence.path>.inventory` (format 2, at most ~30 MB), with every cap applied again on
+  load, the collapser taught in the order routes were first seen and the order of recent use
+  kept. Spec matching runs outside the inventory's lock, once per distinct path, in time
+  linear in its length (at most 512 bytes). New dependency `yaml-rust2` (MIT OR Apache-2.0,
+  MSRV 1.85, no `unsafe` needed by us; alias expansion and anchored copies bounded in values
+  and in bytes of text). New simulator
   `cargo run --release -p pattern-guard-redteam --bin discovery`: the draft documents all
-  but 4 of 19 563 routes answered with evidence (21 of 25 templates; the rest are used by
+  but 4 of 19 562 routes answered with evidence (20 of 24 templates; the rest are used by
   one client on one day, or only by a flood the behavioural engine flags), and a draft
   exported halfway 100 % of the routes first seen afterwards.
 - **Hot reload of the gateway config** on `SIGHUP` (`systemctl reload`, the systemd unit

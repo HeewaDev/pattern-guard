@@ -132,7 +132,7 @@ reload drops no connections; `docker compose up` protects a demo app in ≤ 10 m
       with traffic: shadow, zombie and changed APIs are logged and counted, never blocked.
 - [x] Schema *learning* from the inventory: generate a draft OpenAPI from observed traffic
       (`/inventory/openapi.json`; parameters with inferred types, never values; persisted).
-      Simulator (`--bin discovery`): all but 4 of 19 563 routes (21 of 25 templates; the rest
+      Simulator (`--bin discovery`): all but 4 of 19 562 routes (20 of 24 templates; the rest
       one client on one day, or an attack), 100 % out of sample. Only evidence of an endpoint
       from several clients or days confirms a route, so scanners don't make shadow APIs.
 - [ ] Broken-object-level-authorization signals: an authenticated actor touching many other users' object ids.

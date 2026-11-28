@@ -6,9 +6,10 @@
 //! it (see `discovery`) came from `[api] confirm_clients` distinct clients or on as many
 //! distinct days (an endpoint only one admin or partner uses); only confirmed
 //! routes learn parameters, raise shadow and change alerts, appear in the draft OpenAPI and
-//! are persisted. Every other route is on **probation**: counted, and forgotten (least
-//! recently seen first) when new ones need the room, so a scanner's probes can't fill the
-//! inventory or keep real routes out.
+//! are persisted. A route that only had evidence so far is on **probation**: counted, and
+//! forgotten (least recently seen first) when new ones need the room. Requests that are no
+//! evidence (blocked, 404s, 401s, scanner probes) never add a route and never refresh one's
+//! place, so they can't push a waiting route out.
 //!
 //! Bounded: at most `MAX_ROUTES` confirmed and `MAX_PROBATION` probation routes (both
 //! least recently seen first out), each keyed by a method and a template cut to
@@ -56,8 +57,16 @@ const MAX_OPS: usize = 20_000;
 const SNAPSHOT_CHUNK: usize = 256;
 /// Alert lines written per minute at most (alerts beyond are still counted).
 const ALERT_LINES_PER_MIN: f64 = 60.0;
-/// Format of the persisted inventory (`<persistence.path>.inventory`).
-pub(crate) const FORMAT: u32 = 1;
+/// Format of the persisted inventory (`<persistence.path>.inventory`). 2: confirmed routes
+/// only, documented routes templated from their operation.
+pub(crate) const FORMAT: u32 = 2;
+/// Spec matches of raw paths kept (`(spec id, METHOD path)`), so a request is matched
+/// against the spec once per distinct path, not once per request.
+const MAX_MATCHES: usize = 4096;
+/// Labels kept for routes not recorded yet (a buffered response is classified before its
+/// request is recorded); they apply when the route is added, and are otherwise forgotten,
+/// least recently labelled first.
+const MAX_PENDING_LABELS: usize = 1024;
 
 /// What a parameter value looks like. The value itself is never kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,8 +322,8 @@ pub(crate) struct Observation<'a> {
     /// Evidence the route exists (`discovery::evidence`, from a clean request that isn't a
     /// scanner probe): confirms routes, raises shadow alerts.
     pub evidence: bool,
-    /// A clean request the application answered (`discovery::in_use`): its documented
-    /// operation is in use.
+    /// Evidence for the documented operation (as `evidence`, or a 3xx the operation
+    /// documents, see `discovery::record`): it is in use.
     pub used: bool,
     /// The client (`discovery::client_key`).
     pub client: u64,
@@ -345,6 +354,10 @@ struct Table {
     params: usize,
     ops: HashMap<String, OpUse>,
     collapse: Collapse,
+    /// Spec matches of raw paths (see `MAX_MATCHES`).
+    matches: LruCache<(u64, String), Option<usize>>,
+    /// Labels of routes not recorded yet: (classes, responses classified).
+    pending: LruCache<String, (u8, u64)>,
     observing_since: u64,
     alert_tokens: f64,
     alert_refilled: u64,
@@ -378,17 +391,34 @@ impl Table {
     }
 
     /// Adds a confirmed route, making room by dropping the least recently seen one, and
-    /// teaches the collapser its template.
-    fn confirm(&mut self, key: String, mut r: Route) {
-        if let Some((_, template)) = key.split_once(' ') {
-            self.collapse.remember(template);
+    /// teaches the collapser its template (unless `learn` is false: a restore teaches it
+    /// in its own order). A route whose segment fills its parent (the child that made it
+    /// more than the collapser keeps) is stored under the collapsed template it will be
+    /// seen under from now on, so its name isn't kept. Returns the key it is stored under.
+    fn confirm(&mut self, key: String, mut r: Route, learn: bool) -> String {
+        let mut key = key;
+        if let Some((method, template)) = key.split_once(' ') {
+            if learn {
+                self.collapse.remember(template);
+            }
+            let collapsed = self.collapse.apply(template);
+            if collapsed != template {
+                key = route_key(method, &collapsed);
+            }
         }
         r.confirmed = true;
         r.clients = Vec::new();
         r.days = Vec::new();
-        if let Some((_, old)) = self.routes.push(key, r) {
+        if let Some(existing) = self.routes.get_mut(&key) {
+            // the collapsed route exists already: this one's traffic joins it
+            existing.stats.requests = existing.stats.requests.saturating_add(r.stats.requests);
+            self.params -= r.params.len().min(self.params);
+            return key;
+        }
+        if let Some((_, old)) = self.routes.push(key.clone(), r) {
             self.params -= old.params.len().min(self.params);
         }
+        key
     }
 }
 
@@ -409,6 +439,8 @@ impl Default for Inventory {
                 params: 0,
                 ops: HashMap::new(),
                 collapse: Collapse::default(),
+                matches: LruCache::new(cap(MAX_MATCHES)),
+                pending: LruCache::new(cap(MAX_PENDING_LABELS)),
                 observing_since: now,
                 alert_tokens: ALERT_LINES_PER_MIN,
                 alert_refilled: now,
@@ -450,58 +482,47 @@ impl Inventory {
         self.probation_len.store(t.probation.len(), Relaxed);
     }
 
-    /// The template of a request (`discovery::template`, with the literal segments the
-    /// collapser no longer keeps as `{param}`), and the cached match of the route in the
-    /// spec of id `spec` (`Some(None)`: known to be undocumented; `None`: not cached, match
-    /// it).
+    /// The template of a request and the operation of `spec` documenting it. A documented
+    /// request (its raw path matched against the spec, so `/api/getS3PresignedURL` finds
+    /// its operation before it could look like a token) is templated from its operation
+    /// ([`ApiSpec::template_of`]: parameters become placeholders, documented literals stay
+    /// and are never collapsed). Any other request gets `discovery::template` with the
+    /// literal segments the collapser no longer keeps as `{param}`. The spec match runs
+    /// outside the lock, once per distinct path (`MAX_MATCHES` cached).
     pub(crate) fn prepare(
         &self,
         method: &str,
         path_q: &str,
-        spec: Option<u64>,
-    ) -> (String, Option<Option<usize>>) {
-        let raw = crate::observability::discovery::template(path_q);
-        let mut g = self.lock();
-        let template = g.collapse.apply(&raw);
-        let cached = spec.and_then(|id| {
-            let key = route_key(method, &template);
-            let r = g.routes.peek(&key).or_else(|| g.probation.peek(&key))?;
-            match r.spec_match {
-                Some((i, m)) if i == id => Some(m),
-                _ => None,
+        spec: Option<&ApiSpec>,
+    ) -> (String, Option<usize>) {
+        let path = path_q.split(['?', '#']).next().unwrap_or("");
+        let raw = crate::observability::discovery::template(path);
+        let op = spec.and_then(|spec| {
+            if path.len() > MAX_TEMPLATE {
+                return None;
             }
+            let key = (spec.id, route_key(method, path));
+            if let Some(m) = self.lock().matches.get(&key) {
+                return *m;
+            }
+            let m = spec.find(method, path);
+            self.lock().matches.put(key, m);
+            m
         });
-        (template, cached)
+        if let (Some(spec), Some(i)) = (spec, op) {
+            if let Some(t) = spec.template_of(i, path, &raw) {
+                return (t, Some(i));
+            }
+        }
+        let template = self.lock().collapse.apply(&raw);
+        (template, op)
     }
 
     /// The inventory key (`METHOD /template`) of a request: its method and path (the query
-    /// is ignored), templated as discovery does (`GET /api/cards/7` → `GET /api/cards/{n}`).
-    pub fn route_of(&self, method: &str, path: &str) -> String {
-        route_key(method, &self.prepare(method, path, None).0)
-    }
-
-    /// Records a request that is no evidence (see `Inventory::observe`).
-    pub fn record(&self, method: &str, template: &str, status: u16, blocked: bool) {
-        self.observe(
-            &Observation {
-                method,
-                template,
-                status,
-                blocked,
-                served: false,
-                evidence: false,
-                used: false,
-                client: 0,
-                op: None,
-                params: None,
-                now: now_secs(),
-            },
-            None,
-            Learning {
-                requests: u64::MAX,
-                clients: 1,
-            },
-        );
+    /// is ignored), templated as discovery does against `spec` (`GET /api/cards/7` →
+    /// `GET /api/cards/{n}`; pass the spec `discovery::record` uses, `Compiled::api_spec`).
+    pub fn route_of(&self, method: &str, path: &str, spec: Option<&ApiSpec>) -> String {
+        route_key(method, &self.prepare(method, path, spec).0)
     }
 
     /// Records one request and returns the alerts it raises. A route on probation is
@@ -517,7 +538,7 @@ impl Inventory {
         spec: Option<&ApiSpec>,
         learn: Learning,
     ) -> Vec<Alert> {
-        let key = route_key(o.method, o.template);
+        let mut key = route_key(o.method, o.template);
         let op = spec.and_then(|s| o.op.and_then(|i| s.operation(i)));
         let now = o.now;
         let mut g = self.lock();
@@ -527,16 +548,37 @@ impl Inventory {
             t.use_op(op, now);
         }
         let spec_match = spec.map(|s| (s.id, o.op));
+        // only evidence refreshes a route's place: junk can't push a waiting route out
         let r = if t.routes.contains(&key) {
-            let r = t.routes.get_mut(&key).expect("confirmed");
+            let r = if o.evidence {
+                t.routes.get_mut(&key)
+            } else {
+                t.routes.peek_mut(&key)
+            }
+            .expect("confirmed");
             r.count(o);
             r.spec_match = spec_match.or(r.spec_match);
             r
         } else {
             if !t.probation.contains(&key) {
-                t.probation.push(key.clone(), Route::new(now));
+                if !o.evidence {
+                    // no evidence, no route: blocked requests, 404s and probes add nothing
+                    self.update_len(t);
+                    return alerts;
+                }
+                let mut r = Route::new(now);
+                if let Some((classes, n)) = t.pending.pop(&key) {
+                    r.data_classes = classes;
+                    r.responses_classified = n;
+                }
+                t.probation.push(key.clone(), r);
             }
-            let r = t.probation.get_mut(&key).expect("on probation");
+            let r = if o.evidence {
+                t.probation.get_mut(&key)
+            } else {
+                t.probation.peek_mut(&key)
+            }
+            .expect("on probation");
             r.count(o);
             r.spec_match = spec_match.or(r.spec_match);
             let day = (o.now / 86_400) as u32;
@@ -556,7 +598,8 @@ impl Inventory {
                 return alerts;
             }
             let r = t.probation.pop(&key).expect("on probation");
-            t.confirm(key.clone(), r);
+            // stored under its collapsed template when its segment filled the parent
+            key = t.confirm(key.clone(), r, true);
             t.routes.get_mut(&key).expect("just confirmed")
         };
         if o.evidence && spec.is_some() && op.is_none() && !r.shadow_reported {
@@ -658,14 +701,25 @@ impl Inventory {
         alerts
     }
 
-    /// Records what a sampled response of `route` held (bits of [`Class`]). A route not
-    /// recorded yet is added on probation (its request is recorded right after).
+    /// Records what a sampled response of `route` held (bits of [`Class`]). A label never
+    /// adds a route, so sampled 404 pages can't fill probation: for a route not recorded
+    /// yet (a buffered response is classified before its request is recorded) it waits
+    /// among `MAX_PENDING_LABELS` and applies when evidence adds the route.
     pub(crate) fn label(&self, route: &str, classes: u8) {
         let mut g = self.lock();
         let t = &mut *g;
+        let classes = classes & classify::ALL_BITS;
         if !t.routes.contains(route) && !t.probation.contains(route) {
-            t.probation.push(route.to_string(), Route::new(now_secs()));
-            self.update_len(t);
+            match t.pending.get_mut(route) {
+                Some((bits, n)) => {
+                    *bits |= classes;
+                    *n += 1;
+                }
+                None => {
+                    t.pending.put(route.to_string(), (classes, 1));
+                }
+            }
+            return;
         }
         let r = match t.routes.peek_mut(route) {
             Some(r) => Some(r),
@@ -692,9 +746,15 @@ impl Inventory {
     }
 
     /// [`Inventory::sensitivity`] of the route a request goes to: its method and path (the
-    /// query is ignored), templated as discovery does (`/api/cards/7` → `/api/cards/{n}`).
-    pub fn sensitivity_of(&self, method: &str, path: &str) -> Option<Class> {
-        self.sensitivity(&self.route_of(method, path))
+    /// query is ignored), templated as discovery does against `spec` (`/api/cards/7` →
+    /// `/api/cards/{n}`, see [`Inventory::route_of`]).
+    pub fn sensitivity_of(
+        &self,
+        method: &str,
+        path: &str,
+        spec: Option<&ApiSpec>,
+    ) -> Option<Class> {
+        self.sensitivity(&self.route_of(method, path, spec))
     }
 
     /// Confirmed routes.
@@ -805,14 +865,26 @@ impl Inventory {
 
     /// Adds what a state file holds as confirmed routes, with every cap re-applied: routes
     /// beyond `MAX_ROUTES`, parameters beyond the caps, keys that are too long and malformed
-    /// routes are dropped. The collapser learns each template again. Returns
+    /// routes are dropped. The collapser learns the templates again in the order they were
+    /// first seen (the children it kept before the restart are the ones it keeps after),
+    /// and the routes go back least recently seen first, so the LRU order survives too
+    /// ([`Inventory::export`] writes them most recently seen first). Returns
     /// `(routes, parameters)` restored.
     pub(crate) fn restore(&self, saved: Persisted) -> (usize, usize) {
         let now = now_secs();
         let mut g = self.lock();
         let t = &mut *g;
         let mut n = (0, 0);
-        for s in saved.routes {
+        let mut by_age: Vec<(u64, &str)> = saved
+            .routes
+            .iter()
+            .filter_map(|s| Some((s.first_seen, s.route.split_once(' ')?.1)))
+            .collect();
+        by_age.sort_by_key(|(first, _)| *first);
+        for (_, template) in by_age {
+            t.collapse.remember(template);
+        }
+        for s in saved.routes.into_iter().rev() {
             let Some((method, template)) = s.route.split_once(' ') else {
                 continue;
             };
@@ -860,7 +932,7 @@ impl Inventory {
                 t.params += 1;
                 n.1 += 1;
             }
-            t.confirm(key, r);
+            t.confirm(key, r, false);
             n.0 += 1;
         }
         t.observing_since = t.observing_since.min(saved.observing_since.min(now));
@@ -1060,10 +1132,13 @@ mod tests {
     fn templates_are_capped() {
         let inv = Inventory::default();
         let long = format!("/{}", "{n}a/".repeat(10_000));
-        inv.record("GET", &long, 200, false);
-        inv.record("GET", &format!("{long}x"), 404, false);
-        inv.record("GET", "/api/items/{n}", 200, false);
-        inv.record("GET", "/api/items/{n}", 403, true);
+        let longer = format!("{long}x");
+        inv.observe(&obs("GET", &long, 200), None, ONE);
+        inv.observe(&obs("GET", &longer, 200), None, ONE);
+        inv.observe(&obs("GET", "/api/items/{n}", 200), None, ONE);
+        let mut blocked = obs("GET", "/api/items/{n}", 403);
+        (blocked.blocked, blocked.evidence, blocked.used) = (true, false, false);
+        inv.observe(&blocked, None, ONE);
         let v: serde_json::Value = serde_json::from_str(&inv.to_json()).unwrap();
         assert_eq!(v["count"], 2, "both long paths share one capped entry");
         let routes = v["routes"].as_array().unwrap();
@@ -1110,7 +1185,8 @@ mod tests {
         let inv = Inventory::default();
         let routes = MAX_PARAMS / MAX_PARAMS_PER_ROUTE + 10;
         for i in 0..routes {
-            let t = format!("/r{i}");
+            // under parents of at most 64 children, so none is collapsed
+            let t = format!("/a{}/b{}", i / 64, i % 64);
             let mut o = obs("GET", &t, 200);
             o.params = Some((&params, 0));
             inv.observe(&o, None, learn(10));
@@ -1187,7 +1263,11 @@ mod tests {
             o.served = status != 404;
             assert!(against(&inv, &mut o, &spec, ONE).is_empty());
         }
-        assert_eq!((inv.len(), inv.probation_len()), (1, 1));
+        assert_eq!(
+            (inv.len(), inv.probation_len()),
+            (1, 0),
+            "no evidence, no route"
+        );
         let a = against(&inv, &mut obs("GET", "/admin/export", 200), &spec, ONE);
         assert_eq!(a.len(), 1);
         assert_eq!(
@@ -1202,8 +1282,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             (r.confirmed, r.stats.requests),
-            (true, 5),
-            "probation counts carried over"
+            (true, 2),
+            "counted from its first evidence"
         );
         // without a spec, nothing is a shadow
         assert!(
@@ -1315,32 +1395,49 @@ mod tests {
     #[test]
     fn junk_routes_never_keep_new_routes_out() {
         let inv = Inventory::default();
-        // a scanner: far more probes than probation holds, none of them evidence
+        // a route waiting for its second and third client
+        let mut waiting = obs("GET", "/api/partner/sync", 200);
+        from_clients(&inv, &mut waiting, 1, None);
+        // a scanner: far more probes than probation holds, none of them evidence, and
+        // requests to the waiting route that are no evidence either
         for i in 0..(MAX_PROBATION + MAX_ROUTES) {
             let t = format!("/probe{i}");
             let mut o = obs("GET", &t, 404);
             (o.evidence, o.used, o.served) = (false, false, false);
             inv.observe(&o, None, LEARN_FOR_TEST);
+            let mut o = obs("GET", "/api/partner/sync", 401);
+            (o.evidence, o.used) = (false, false);
+            inv.observe(&o, None, LEARN_FOR_TEST);
         }
-        assert_eq!((inv.len(), inv.probation_len()), (0, MAX_PROBATION));
+        assert_eq!(
+            (inv.len(), inv.probation_len()),
+            (0, 1),
+            "junk adds no route and evicts none"
+        );
+        // the waiting route keeps its progress: two more clients confirm it
+        waiting.client = 7;
+        inv.observe(&waiting, None, LEARN_FOR_TEST);
+        waiting.client = 8;
+        inv.observe(&waiting, None, LEARN_FOR_TEST);
+        assert_eq!(inv.len(), 1);
         // a new real route is still confirmed, learns and gets labels
         let p = vec![("query:q".to_string(), ValueType::String)];
         let mut o = obs("GET", "/api/search", 200);
         o.params = Some((&p, 0));
         from_clients(&inv, &mut o, 3, None);
         inv.label("GET /api/search", Class::Email.bit());
-        assert_eq!(inv.len(), 1);
+        assert_eq!(inv.len(), 2);
         assert_eq!(inv.sensitivity("GET /api/search"), Some(Class::Email));
         let snap = inv.snapshot();
-        let (k, r) = &snap[0];
-        assert_eq!(k, "GET /api/search");
+        let (_, r) = snap.iter().find(|(k, _)| k == "GET /api/search").unwrap();
         assert!(r.confirmed && r.params.contains_key("query:q"));
         assert!(snap.len() <= MAX_ROUTES + MAX_PROBATION);
         // confirmed routes are bounded too: the least recently seen one makes room
         let inv = Inventory::default();
         let params = vec![("query:a".to_string(), ValueType::Integer)];
+        let route = |i: usize| format!("/a{}/b{}/c{}", i / 4096, (i / 64) % 64, i % 64);
         for i in 0..(MAX_ROUTES + 5) {
-            let t = format!("/r{i}");
+            let t = route(i);
             let mut o = obs("GET", &t, 200);
             o.params = Some((&params, 0));
             inv.observe(&o, None, ONE);
@@ -1351,7 +1448,8 @@ mod tests {
             MAX_ROUTES,
             "evicted routes give their parameters back"
         );
-        assert!(!inv.snapshot().iter().any(|(k, _)| k == "GET /r0"));
+        let first = format!("GET {}", route(0));
+        assert!(!inv.snapshot().iter().any(|(k, _)| *k == first));
     }
 
     #[test]
@@ -1397,20 +1495,28 @@ mod tests {
     #[test]
     fn labels_and_sensitivity() {
         let inv = Inventory::default();
-        assert_eq!(inv.sensitivity_of("GET", "/api/cards/7"), None);
-        // a label may arrive before its request is recorded, and on probation it counts
+        assert_eq!(inv.sensitivity_of("GET", "/api/cards/7", None), None);
+        // a label never adds a route (sampled 404 pages can't fill probation); one that
+        // arrives before its request is recorded applies when evidence adds the route
+        inv.label("GET /api/cards/{n}", Class::Email.bit());
+        assert_eq!((inv.len(), inv.probation_len()), (0, 0));
+        assert_eq!(inv.sensitivity("GET /api/cards/{n}"), None);
+        for i in 0..2 * MAX_PENDING_LABELS {
+            inv.label(&format!("GET /missing/{i}"), Class::Card.bit());
+        }
+        assert_eq!(inv.lock().pending.len(), MAX_PENDING_LABELS, "bounded");
         inv.label("GET /api/cards/{n}", Class::Email.bit());
         inv.observe(&obs("GET", "/api/cards/{n}", 200), None, LEARN_FOR_TEST);
         assert_eq!(inv.sensitivity("GET /api/cards/{n}"), Some(Class::Email));
         inv.label("GET /api/cards/{n}", Class::Card.bit());
         inv.label("GET /api/cards/{n}", 0);
         assert_eq!(
-            inv.sensitivity_of("GET", "/api/cards/7?x=1"),
+            inv.sensitivity_of("GET", "/api/cards/7?x=1", None),
             Some(Class::Card),
             "sticky, most sensitive"
         );
         assert_eq!(
-            inv.sensitivity_of("POST", "/api/cards/7"),
+            inv.sensitivity_of("POST", "/api/cards/7", None),
             None,
             "per method"
         );
@@ -1421,12 +1527,103 @@ mod tests {
         let mut o = obs("GET", "/api/cards/{n}", 200);
         from_clients(&inv, &mut o, 3, None);
         assert_eq!((inv.len(), inv.probation_len()), (1, 0));
-        assert_eq!(inv.sensitivity_of("GET", "/api/cards/8"), Some(Class::Card));
+        assert_eq!(
+            inv.sensitivity_of("GET", "/api/cards/8", None),
+            Some(Class::Card)
+        );
         // the route of a request uses the same templates as discovery
         assert_eq!(
-            inv.route_of("GET", "/s/V1StGXR8_Z5jdHi6B-myT?x=1"),
+            inv.route_of("GET", "/s/V1StGXR8_Z5jdHi6B-myT?x=1", None),
             "GET /s/{token}"
         );
+    }
+
+    #[test]
+    fn documented_routes_are_templated_from_their_operation() {
+        use crate::observability::template::MAX_CHILDREN;
+        let spec = ApiSpec::from_json_str(
+            r#"{"openapi": "3.0.0", "paths": {
+                "/users/{username}": {"get": {}},
+                "/users/search": {"get": {}},
+                "/files/{name}.json": {"get": {}},
+                "/api/getS3PresignedURL": {"post": {}},
+                "/api/listEC2InstancesByID": {"post": {}}}}"#,
+        )
+        .unwrap();
+        let op = |i: Option<usize>| i.map(|i| spec.operation(i).unwrap().path.clone());
+        let inv = Inventory::default();
+        // a documented parameter never keeps the value, and one request confirms the
+        // route, not the value
+        for i in 0..=MAX_CHILDREN {
+            let (t, o) = inv.prepare("GET", &format!("/users/user-{i}"), Some(&spec));
+            assert_eq!(t, "/users/{param}");
+            assert_eq!(op(o).as_deref(), Some("/users/{username}"));
+            let mut ob = obs("GET", &t, 200);
+            ob.op = o;
+            inv.observe(&ob, Some(&spec), LEARN_FOR_TEST);
+        }
+        assert_eq!(inv.len(), 1, "one route for every profile");
+        // a documented literal next to it stays itself: no false zombie, no change alert
+        let (t, o) = inv.prepare("GET", "/users/search?q=x", Some(&spec));
+        assert_eq!(t, "/users/search");
+        assert_eq!(op(o).as_deref(), Some("/users/search"));
+        // mixed segments keep their text
+        assert_eq!(
+            inv.prepare("GET", "/files/report-2026.json", Some(&spec)).0,
+            "/files/{param}.json"
+        );
+        // operation names that look generated are matched before they could be taken for
+        // a token, so two documented operations stay two
+        let (a, oa) = inv.prepare("POST", "/api/getS3PresignedURL", Some(&spec));
+        let (b, ob) = inv.prepare("POST", "/api/listEC2InstancesByID", Some(&spec));
+        assert_eq!(
+            (a.as_str(), b.as_str()),
+            ("/api/getS3PresignedURL", "/api/listEC2InstancesByID")
+        );
+        assert_ne!(oa, ob);
+        // without a spec they are values
+        assert_eq!(
+            inv.prepare("POST", "/api/getS3PresignedURL", None).0,
+            "/api/{token}"
+        );
+        // the match is cached per path
+        assert!(inv.lock().matches.len() >= 3);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_kept_children_and_the_lru_order() {
+        use crate::observability::template::MAX_CHILDREN;
+        let inv = Inventory::default();
+        let mut o = obs("GET", "/users/search", 200);
+        o.now = 1_000;
+        from_clients(&inv, &mut o, 3, None);
+        // more users than the parent keeps, all used after `search`
+        for i in 0..=MAX_CHILDREN {
+            let t = format!("/users/u-{}", "x".repeat(i + 1));
+            let mut o = obs("GET", &t, 200);
+            o.now = 2_000 + i as u64;
+            from_clients(&inv, &mut o, 3, None);
+        }
+        assert_eq!(inv.prepare("GET", "/users/search", None).0, "/users/search");
+        // the child that filled the parent is stored collapsed, not under its name
+        let keys: Vec<String> = inv.snapshot().into_iter().map(|(k, _)| k).collect();
+        assert!(keys.contains(&"GET /users/{param}".to_string()), "{keys:?}");
+        assert!(
+            !keys
+                .iter()
+                .any(|k| k.ends_with(&"x".repeat(MAX_CHILDREN + 1)))
+        );
+        let back = Inventory::default();
+        back.restore(inv.export());
+        // `search` was kept first, so it is kept after the restart too
+        assert_eq!(
+            back.prepare("GET", "/users/search", None).0,
+            "/users/search"
+        );
+        assert_eq!(back.prepare("GET", "/users/zed", None).0, "/users/{param}");
+        // and the most recently seen route is still the most recently seen
+        let first = |i: &Inventory| i.snapshot().into_iter().next().map(|(k, _)| k);
+        assert_eq!(first(&back), first(&inv));
     }
 
     #[test]
@@ -1464,7 +1661,10 @@ mod tests {
         let saved = inv.export();
         let back = Inventory::default();
         back.restore(saved);
-        assert_eq!(back.route_of("GET", "/users/bob"), "GET /users/{param}");
+        assert_eq!(
+            back.route_of("GET", "/users/bob", None),
+            "GET /users/{param}"
+        );
     }
 
     #[test]
@@ -1473,7 +1673,7 @@ mod tests {
         let spec = ApiSpec::from_json_str(r#"{"openapi": "3.0.0", "paths": {}}"#).unwrap();
         let mut logged = 0;
         for i in 0..200 {
-            let t = format!("/s{i}");
+            let t = format!("/s{}/x{}", i / 50, i % 50);
             let a = against(&inv, &mut obs("GET", &t, 200), &spec, ONE);
             assert_eq!(a.len(), 1);
             logged += a[0].logged as usize;

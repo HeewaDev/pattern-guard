@@ -43,6 +43,7 @@ use regex::Regex;
 
 use super::leaks::{AWS_ACCESS_KEY, PRIVATE_KEY};
 use crate::config::GatewayConfig;
+use crate::observability::apispec::ApiSpec;
 use crate::observability::discovery::is_email;
 use crate::observability::inventory::Inventory;
 use crate::observability::jsonwalk::{self, Limits};
@@ -163,11 +164,23 @@ const IDENT: &[&str] = &[
     "ts",
 ];
 const PASSWORD: &[&str] = &["password", "passwd", "pwd", "passphrase", "passcode"];
-/// Words before `pass` or `pw` that make it a password (`user_pass`, `newPw`; not
-/// `boarding_pass`).
+/// Words before `pass` or `pw` that make it a password (`user_pass`, `newPw`,
+/// `db_root_pass`; not `boarding_pass`).
 const PASS_OWNERS: &[&str] = &[
     "user", "login", "admin", "db", "root", "new", "old", "current", "confirm", "my", "account",
-    "ftp", "smtp", "mail",
+    "ftp", "smtp", "mail", "wifi", "ldap", "vpn", "proxy", "ssh", "sudo", "mysql", "redis",
+];
+/// Names of one-time codes (`otp`, `totp`, `mfa_code`, `verificationCode`): a short run of
+/// digits under them is masked.
+const OTP: &[&str] = &["otp", "totp", "hotp", "mfa", "2fa"];
+const OTP_JOINED: &[&str] = &[
+    "verificationcode",
+    "verifycode",
+    "authcode",
+    "mfacode",
+    "smscode",
+    "onetimecode",
+    "securitycode",
 ];
 const PIN: &[&str] = &["cvv", "cvv2", "cvc", "cvc2", "csc", "pin"];
 const SECRET: &[&str] = &[
@@ -295,6 +308,8 @@ struct Hint {
     not_secret: bool,
     national_id: bool,
     phone: bool,
+    /// A one-time code (`otp`, `mfa_code`).
+    otp: bool,
 }
 
 /// The lower-case words of a name: `cardNumber`, `card_number`, `card-number` and
@@ -351,8 +366,10 @@ fn hint(path: &str) -> Hint {
     let with_parent = format!("{}{joined}", parent.concat());
     let pass = match leaf.as_slice() {
         [w] => w == "pass" || w == "pw",
-        [owner, w] => (w == "pass" || w == "pw") && PASS_OWNERS.contains(&owner.as_str()),
-        _ => false,
+        [owners @ .., w] => {
+            (w == "pass" || w == "pw") && owners.iter().any(|o| PASS_OWNERS.contains(&o.as_str()))
+        }
+        [] => false,
     };
     Hint {
         card: has(&leaf, CARD) || joined_has(&joined, CARD_JOINED) || has(&parent, CARD),
@@ -364,6 +381,7 @@ fn hint(path: &str) -> Hint {
         not_secret: has(&leaf, NOT_SECRET),
         national_id: has(&leaf, NATIONAL_ID) || joined_has(&joined, NATIONAL_ID_JOINED),
         phone: has(&leaf, PHONE) || joined_has(&joined, &["phonenumber", "telephone"]),
+        otp: has(&leaf, OTP) || joined_has(&joined, OTP_JOINED),
     }
 }
 
@@ -647,6 +665,11 @@ fn pin_like(v: &str) -> bool {
     (3..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// A one-time code: 4–8 digits.
+fn otp_like(v: &str) -> bool {
+    (4..=8).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn national_id_like(v: &str) -> bool {
     (5..=24).contains(&v.len())
         && v.bytes()
@@ -765,6 +788,28 @@ fn mask_keep(v: &str, head: usize, tail: usize) -> String {
         .collect()
 }
 
+/// A character of the local part of an address that masking takes for one: letters,
+/// digits and `. _ + -`. RFC 5322 allows `/ = ? # ! $ & ' * ^ { | } ~` too, but in a URL
+/// or an attack payload they belong to the text around the address, and masking
+/// `?url=http://169.254.169.254/latest/?a@b.co` as `http:/***@b.co` would erase the target
+/// from the log: an attacker could append `@x.io` to hide what they asked for.
+fn email_local(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-')
+}
+
+/// An e-mail address as masking sees one: [`is_email`] with a local part of
+/// [`email_local`] characters that doesn't start or end with a dot.
+fn plain_email(s: &str) -> bool {
+    let Some((local, _)) = s.split_once('@') else {
+        return false;
+    };
+    local.bytes().all(email_local)
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && is_email(s)
+}
+
 /// `jane.doe@example.com` → `j***@example.com`.
 fn mask_email(v: &str) -> String {
     match v.split_once('@') {
@@ -824,35 +869,147 @@ const CREDENTIAL_SEGMENTS: &[&str] = &[
     "otp",
     "unsubscribe",
     "share",
+    "hooks",
+    "webhooks",
+    "download",
 ];
+/// Path segments after which a short run of digits is a one-time code (`/verify/123456`,
+/// `/login/otp/482913`).
+const OTP_SEGMENTS: &[&str] = &["otp", "verify", "verification", "mfa", "2fa", "totp"];
 
-/// Magic prefixes of serialised objects whose head is class metadata, not data: Java
-/// (base64 and hex), .NET BinaryFormatter, a Ruby Marshal object. The class names in it
-/// are the evidence of a deserialisation attack. (Python pickles and Ruby hashes can hold
-/// data from their first bytes, so they are masked like any token.)
-const SERIALISED: &[&str] = &["rO0AB", "aced0005", "AAEAAAD/////", "BAhvOg"];
-/// Characters of a serialised object kept in WAF evidence (about 48 bytes of base64:
-/// the stream header and the first class descriptor).
-const SERIALISED_HEAD: usize = 64;
+/// Longest class name kept from a serialised object.
+const SERIALISED_CLASS: usize = 64;
+/// The .NET BinaryFormatter stream header in base64. Only the header is kept: where the
+/// first class name sits depends on the records before it.
+const DOTNET_MAGIC: &str = "AAEAAAD/////";
 
-/// The length of the head of `v` to keep when it is a serialised object: for the formats
-/// of [`SERIALISED`] at most [`SERIALISED_HEAD`] characters (and never the last 8); for a
-/// PHP object (`O:8:"stdClass":…`) its class name.
+/// The bytes that base64 text `v` starts with, at most `max` of them (standard or URL-safe
+/// alphabet; decoding stops at the first other character).
+fn base64_head(v: &str, max: usize) -> Vec<u8> {
+    let sextet = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    };
+    let (mut out, mut acc, mut bits) = (Vec::with_capacity(max), 0u32, 0);
+    for c in v.bytes() {
+        let Some(s) = sextet(c) else { break };
+        acc = (acc << 6) | u32::from(s);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            if out.len() == max {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// A class name as serialisers write one: letters, digits and `_ $ . \ :`, not a value
+/// that looks generated (a token in the class-name slot of a crafted object stays masked).
+fn class_name(b: &[u8]) -> bool {
+    !b.is_empty()
+        && b.len() <= SERIALISED_CLASS
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'.' | b'\\' | b':'))
+        && std::str::from_utf8(b).is_ok_and(|s| !generated(s))
+}
+
+/// Whether `v` starts like a serialised value (Java, .NET, Ruby Marshal, a PHP object,
+/// array or string): under a credential name it is masked as a token even where its
+/// punctuation keeps it from looking like one (`O:64:"<token>":0:{}`).
+fn serialised(v: &str) -> bool {
+    let php = |p: &str| {
+        v.strip_prefix(p).is_some_and(|r| {
+            let d = r.bytes().take_while(u8::is_ascii_digit).count();
+            d > 0 && r[d..].starts_with(':')
+        })
+    };
+    ["rO0AB", "BAh", DOTNET_MAGIC]
+        .iter()
+        .any(|m| v.starts_with(m))
+        || v.as_bytes()
+            .get(..8)
+            .is_some_and(|h| h.eq_ignore_ascii_case(b"aced0005"))
+        || php("O:")
+        || php("a:")
+        || php("s:")
+}
+
+/// The length of the head of `v` to keep in WAF evidence when it is a serialised object:
+/// the stream header and the first class name, which are the evidence of a
+/// deserialisation attack, and never data. Kept only when the head decodes to a class
+/// descriptor ([`class_name`]):
+///
+/// - Java (`rO0ABXNy…` in base64, `aced00057372…` in hex): `TC_OBJECT TC_CLASSDESC`,
+///   the name's length and the name;
+/// - Ruby Marshal (`BAhvO…`): an object, a symbol and its name;
+/// - PHP (`O:8:"stdClass":…`): up to the class name;
+/// - .NET BinaryFormatter: the 12-character header only.
+///
+/// A serialised string (`rO0ABXQ…`), a Python pickle or anything else is masked like any
+/// token, since its first bytes can be data.
 fn serialised_head(v: &str) -> Option<usize> {
     if let Some(rest) = v.strip_prefix("O:") {
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         let len: usize = rest[..digits].parse().ok()?;
-        let name = rest[digits..].strip_prefix(":\"")?;
+        let name = rest[digits..].strip_prefix(":\"")?.as_bytes();
         let end = 2 + digits + 2 + len + 1;
-        return (len > 0 && name.len() > len && name.as_bytes()[len] == b'"' && v.len() > end)
+        return (name.len() > len
+            && name[len] == b'"'
+            && class_name(&name[..len])
+            && v.len() > end)
             .then_some(end);
     }
-    let magic = SERIALISED.iter().find(|m| v.starts_with(*m))?;
-    let mut end = SERIALISED_HEAD.min(v.len().saturating_sub(8));
-    while !v.is_char_boundary(end) {
-        end -= 1;
+    if v.starts_with(DOTNET_MAGIC) {
+        return (v.len() > DOTNET_MAGIC.len() + 8).then_some(DOTNET_MAGIC.len());
     }
-    (end > magic.len()).then_some(end)
+    // (bytes of the stream, how many characters encode one byte, header length, the
+    // offset and width of the name's length)
+    let (bytes, per_byte) = if v.starts_with("rO0ABXNy") || v.starts_with("BAhvO") {
+        (base64_head(v, 3 + 8 + SERIALISED_CLASS), 0)
+    } else if v
+        .as_bytes()
+        .get(..12)
+        .is_some_and(|h| h.eq_ignore_ascii_case(b"aced00057372"))
+    {
+        let hex = v.as_bytes().chunks(2).take(8 + SERIALISED_CLASS);
+        let b: Vec<u8> = hex
+            .map_while(|p| {
+                std::str::from_utf8(p)
+                    .ok()
+                    .and_then(|p| u8::from_str_radix(p, 16).ok())
+            })
+            .collect();
+        (b, 2)
+    } else {
+        return None;
+    };
+    let (start, len) = match bytes.as_slice() {
+        // Java: AC ED 00 05 73 72, then a big-endian u16 length
+        [0xAC, 0xED, 0x00, 0x05, 0x73, 0x72, hi, lo, ..] => {
+            (8, (usize::from(*hi) << 8) | usize::from(*lo))
+        }
+        // Ruby: 04 08 'o' ':', then a Marshal integer (n + 5 for 0 < n < 123)
+        [0x04, 0x08, b'o', b':', n, ..] if (6..128).contains(n) => (5, usize::from(*n) - 5),
+        _ => return None,
+    };
+    let name = bytes.get(start..start + len)?;
+    if !class_name(name) {
+        return None;
+    }
+    let end_byte = start + len;
+    let end = if per_byte == 2 {
+        end_byte * 2
+    } else {
+        (end_byte * 4).div_ceil(3)
+    };
+    (v.len() > end + 8).then_some(end)
 }
 
 /// The masked form of `v` (the value of `name`) when it is sensitive.
@@ -862,12 +1019,19 @@ fn mask_value(name: &str, v: &str, ctx: Ctx) -> Option<String> {
     }
     let h = hint(name);
     if ctx == Ctx::Segment {
-        if has(&words(name), CREDENTIAL_SEGMENTS) && (token_like(v) || generated(v)) {
+        let w = words(name);
+        if has(&w, CREDENTIAL_SEGMENTS) && (token_like(v) || generated(v)) {
             return Some(mask_secret(v));
+        }
+        if has(&w, OTP_SEGMENTS) && otp_like(v) {
+            return Some("******".into());
         }
     } else {
         if h.pin && pin_like(v) {
             return Some("***".into());
+        }
+        if h.otp && otp_like(v) && ctx == Ctx::Field {
+            return Some("******".into());
         }
         if !h.not_secret {
             if ctx == Ctx::Field && h.password && password_like(v) {
@@ -875,9 +1039,9 @@ fn mask_value(name: &str, v: &str, ctx: Ctx) -> Option<String> {
             }
             if h.secret || h.key {
                 if let Some(head) = serialised_head(v).filter(|_| ctx == Ctx::Evidence) {
-                    return Some(format!("{}********", &v[..head]));
+                    return Some(format!("{}********", mask_text(&v[..head])));
                 }
-                if token_like(v) {
+                if token_like(v) || serialised(v) {
                     return Some(mask_secret(v));
                 }
             }
@@ -891,7 +1055,7 @@ fn mask_value(name: &str, v: &str, ctx: Ctx) -> Option<String> {
     if card(v).is_some() || iban(v) {
         return Some(mask_keep(v, 4, 4));
     }
-    if v.contains('@') && is_email(v) {
+    if v.contains('@') && plain_email(v) {
         return Some(mask_email(v));
     }
     match mask_text(v) {
@@ -916,13 +1080,15 @@ pub fn mask_text(t: &str) -> Cow<'_, str> {
         }
     }
     let word = |c: u8| c.is_ascii_alphanumeric();
-    // e-mail addresses around each `@`
-    let local = |c: u8| c.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&c);
+    // e-mail addresses around each `@`, with a conservative local part (see `email_local`)
     let domain = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
     for (at, _) in t.match_indices('@') {
         let mut s = at;
-        while s > 0 && local(b[s - 1]) {
+        while s > 0 && at - s < 64 && email_local(b[s - 1]) {
             s -= 1;
+        }
+        while s < at && b[s] == b'.' {
+            s += 1;
         }
         let mut e = at + 1;
         while e < b.len() && domain(b[e]) {
@@ -932,7 +1098,7 @@ pub fn mask_text(t: &str) -> Cow<'_, str> {
             e -= 1;
         }
         let candidate = &t[s..e];
-        if is_email(candidate) {
+        if plain_email(candidate) {
             spans.push((s, e, mask_email(candidate)));
         }
     }
@@ -1054,6 +1220,20 @@ pub fn mask_url(pq: &str) -> Cow<'_, str> {
     for (i, seg) in path.split('/').enumerate() {
         if i > 0 {
             out.push('/');
+        }
+        // a `;jsessionid=<id>` path parameter (servlet URL rewriting)
+        const JSESSIONID: &str = ";jsessionid=";
+        if let Some(at) = seg.to_ascii_lowercase().find(JSESSIONID) {
+            let start = at + JSESSIONID.len();
+            let end = seg[start..].find(';').map_or(seg.len(), |e| start + e);
+            if end > start {
+                out.push_str(&seg[..start]);
+                out.push_str(&mask_secret(&seg[start..end]));
+                out.push_str(&seg[end..]);
+                changed = true;
+                prev = seg;
+                continue;
+            }
         }
         let decoded = if seg.contains('%') {
             Cow::Owned(form_decode(&seg.replace('+', "%2B")))
@@ -1183,7 +1363,13 @@ impl Classifier {
 
     /// Whether to classify the response to this request (1 in `one_in`, while fewer than
     /// `MAX_BUSY` are in progress). An unsampled request costs one atomic increment.
-    pub(crate) fn sample(&self, state: &State, method: &str, path_q: &str) -> Option<Sample> {
+    pub(crate) fn sample(
+        &self,
+        state: &State,
+        spec: Option<&ApiSpec>,
+        method: &str,
+        path_q: &str,
+    ) -> Option<Sample> {
         if self.seen.fetch_add(1, Relaxed) % self.one_in != 0 {
             return None;
         }
@@ -1194,7 +1380,7 @@ impl Classifier {
         Some(Sample {
             inventory: state.learned.inventory.clone(),
             metrics: state.runtime.metrics.clone(),
-            route: state.learned.inventory.route_of(method, path_q),
+            route: state.learned.inventory.route_of(method, path_q, spec),
             max_bytes: self.max_bytes,
             busy: self.busy.clone(),
         })
@@ -1690,21 +1876,62 @@ mod tests {
         );
         assert_eq!(mask_evidence("cvv", "123"), "***");
         assert_eq!(mask_evidence("sid", "f3Kq8vZ1xR7mNw2pLs9T"), "f3Kq********");
-        // a serialised object keeps its head (the class names are the evidence), not the rest
+        // a serialised object keeps its stream header and first class name (the evidence of
+        // a deserialisation attack), not the rest
         let java = "rO0ABXNyABdqYXZhLnV0aWwuUHJpb3JpdHlRdWV1ZZTaMLT7P4KxAwACSQAEc2l6ZUwACmNvbXBhcmF0b3J0ABZMamF2YS91dGlsL0NvbXBhcmF0b3I7eHAAAAACc3IAK29yZy5hcGFjaGU";
         let m = mask_evidence("JSESSIONID", java);
-        assert_eq!(m, format!("{}********", &java[..SERIALISED_HEAD]));
-        assert!(m.len() < java.len());
+        // AC ED 00 05 73 72 00 17 "java.util.PriorityQueue": 31 bytes, 42 characters
+        assert_eq!(m, format!("{}********", &java[..42]));
+        assert_eq!(
+            base64_head(&java[..42], 64)[8..],
+            *b"java.util.PriorityQueue"
+        );
+        let hex =
+            "aced0005737200176a6176612e7574696c2e5072696f72697479517565756594da30b4fb3f82b103";
+        assert_eq!(
+            mask_evidence("JSESSIONID", hex),
+            format!("{}********", &hex[..62])
+        );
+        let ruby = "BAhvOhVHZW06OlJlcXVpcmVtZW50BjoQQHJlcXVpcmVtZW50c1sGWwdJIgc+PQY6BkVUVToRR2VtOjpWZXJzaW9u";
+        assert_eq!(
+            mask_evidence("session", ruby),
+            format!("{}********", &ruby[..28]),
+            "Ruby Marshal: the object's class, Gem::Requirement"
+        );
+        assert_eq!(base64_head(&ruby[..28], 64)[5..], *b"Gem::Requirement");
+        assert_eq!(
+            mask_evidence(
+                "session",
+                "AAEAAAD/////AQAAAAAAAAAMAgAAAElTeXN0ZW0sIFZlcnNpb249NC4wLjAuMA"
+            ),
+            "AAEAAAD/////********",
+            ".NET: the stream header only"
+        );
+        // what isn't a class descriptor is masked like a token: a serialised string, a
+        // token in the class-name slot, an address where a class name should be
+        for v in [
+            "rO0ABXQAQGFCM2RFNWZHN2hJOWtMMW1OMm9QM3FSNHNUNXVWNndYN3laOGFCM2RFNWZHN2hJOWtMMW1OMm9QM3FSNHNUNXU=",
+            "rO0ABXNyAAxhQjNkRTVmRzdoSTkAAAAAAAAAAAIAAHhw",
+            "rO0ABXNyABxqYW5lLmRvZUBleGFtcGxlLmNvbS5Qcm9maWxlESIRIhEiESIRIhEiESIRIg==",
+        ] {
+            assert_eq!(mask_evidence("token", v), "rO0A********", "{v}");
+        }
         assert_eq!(
             mask_evidence("session", r#"O:8:"stdClass":1:{s:4:"user";s:5:"admin";}"#),
             r#"O:8:"stdClass"********"#,
             "a PHP object keeps its class name only"
         );
         assert_eq!(
-            mask_evidence("session", r#"O:99:"x":1:{}"#),
-            r#"O:99:"x":1:{}"#,
-            "a length that doesn't fit: not a PHP object, and no token either"
+            mask_evidence("session", r#"O:24:"aB3dE5fG7hI9aB3dE5fG7hI9":0:{}"#),
+            "O:24********",
+            "a token as a PHP class name is masked"
         );
+        assert_eq!(
+            mask_evidence("session", r#"O:99:"x":1:{}"#),
+            "********",
+            "a length that doesn't fit: masked as a serialised value"
+        );
+        assert!(!serialised("Overview: 3 items") && serialised(r#"a:1:{i:0;s:1:"x";}"#));
         // a Python pickle can hold data from its first bytes: masked like any token
         assert_eq!(
             mask_evidence("session", "gASVJQAAAAAAAAB9lIwEdXNlcpSMBWFsaWNllHMu"),
@@ -1749,7 +1976,7 @@ mod tests {
             ),
             (
                 "/u/x%2F..%2Fjane%40example.com/orders",
-                "/u/x***@example.com/orders",
+                "/u/x%2F..%2Fj***@example.com/orders",
             ),
             (
                 "/u/%E2%82%AC%20jane@example.com",
@@ -1763,5 +1990,71 @@ mod tests {
                 assert_eq!(count(&got, c), count(url, c), "{c} in {url}");
             }
         }
+    }
+
+    #[test]
+    fn more_credentials_in_urls() {
+        for (url, want) in [
+            ("/x?otp=482913", "/x?otp=******"),
+            ("/x?mfa_code=123456", "/x?mfa_code=******"),
+            ("/x?verificationCode=90210", "/x?verificationCode=******"),
+            ("/verify/123456", "/verify/******"),
+            ("/login/otp/482913", "/login/otp/******"),
+            ("/x?db_root_pass=hunter2", "/x?db_root_pass=********"),
+            ("/x?wifi_pass=hunter2", "/x?wifi_pass=********"),
+            ("/hooks/T1aB2cD3eF4gH5iJ6kL7mN8o", "/hooks/T1aB********"),
+            (
+                "/index.jsp;jsessionid=A1B2C3D4E5F6A7B8C9D0E1F2?x=1",
+                "/index.jsp;jsessionid=A1B2********?x=1",
+            ),
+        ] {
+            assert_eq!(mask_url(url), want, "{url}");
+        }
+        // left alone: an order number after `verify`-less segments, a boarding pass, page
+        // numbers
+        for url in [
+            "/orders/123456",
+            "/x?boarding_pass=AB12",
+            "/x?page=1234",
+            "/download/42",
+        ] {
+            assert_eq!(mask_url(url), url);
+        }
+    }
+
+    #[test]
+    fn an_appended_address_hides_nothing() {
+        // the target of an SSRF, a redirect or an XSS source stays in the log: only the
+        // address itself is masked
+        let url = mask_url("/fetch?url=http://169.254.169.254/latest/meta-data/iam/?a@b.co");
+        assert!(
+            url.contains("169.254.169.254") && url.contains("meta-data"),
+            "{url}"
+        );
+        assert!(url.ends_with("a***@b.co"), "{url}");
+        let url = mask_url("/login?next=https://evil.example/phish@x.io");
+        assert!(url.contains("evil.example"), "{url}");
+        let xss = "<img src=//attacker.example/x.png?c@d.co onerror=alert(1)>";
+        let m = mask_evidence("q", xss);
+        assert!(
+            m.contains("attacker.example") && m.contains("onerror"),
+            "{m}"
+        );
+        assert_eq!(
+            mask_evidence("q", "http://169.254.169.254/latest/?a@b.co"),
+            "http://169.254.169.254/latest/?a***@b.co"
+        );
+        // plain addresses are still masked, in values and in text
+        assert_eq!(
+            mask_url("/u?email=jane.doe%2Btag@example.com"),
+            "/u?email=j***@example.com"
+        );
+        assert_eq!(
+            mask_text("contact jane_doe-1@mail.example.org now"),
+            "contact j***@mail.example.org now"
+        );
+        // a local part RFC 5322 allows but a URL would use is left to the URL
+        assert!(!plain_email("a/b@example.com") && !plain_email(".a@example.com"));
+        assert!(plain_email("a.b+c@example.com"));
     }
 }
