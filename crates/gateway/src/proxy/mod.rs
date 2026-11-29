@@ -279,6 +279,8 @@ pub async fn handle(
     });
     // every value's score, also below `log_score`: what `[exploit_detection]` reads
     let mut seen = Seen::default();
+    // the names of the `[[waf.exclusions]]` that left something out
+    let mut waf_excluded: Vec<String> = Vec::new();
     let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
         let headers: Vec<(String, String)> = parts
             .headers
@@ -299,25 +301,33 @@ pub async fn handle(
         };
         let (waf, limits) = (&state.runtime.waf, c.cfg.waf.inspect_limits());
         let exploit = c.exploit.is_some();
-        if near.is_some() || exploit {
-            waf.inspect_observed(&req, limits, &mut |v| {
-                if excluded(v.location) {
-                    return;
-                }
-                if let Some(m) = near.as_mut() {
-                    m.observe(v);
-                }
-                if exploit {
-                    seen.observe(v);
-                }
-            })
-        } else {
-            waf.inspect_with(&req, limits)
-        }
-        .findings
-        .into_iter()
-        .filter(|f| f.score >= c.cfg.waf.log_score && !excluded(&f.location))
-        .collect()
+        let (exclusions, names) = c.waf_exclusions.applicable(&parts.method, parts.uri.path());
+        let observing = near.is_some() || exploit;
+        let mut observe = |v: &pattern_guard::waf::ValueView<'_>| {
+            if excluded(v.location) {
+                return;
+            }
+            if let Some(m) = near.as_mut() {
+                m.observe(v);
+            }
+            if exploit {
+                seen.observe(v);
+            }
+        };
+        let inspection = waf.inspect_excluding(
+            &req,
+            limits,
+            &exclusions,
+            if observing { Some(&mut observe) } else { None },
+        );
+        waf_excluded = (inspection.excluded.iter())
+            .filter_map(|&i| names.get(i).map(|n| (*n).to_string()))
+            .collect();
+        inspection
+            .findings
+            .into_iter()
+            .filter(|f| f.score >= c.cfg.waf.log_score && !excluded(&f.location))
+            .collect()
     } else {
         Vec::new()
     };
@@ -635,6 +645,10 @@ pub async fn handle(
             discovery::record(&state, &c, &seen, status, blocked);
         }
     };
+    // after the decision's own reasons: what the WAF was told to leave out
+    for name in &waf_excluded {
+        verdict.note(format!("waf exclusion: {name}"));
+    }
     let ctx = LogCtx {
         id: &id,
         ip,

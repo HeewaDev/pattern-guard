@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import type { Action, Analytics, DecisionEvent, Range } from "@/lib/api";
+import type { Action, Analytics, DecisionEvent, Range, WafFinding } from "@/lib/api";
 import { ACTION_LABEL, ACTION_SERIES, RANGES, classLabel, clock, layerLabel, num } from "@/lib/format";
 import { SeriesLegend, TrafficChart } from "@/components/charts";
 import { Panel } from "@/components/shell";
@@ -177,6 +177,55 @@ export function Events({
   );
 }
 
+/** The `[[waf.exclusions]]` entry that leaves this finding's indicators out at its
+ *  location on this request's path. TOML basic strings take JSON's escapes. */
+export function exclusionToml(e: DecisionEvent, f: WafFinding): string {
+  const path = (e.http.url ?? "/").split("?")[0] || "/";
+  const q = (s: string) => JSON.stringify(s);
+  return [
+    "[[waf.exclusions]]",
+    `name = ${q(`${f.class} at ${f.location} on ${path}`)}`,
+    `paths = [${q(path)}]`,
+    `locations = [${q(f.location)}]`,
+    `indicators = [${f.indicators.map(q).join(", ")}]`,
+  ].join("\n");
+}
+
+function ExclusionSnippet({ event, finding }: { event: DecisionEvent; finding: WafFinding }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const toml = exclusionToml(event, finding);
+  return (
+    <div className="mt-2">
+      <Button variant="ghost" size="sm" className="-ml-2 h-7 text-[12.5px]" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {open ? "Hide exclusion" : "Exclusion for a false positive…"}
+      </Button>
+      {open && (
+        <div className="mt-1 rounded-md border bg-muted/50 p-2.5">
+          <p className="mb-2 text-[12px] text-muted-foreground">
+            If this request was legitimate, add this to the gateway config and reload: these indicators are then left out in this field on this path (a prefix;
+            use <code className="font-mono">*</code> for a pattern). Everything else is still inspected.
+          </p>
+          <pre className="overflow-x-auto rounded bg-background p-2 font-mono text-[11.5px]">{toml}</pre>
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            onClick={() => {
+              void navigator.clipboard?.writeText(toml).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              });
+            }}
+          >
+            <Copy className="size-3.5" /> {copied ? "Copied" : "Copy"}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <>
@@ -249,6 +298,7 @@ function EventSheet({ event, onClose }: { event: DecisionEvent | null; onClose: 
                           </div>
                         )}
                         {f.sample && <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-[12px]">{f.sample}</pre>}
+                        <ExclusionSnippet event={e} finding={f} />
                       </li>
                     ))}
                   </ul>

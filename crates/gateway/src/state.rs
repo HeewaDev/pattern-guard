@@ -113,6 +113,8 @@ pub struct Compiled {
     /// The secret header for the upstream (`[origin_auth]`); `secret_env` is read when
     /// the snapshot is compiled.
     pub origin_auth: Option<OriginAuth>,
+    /// `[[waf.exclusions]]` and `[waf] exclusion_packages`.
+    pub waf_exclusions: crate::policy::waf_exclusions::WafExclusions,
     /// `[admin]`: the admin port's token and browser checks.
     pub admin: crate::admin::auth::AdminAuth,
     /// `[tls]`: the rustls configuration (certificate and key read when compiled, so a
@@ -175,6 +177,7 @@ impl Compiled {
             exploit: ExploitDetector::new(&cfg.exploit_detection),
             origin_auth: OriginAuth::new(&cfg.origin_auth)?,
             admin: crate::admin::auth::AdminAuth::new(&cfg.admin)?,
+            waf_exclusions: crate::policy::waf_exclusions::WafExclusions::compile(&cfg.waf)?,
             tls: if cfg.tls.enabled {
                 Some(crate::tls::server_config(&cfg.tls)?)
             } else {

@@ -55,6 +55,11 @@ impl<'a> PathView<'a> {
         at(self.raw) || at(&self.canonical)
     }
 
+    /// Exemption: both views satisfy `matches` (a wildcard pattern, say).
+    pub fn exempts_with(&self, matches: impl Fn(&str) -> bool) -> bool {
+        matches(self.raw) && matches(&self.canonical)
+    }
+
     /// Exemption: both views start with `prefix`, exactly.
     pub fn exempts_prefix(&self, prefix: &str) -> bool {
         self.raw.starts_with(prefix) && self.canonical.starts_with(prefix)

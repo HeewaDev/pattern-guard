@@ -1,0 +1,57 @@
+# WordPress: fields that legitimately carry HTML, code, URLs or random characters
+# (`[waf] exclusion_packages = ["wordpress"]`). After the OWASP CRS WordPress
+# rule-exclusion plugin (Apache-2.0, coreruleset/wordpress-rule-exclusions-plugin,
+# fc3f169); paths match a WordPress installed in a subdirectory too. Unlike the plugin,
+# these don't look at the request's `action` parameter, so they apply to every action
+# of the path.
+
+[[exclusions]]
+name = "WordPress: passwords"
+paths = ["*/wp-login.php", "*/wp-admin/install.php", "*/wp-admin/setup-config.php", "*/wp-admin/profile.php", "*/wp-admin/user-edit.php", "*/wp-admin/user-new.php"]
+locations = ["args:pwd", "args:pass1", "args:pass1-text", "args:pass2", "args:admin_password", "args:admin_password2"]
+
+[[exclusions]]
+name = "WordPress: login redirect"
+paths = ["*/wp-login.php", "*/wp-admin/admin-ajax.php"]
+locations = ["args:redirect_to"]
+classes = ["ssrf", "remote_file_inclusion"]
+
+[[exclusions]]
+name = "WordPress: comments"
+paths = ["*/wp-comments-post.php"]
+locations = ["args:comment", "args:author", "args:email", "args:url"]
+
+[[exclusions]]
+name = "WordPress: comment editor"
+paths = ["*/wp-admin/comment.php"]
+locations = ["args:content", "args:newcomment_author", "args:newcomment_author_url"]
+
+[[exclusions]]
+name = "WordPress: post editor"
+paths = ["*/wp-admin/post.php"]
+locations = ["args:content", "args:excerpt"]
+
+[[exclusions]]
+name = "WordPress: autosave, widgets and customizer"
+paths = ["*/wp-admin/admin-ajax.php"]
+locations = ["body:data[wp_autosave][content]", "body:widget-text[*][text]", "args:content", "args:customized", "args:changes", "args:customize_changeset_data"]
+
+[[exclusions]]
+name = "WordPress: customizer"
+paths = ["*/wp-admin/customize.php"]
+locations = ["args:customized"]
+
+[[exclusions]]
+name = "WordPress: profile"
+paths = ["*/wp-admin/profile.php", "*/wp-admin/user-edit.php"]
+locations = ["args:description", "args:first_name", "args:last_name"]
+
+[[exclusions]]
+name = "WordPress: block editor (REST API)"
+paths = ["*/wp-json/wp/v2/*"]
+locations = ["json.content", "json.content.raw", "json.excerpt", "json.excerpt.raw", "json.search", "json.name", "json.instance.raw.text", "args:content", "args:excerpt", "args:search"]
+
+[[exclusions]]
+name = "WordPress: global styles (REST API)"
+paths = ["*/wp-json/wp/v2/global-styles/*"]
+locations = ["json.styles.*", "json.settings.*"]

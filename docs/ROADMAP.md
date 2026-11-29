@@ -103,7 +103,8 @@ open-appsec's engine (Apache-2.0) and OWASP CRS. The full list, with source path
     a parameter that never carries them raise the score.
   - The client's behavioural bot score and IP reputation scale the payload score
     (open-appsec's final-score formula).
-- [ ] **Exclusions** per indicator × target, packaged per application.
+- [x] **Exclusions** per indicator × target, packaged per application (`[[waf.exclusions]]`,
+      `exclusion_packages = ["wordpress"]`). [ ] More packages (Drupal, Nextcloud, …).
 
 **Done when:**
 - CRS PL1 attack tests (categories 930–944) are ≥ 80 % blocked.

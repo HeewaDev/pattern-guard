@@ -564,6 +564,38 @@ pub struct WafConfig {
     /// Small edits of a payload the WAF blocked, from the same client.
     #[serde(default)]
     pub near_duplicate: NearDuplicateConfig,
+    /// Built-in exclusion packages (`wordpress`), applied before `exclusions`.
+    #[serde(default)]
+    pub exclusion_packages: Vec<String>,
+    /// Indicators left out at some locations of some paths (`policy/waf_exclusions.rs`).
+    #[serde(default)]
+    pub exclusions: Vec<WafExclusionConfig>,
+}
+
+/// `[[waf.exclusions]]`: what the WAF leaves out, where.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WafExclusionConfig {
+    /// Shown in the decision log when it leaves something out.
+    #[serde(default)]
+    pub name: String,
+    /// Path patterns (`/admin` a prefix, `*/wp-admin/post.php` with `*` the whole path);
+    /// empty: every path.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// HTTP methods; empty: every method.
+    #[serde(default)]
+    pub methods: Vec<String>,
+    /// Locations as logged (`body:content`, `json.post.body`, `args:pwd` for query or
+    /// body, `*` wildcards); empty: every location.
+    #[serde(default)]
+    pub locations: Vec<String>,
+    /// Indicator names as logged; with `classes` empty, every indicator.
+    #[serde(default)]
+    pub indicators: Vec<String>,
+    /// Attack classes (`xss`, `sql_injection`, …).
+    #[serde(default)]
+    pub classes: Vec<String>,
 }
 
 impl Default for WafConfig {

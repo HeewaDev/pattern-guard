@@ -115,6 +115,16 @@ flag_oversize = true                   # a longer body of parameters (form, JSON
 exclude_paths = ["/healthz"]
 exclude_params = []                    # e.g. ["html_body"] for rich-text editors; a name
                                        # is excluded in every location and on every path
+exclusion_packages = []                # built-in exclusions: ["wordpress"]
+
+# Indicators or attack classes the WAF leaves out at some locations of some paths
+# (prefer this to exclude_params: everything else is still inspected).
+# [[waf.exclusions]]
+# name = "notes accept shell snippets"
+# paths = ["/api/*/notes"]             # `*`: whole path; no `*`: a prefix
+# methods = ["POST"]
+# locations = ["json.text"]            # as logged; `args:x` = query or body field x
+# classes = ["command_injection"]      # or indicators = ["unix_command_path"]
 
 # Small edits of a payload the WAF blocked, from the same client: the retry loop of an
 # attacker or agent. Only acts on clients that had a WAF block within window_secs.

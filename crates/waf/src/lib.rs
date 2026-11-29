@@ -12,6 +12,7 @@
 
 mod body;
 mod decode;
+mod exclusion;
 mod indicators;
 mod inspect;
 mod lexicon;
@@ -21,6 +22,7 @@ mod sql;
 mod ssrf;
 
 pub use decode::decode;
+pub use exclusion::{Exclusion, glob};
 pub use indicators::AttackClass;
 pub use inspect::{
     Finding, HttpRequest, InspectLimits, Inspection, Inspector, SAMPLE_BYTES, ValueView,

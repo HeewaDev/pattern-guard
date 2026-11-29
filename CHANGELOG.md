@@ -57,6 +57,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **WAF exclusions** (`[[waf.exclusions]]`: `name`, `paths`, `methods`, `locations`,
+  `indicators`, `classes`; `[waf] exclusion_packages = ["wordpress"]`): indicators or
+  attack classes the WAF leaves out at some locations of some paths, applied as each value
+  is scored, so the value keeps everything else it matches (`Inspector::inspect_excluding`,
+  `pattern_guard::waf::Exclusion` in the WAF crate; `Inspection::excluded` says which
+  fired). Paths: `*` patterns match the whole path, others are prefixes; both the raw and
+  the canonical path must match. Locations as logged, `args:` for query or body, `*`
+  wildcards. The decision log notes `waf exclusion: <name>`. The `wordpress` package
+  follows the OWASP CRS WordPress plugin (Apache-2.0). The console's event drawer gives a
+  finding's exclusion ready to paste. Nothing changes without them.
+
 - **Admin port token and web UI.** `[admin] token_env` / `token` (at least 24 characters):
   every admin endpoint but `/healthz` and the UI's files then needs `Authorization: Bearer`
   (`metrics_public` leaves `/metrics` open for Prometheus); kept as its SHA-256, compared

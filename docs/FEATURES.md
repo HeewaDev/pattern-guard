@@ -104,7 +104,7 @@ re-verified line by line.
 | 2b.12 | Reputation-weighted WAF score (behavioural bot score scales payload score) | ⬜ | open-appsec `D2Main.cc` |
 | 2b.13 | Quantitative false-positive gate in CI (100k English sentences) | ⬜ | CRS `quantitative.yaml` |
 | 2b.14 | Response inspection (SQL/PHP/Java errors, web shells) | ✅ errors, stack traces, listings, keys · ⬜ web-shell signatures | CRS 95x, open-appsec `resp_body_*` |
-| 2b.15 | Exclusions per indicator × target, packaged per app (WordPress, Drupal…) | 🧪 `skip_waf` rules, `exclude_params`, `exclude_paths` · ⬜ per-indicator exclusions, app packages | CRS exclusion plugins, open-appsec `WaapOverride.h` |
+| 2b.15 | Exclusions per indicator × target, packaged per app (WordPress, Drupal…) | 🧪 `[[waf.exclusions]]` (indicators or classes × locations × paths × methods, applied as each value is scored; logged by name; offered ready to paste in the console) · `exclusion_packages = ["wordpress"]` (after the CRS plugin) · `skip_waf` rules, `exclude_params`, `exclude_paths` · ⬜ more packages | CRS exclusion plugins, open-appsec `WaapOverride.h` |
 
 ## 2c. Gatekeeper parity with other open-source tools
 

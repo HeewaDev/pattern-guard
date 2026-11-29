@@ -24,6 +24,32 @@ pub enum AttackClass {
 }
 
 impl AttackClass {
+    /// Every class.
+    pub const ALL: [AttackClass; 17] = [
+        AttackClass::SqlInjection,
+        AttackClass::CrossSiteScripting,
+        AttackClass::PathTraversal,
+        AttackClass::CommandInjection,
+        AttackClass::Ssrf,
+        AttackClass::JndiInjection,
+        AttackClass::Xxe,
+        AttackClass::TemplateInjection,
+        AttackClass::NoSqlInjection,
+        AttackClass::PhpInjection,
+        AttackClass::JavaInjection,
+        AttackClass::RemoteFileInclusion,
+        AttackClass::CodeInjection,
+        AttackClass::PrototypePollution,
+        AttackClass::SessionFixation,
+        AttackClass::MaliciousUpload,
+        AttackClass::ProtocolViolation,
+    ];
+
+    /// The class named `name` ([`as_str`](Self::as_str)).
+    pub fn from_name(name: &str) -> Option<AttackClass> {
+        Self::ALL.into_iter().find(|c| c.as_str() == name)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AttackClass::SqlInjection => "sql_injection",

@@ -1466,7 +1466,33 @@ against a live Wazuh manager:
   parameter with an excluded name on any route and the WAF won't look at it. Keep the
   list short and the names specific (`article_html`, not `text`). When only one route
   needs it, a `skip_waf` rule for that route's path confines the gap to that route,
-  at the price of not inspecting its other parameters.
+  at the price of not inspecting its other parameters. **Prefer an exclusion** (below).
+* `[[waf.exclusions]]`: what the WAF leaves out, where: indicators (by name, as logged) or
+  attack classes, at some locations of some paths (and methods). Each value is scored
+  without the excluded indicators and keeps everything else it matches, so excluding
+  `xss` from an editor's `content` field still blocks SQL injection in it, and every
+  other field and path is inspected as before.
+
+  ```toml
+  [[waf.exclusions]]
+  name = "notes accept shell snippets"     # in the decision log when it leaves something out
+  paths = ["/api/*/notes"]                 # `*`: the whole path matches; no `*`: a prefix
+  methods = ["POST", "PUT"]                # empty: every method
+  locations = ["json.text", "args:snippet"] # as logged; `args:` = query or body; `*` wildcards
+  classes = ["command_injection"]          # and / or indicators = ["unix_command_path"]
+  ```
+
+  A path matches only if the path as sent and its canonical form both match, so
+  `/api/v1/notes/../../admin` doesn't borrow `/api/v1/notes`'s exclusion. An exclusion
+  must name paths or locations (one of everything everywhere is `waf.enabled = false`);
+  listing neither indicators nor classes excludes every indicator at those locations.
+  Decision-log lines note each exclusion that left something out (`waf exclusion: <name>`),
+  and the console's event drawer offers the exclusion for a finding, ready to paste.
+* `exclusion_packages`: built-in exclusions for an application, applied before your own:
+  `wordpress` (after the OWASP CRS WordPress plugin: passwords, the post and comment
+  editors, the block editor's REST API, autosave, widgets, the customizer, global styles,
+  profile fields; paths also match WordPress in a subdirectory; unlike the plugin they
+  don't look at the request's `action` parameter, so they cover every action of a path).
 * Measured accuracy, including hold-out results and their limits: [FEATURES.md](FEATURES.md) §3.
 
 ### Near-duplicates of a blocked payload (`[waf.near_duplicate]`)

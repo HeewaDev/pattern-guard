@@ -53,7 +53,7 @@ Find the request (by the block page reference, or by IP and time) and look at `l
 
 | `layer` | Typical cause | Fix |
 |---|---|---|
-| `waf` | A field legitimately contains code/HTML/SQL-like text (CMS editor, code paste) | `waf.exclude_params = ["field"]`, or `waf.exclude_paths` for whole endpoints. Raise `block_score` only as a last resort. |
+| `waf` | A field legitimately contains code/HTML/SQL-like text (CMS editor, code paste) | A `[[waf.exclusions]]` for that path, field and class (the console's event drawer gives it ready to paste), or `waf.exclusion_packages = ["wordpress"]`. `exclude_params` / `exclude_paths` leave more uninspected. Raise `block_score` only as a last resort. |
 | `waf`, reason `waf:near_duplicate …` | After a WAF block, the client sent a variant of the blocked value that is still suspicious, or `ban_after` different variants (typing edits of the previous value don't count, so a field rewritten several characters at a time after a false positive) | Fix the first block (above); then raise `waf.near_duplicate.ban_after`, set it to 0 (never ban), or `enabled = false`. |
 | `exploit` | An answer that looked like an exploit's: a file or command output to a request that named the file or carried command-injection traces (an admin console that shows system files), or a probe answered very differently from the route's clean answers (a search whose suspicious-looking query returned far more results) | `exploit_detection.exclude_paths = ["/admin/"]`; raise `extra_records` / `size_factor` / `slow_secs`; or `action = "log"`. Fix the probe's cause too (the WAF finding, the challenge). |
 | `session` | A client or account went through recon, probes and mutation in order: a developer testing their own API (docs, then payloads), a security scanner you run yourself; `session:account blocked …` is a request whose token a decision blocked | Run security tests from an `access.allow` address; `POST /bans/unban` for the IP; raise `sessions.block_after` to 4, `block_accounts = false`, or `action = "log"`. |
@@ -115,7 +115,7 @@ Useful dashboard panels:
 |---|---|
 | Every request comes from the same IP (your proxy's) | `client_ip.trusted_proxies` is missing the proxy, or `client_ip.header` is wrong |
 | Users solve the challenge but get it again | Their IP changed (mobile networks), several gateway instances with different `challenge.secret`, or cookies blocked |
-| Rich-text or code fields are blocked | `waf.exclude_params` |
+| Rich-text or code fields are blocked | `[[waf.exclusions]]` for the path and field (or `exclusion_packages`) |
 | 413 errors | Uploads larger than `max_body_bytes` |
 | 502 / 504 | Upstream down or slower than `upstream_timeout_secs` |
 | CrowdSec decisions not applied | `pattern_guard_crowdsec_up 0`: wrong `url`, wrong API key, or a port clash with the gateway |

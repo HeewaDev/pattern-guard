@@ -14,6 +14,7 @@ use crate::decode::{
     base64_variants, decode, decode_keep_case, fold_html_lookalikes, fold_path_lookalikes,
     percent_decode, utf7_decode,
 };
+use crate::exclusion::Exclusion;
 use crate::indicators::AttackClass::{self, *};
 use crate::indicators::indicators;
 use crate::lexicon::Lexicons;
@@ -131,6 +132,10 @@ type Observer<'o> = RefCell<&'o mut dyn FnMut(&ValueView<'_>)>;
 #[derive(Default)]
 struct Scan<'o> {
     limits: InspectLimits,
+    /// Indicators left out at some locations ([`Inspector::inspect_excluding`]), and
+    /// which of them left something out.
+    exclusions: &'o [&'o Exclusion],
+    exclusions_used: RefCell<Vec<bool>>,
     observer: Option<Observer<'o>>,
     values: Cell<usize>,
     set_time: Cell<Duration>,
@@ -165,6 +170,21 @@ impl Scan<'_> {
             expansion: Cell::new(1),
             ..Self::default()
         }
+    }
+
+    /// Whether an exclusion leaves out `indicator` (of `class`) at `location` (and
+    /// notes which).
+    fn excluded(&self, location: &str, indicator: &str, class: AttackClass) -> bool {
+        let Some(i) = (self.exclusions.iter()).position(|e| e.excludes(location, indicator, class))
+        else {
+            return false;
+        };
+        let mut used = self.exclusions_used.borrow_mut();
+        if used.len() < self.exclusions.len() {
+            used.resize(self.exclusions.len(), false);
+        }
+        used[i] = true;
+        true
     }
 
     fn body_limit(&self, why: BodyLimit) {
@@ -221,6 +241,9 @@ pub struct ValueView<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct Inspection {
     pub findings: Vec<Finding>,
+    /// Indexes of the exclusions ([`Inspector::inspect_excluding`]) that left something
+    /// out, in order.
+    pub excluded: Vec<usize>,
 }
 
 impl Inspection {
@@ -484,7 +507,11 @@ impl Inspector {
         };
         let decoded = decode(raw, form);
         let mut scores: BTreeMap<AttackClass, (f64, Vec<&'static str>)> = BTreeMap::new();
+        let excluding = !scan.exclusions.is_empty();
         let mut add = |class, name, w| {
+            if excluding && scan.excluded(location, name, class) {
+                return;
+            }
             let e = scores.entry(class).or_insert((0.0, Vec::new()));
             if !e.1.contains(&name) {
                 e.0 += w;
@@ -730,7 +757,47 @@ impl Inspector {
         self.inspect_scan(req, scan)
     }
 
+    /// [`inspect_with`](Self::inspect_with) leaving out what `exclusions` leave out:
+    /// each value is scored without the excluded indicators (its other indicators still
+    /// count), and a finding that isn't a value's (an upload check, a multipart anomaly)
+    /// is dropped when all its indicators are excluded at its location. With `observe`,
+    /// as [`inspect_observed`](Self::inspect_observed). [`Inspection::excluded`] tells
+    /// which exclusions left something out.
+    pub fn inspect_excluding<'a>(
+        &self,
+        req: &HttpRequest,
+        limits: InspectLimits,
+        exclusions: &'a [&'a Exclusion],
+        observe: Option<&'a mut dyn FnMut(&ValueView<'_>)>,
+    ) -> Inspection {
+        let mut scan = Scan::new(limits);
+        scan.exclusions = exclusions;
+        scan.observer = observe.map(RefCell::new);
+        let mut out = self.inspect_scan(req, scan);
+        out.excluded.sort_unstable();
+        out
+    }
+
     fn inspect_scan(&self, req: &HttpRequest, scan: Scan) -> Inspection {
+        let mut out = self.inspect_scan_inner(req, &scan);
+        if !scan.exclusions.is_empty() {
+            // findings that aren't a value's: dropped when everything in them is excluded
+            out.findings.retain(|f| {
+                f.indicators.is_empty()
+                    || !f
+                        .indicators
+                        .iter()
+                        .all(|i| scan.excluded(&f.location, i, f.class))
+            });
+            out.excluded = (scan.exclusions_used.borrow().iter().enumerate())
+                .filter(|(_, u)| **u)
+                .map(|(i, _)| i)
+                .collect();
+        }
+        out
+    }
+
+    fn inspect_scan_inner(&self, req: &HttpRequest, scan: &Scan) -> Inspection {
         let limits = scan.limits;
         let mut out = Inspection::default();
         let mut push = |f: Option<Finding>| {
@@ -742,13 +809,13 @@ impl Inspector {
             Some((p, q)) => (p, Some(q)),
             None => (req.path_and_query, None),
         };
-        push(self.scan_value(&scan, "path", path, false));
+        push(self.scan_value(scan, "path", path, false));
         let mut names: Vec<String> = Vec::new();
         if let Some(q) = query {
             for (k, v) in form_pairs(q) {
                 names.push(decode_name(k).to_ascii_lowercase());
-                push(self.scan_value(&scan, "query-name", k, true));
-                push(self.scan_value(&scan, &format!("query:{}", decode_name(k)), v, true));
+                push(self.scan_value(scan, "query-name", k, true));
+                push(self.scan_value(scan, &format!("query:{}", decode_name(k)), v, true));
             }
         }
         for (name, value) in req.headers {
@@ -759,23 +826,23 @@ impl Inspector {
                 // applications log and reflect these (second-order SQLi, stored XSS)
                 | "x-forwarded-for" | "x-real-ip" | "true-client-ip" | "x-client-ip"
                 | "forwarded" | "origin" => {
-                    push(self.scan_value(&scan, &format!("header:{n}"), value, false))
+                    push(self.scan_value(scan, &format!("header:{n}"), value, false))
                 }
                 "cookie" => {
                     for part in value.split(';') {
                         let (k, v) = part.split_once('=').unwrap_or(("", part));
                         // names too, as for query parameters: `java.lang.Runtime=x`
                         if !k.trim().is_empty() {
-                            push(self.scan_value(&scan, "cookie-name", k.trim(), true));
+                            push(self.scan_value(scan, "cookie-name", k.trim(), true));
                         }
-                        push(self.scan_value(&scan, &format!("cookie:{}", k.trim()), v.trim(), true));
+                        push(self.scan_value(scan, &format!("cookie:{}", k.trim()), v.trim(), true));
                     }
                 }
                 // the file name of a raw upload (XHR uploaders, `PUT` with a name header):
                 // the checks of a multipart part's file name
                 "x-filename" | "x_filename" | "x.filename" | "x-file-name" => {
                     let location = format!("header:{n}");
-                    push(self.scan_value(&scan, &location, value, false));
+                    push(self.scan_value(scan, &location, value, false));
                     let found = self.file_name_indicators(value);
                     let score: f64 = found.iter().map(|(_, w)| w).sum::<f64>().min(10.0);
                     push((score >= self.min_score).then(|| Finding {
@@ -786,7 +853,7 @@ impl Inspector {
                         sample: truncate(value, SAMPLE_BYTES).to_string(),
                     }));
                 }
-                _ => push(self.inspect_value_filtered(&scan, &format!("header:{n}"), value, false, true)),
+                _ => push(self.inspect_value_filtered(scan, &format!("header:{n}"), value, false, true)),
             }
         }
         if !req.body.is_empty() {
@@ -795,13 +862,13 @@ impl Inspector {
                 .starts_with("multipart/")
                 .then(|| req.content_type.and_then(multipart::boundary))
                 .flatten()
-                .and_then(|b| self.inspect_multipart(&scan, req.body, &b, &mut names));
+                .and_then(|b| self.inspect_multipart(scan, req.body, &b, &mut names));
             match multipart {
                 Some(found) => out.findings.extend(found),
                 None => {
                     let head = &req.body[..req.body.len().min(limits.max_body_len)];
                     let parameters =
-                        self.inspect_body(&scan, head, &ct, &mut names, &mut out.findings);
+                        self.inspect_body(scan, head, &ct, &mut names, &mut out.findings);
                     if head.len() < req.body.len() {
                         if parameters {
                             // the rest may hold any parameter: flagged, not skipped
@@ -1387,6 +1454,80 @@ fn decode_name(k: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusions_leave_out_indicators_not_values() {
+        let w = Inspector::new();
+        let body = b"content=%3Cscript%3Ealert(1)%3C%2Fscript%3E+1%27+OR+%271%27%3D%271&title=%3Cscript%3Ealert(2)%3C%2Fscript%3E";
+        let req = HttpRequest {
+            path_and_query: "/wp-admin/post.php",
+            headers: &[],
+            content_type: Some("application/x-www-form-urlencoded"),
+            body,
+        };
+        let plain = w.inspect_with(&req, w.limits());
+        let at = |r: &Inspection, loc: &str| {
+            r.findings
+                .iter()
+                .filter(|f| f.location == loc)
+                .map(|f| (f.class, f.score))
+                .collect::<Vec<_>>()
+        };
+        assert!(plain.findings.iter().any(|f| f.location == "body:content"));
+        assert!(plain.excluded.is_empty());
+        // XSS left out in `content` only: its SQL injection still counts, `title` is untouched
+        let xss = Exclusion {
+            locations: vec!["body:content".into()],
+            classes: vec![AttackClass::CrossSiteScripting],
+            ..Exclusion::default()
+        };
+        let unrelated = Exclusion {
+            locations: vec!["query:nothing".into()],
+            ..Exclusion::default()
+        };
+        let r = w.inspect_excluding(&req, w.limits(), &[&unrelated, &xss], None);
+        let content = at(&r, "body:content");
+        assert_eq!(content.len(), 1, "{:?}", r.findings);
+        assert_eq!(content[0].0, AttackClass::SqlInjection);
+        assert_eq!(at(&r, "body:title"), at(&plain, "body:title"));
+        assert_eq!(
+            r.excluded,
+            vec![1],
+            "only the exclusion that left something out"
+        );
+        // every indicator in `content`: nothing found there
+        let all = Exclusion {
+            locations: vec!["args:content".into()],
+            ..Exclusion::default()
+        };
+        let r = w.inspect_excluding(&req, w.limits(), &[&all], None);
+        assert!(at(&r, "body:content").is_empty());
+        assert!(!at(&r, "body:title").is_empty());
+        // by indicator name, observed values see the reduced score
+        let named = Exclusion {
+            indicators: vec!["script_tag".into()],
+            locations: vec!["body:title".into()],
+            ..Exclusion::default()
+        };
+        let mut tops = Vec::new();
+        let r = w.inspect_excluding(
+            &req,
+            w.limits(),
+            &[&named],
+            Some(&mut |v: &ValueView<'_>| {
+                if v.location == "body:title" {
+                    tops.push(v.top.map(|t| t.1));
+                }
+            }),
+        );
+        let title = at(&r, "body:title");
+        let before = at(&plain, "body:title");
+        assert!(
+            title.is_empty() || title[0].1 < before[0].1,
+            "{title:?} vs {before:?}"
+        );
+        assert_eq!(tops.len(), 1);
+    }
 
     /// Byte offsets of `s`'s windows: (start, end) of each.
     fn window_spans(s: &str) -> Vec<(usize, usize)> {
