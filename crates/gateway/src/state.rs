@@ -113,6 +113,8 @@ pub struct Compiled {
     /// The secret header for the upstream (`[origin_auth]`); `secret_env` is read when
     /// the snapshot is compiled.
     pub origin_auth: Option<OriginAuth>,
+    /// `[admin]`: the admin port's token and browser checks.
+    pub admin: crate::admin::auth::AdminAuth,
     /// `[tls]`: the rustls configuration (certificate and key read when compiled, so a
     /// reload picks up renewed files); `None` serves plain HTTP.
     pub tls: Option<Arc<rustls::ServerConfig>>,
@@ -172,6 +174,7 @@ impl Compiled {
             leaks: LeakInspector::new(&cfg.response_inspection),
             exploit: ExploitDetector::new(&cfg.exploit_detection),
             origin_auth: OriginAuth::new(&cfg.origin_auth)?,
+            admin: crate::admin::auth::AdminAuth::new(&cfg.admin)?,
             tls: if cfg.tls.enabled {
                 Some(crate::tls::server_config(&cfg.tls)?)
             } else {
@@ -257,6 +260,10 @@ pub struct Runtime {
     pub intel_tasks: IntelTasks,
     /// Held for the whole of a reload, so two reloads never interleave.
     pub(crate) reload_lock: Mutex<()>,
+    /// The latest decisions that weren't a plain allow (the admin port's `/events`).
+    pub recent: crate::observability::recent::Recent,
+    /// When the gateway started (`/summary`).
+    pub started: std::time::Instant,
 }
 
 impl Runtime {
@@ -278,6 +285,8 @@ impl Runtime {
             console_suppressed: AtomicU64::new(0),
             intel_tasks: IntelTasks::default(),
             reload_lock: Mutex::new(()),
+            recent: Default::default(),
+            started: std::time::Instant::now(),
         }
     }
 }

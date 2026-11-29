@@ -7,4 +7,5 @@ pub mod eventlog;
 pub mod inventory;
 pub mod jsonwalk;
 pub mod metrics;
+pub mod recent;
 pub mod template;

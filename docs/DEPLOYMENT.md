@@ -50,7 +50,10 @@ docker run --rm -v "$PWD/gateway.toml:/etc/pattern-guard/gateway.toml:ro" patter
   `/var/lib/pattern-guard/state.json`. Mount your own config over it, and keep
   `/var/lib/pattern-guard` on a named volume: otherwise every new container starts with
   nothing learned (see [GATEWAY.md](GATEWAY.md#persistence)).
-- Publish the admin port (9901) on a private address only.
+- Publish the admin port (9901) on a private address only, and give it a token
+  (`[admin] token_env`, see [GATEWAY.md](GATEWAY.md#admin-endpoints-admin_listen-keep-private)):
+  it lifts bans and shows the decisions. Its web UI is at `http://127.0.0.1:9901/`
+  (through an SSH tunnel from your machine: `ssh -L 9901:127.0.0.1:9901 server`).
 - [deploy/docker/compose.yml](../deploy/docker/compose.yml) runs the gateway in front of a
   demo app: `docker compose -f deploy/docker/compose.yml up --build`, then replace `app`
   with your application.
@@ -320,7 +323,7 @@ the example in section 1):
 listen = "0.0.0.0:8080"
 upstream = "http://app:3000"          # your application
 mode = "detect"                       # log only
-admin_listen = "127.0.0.1:9901"       # private: no authentication
+admin_listen = "127.0.0.1:9901"       # private; [admin] token_env for a token, UI at /
 max_body_bytes = 10485760             # your largest legitimate upload
 upstream_timeout_secs = 30            # above your slowest endpoint
 

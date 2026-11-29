@@ -168,7 +168,7 @@ simulator and detected at ≥ 90 % with no KPI regression; stealth stuffing ≥ 
 - [x] Push decisions to CrowdSec (`POST /v1/alerts`) so CrowdSec bouncers enforce them network-wide (`[crowdsec] push`).
 - [x] Grafana dashboard JSON and Prometheus alert rules in `deploy/` (`deploy/grafana/`, `deploy/prometheus/`).
 - [ ] Wazuh decoder + rules package, tested against a live manager.
-- [ ] Local web UI on the admin port: live decisions, top offenders, inventory, one-click exclusions.
+- [x] Local web UI on the admin port: live decisions, inventory, bans (`/ui/`, behind the `[admin]` token). [ ] Top offenders, one-click exclusions.
 - [ ] Attack analytics: group decisions into incidents (actor × fingerprint × time).
 
 **Done when:** each integration has an end-to-end test or a recorded manual test, and the

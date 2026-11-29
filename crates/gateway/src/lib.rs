@@ -7,7 +7,7 @@
 //!
 //! The config can be reloaded while running ([`reload`], or `SIGHUP` with [`run`]).
 
-mod admin;
+pub mod admin;
 pub mod challenge;
 pub mod config;
 pub mod geo;
@@ -143,6 +143,14 @@ pub async fn run_until(
     let saver = persistence::start(&state).await?;
     let drain = shutdown::Drain::new();
     start_background(&state, None)?;
+    let admin_addr = admin.as_ref().and_then(|l| l.local_addr().ok());
+    if let Some(a) = admin_addr.filter(|a| !a.ip().is_loopback()) {
+        if !state.compiled().admin.has_token() {
+            eprintln!(
+                "pattern-guard-gateway: warning: the admin port {a} is not on loopback and has no token: anyone who reaches it can lift bans and read decisions. Set [admin] token_env."
+            );
+        }
+    }
     if let Some(l) = admin {
         tokio::spawn(admin::serve_admin(state.clone(), l, drain.token()));
     }

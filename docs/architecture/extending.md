@@ -146,8 +146,12 @@ Pull-based sources (like CrowdSec) get their own module and task in `start_backg
 
 ## 9. Add an admin endpoint
 
-Add a match arm in `admin.rs::serve_admin`. The admin server has **no authentication**:
-- read-only endpoints only, unless state changes need `POST` (like `/bans/unban`);
+Add a match arm in `admin/mod.rs::serve_admin`. Every route but `/healthz` passes
+`admin::auth` first (the browser checks, and the `[admin]` token unless the route is in the
+`open` list: add a route there only if it holds no data). The token is optional, so write
+endpoints as if the port had **no authentication**:
+- read-only endpoints only, unless state changes need `POST` (like `/bans/unban`; the
+  browser checks keep other sites from posting through an operator's browser);
 - never return secrets (challenge key, CrowdSec key) or raw identifiers;
 - bound the size of what you return (the inventory stops at 10 000 routes).
 

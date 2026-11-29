@@ -57,6 +57,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Admin port token and web UI.** `[admin] token_env` / `token` (at least 24 characters):
+  every admin endpoint but `/healthz` and the UI's files then needs `Authorization: Bearer`
+  (`metrics_public` leaves `/metrics` open for Prometheus); kept as its SHA-256, compared
+  in constant time, re-read on reload. With or without a token, cross-site browser requests
+  (`Sec-Fetch-Site`, `Origin`) are refused (CSRF on `POST /bans/unban`), and browser requests
+  must name the port by an IP address, `localhost` or one of `[admin] hosts` (DNS rebinding);
+  admin answers carry `no-store`, `nosniff`, `DENY` framing and `no-referrer`. A warning at
+  start when the admin port listens beyond loopback without a token. New endpoints
+  `/summary` and `/events` (the latest 500 blocks, challenges and delays as decision-log
+  lines, in memory). The web UI at `/ui/` (overview, decisions with details, bans with a
+  two-step lift, API inventory and its draft OpenAPI) is three static files in the binary,
+  served under a strict Content-Security-Policy, building everything with `textContent`.
+
 - **Push the gateway's bans to CrowdSec** (`[crowdsec] push`, `machine_id`, `password_env`
   / `password`; off by default): in prevent mode every ban of the gateway's own goes to
   the local API as an alert with a ban decision (scenario `pattern-guard/ban`, origin

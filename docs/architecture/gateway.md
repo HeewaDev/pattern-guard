@@ -14,7 +14,9 @@ learning layers.
 | `server.rs` | `serve`: accept loop, per-IP connection cap (`Slot`), header-read timeout, one task per connection |
 | `shutdown.rs` | Graceful shutdown: SIGTERM / SIGINT, `Drain` and its `Token`s (stop accepting, finish requests in progress, close the rest at the grace deadline), decision-log flush, last state save |
 | `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`), of the engine snapshot (`<path>.engine`), of the API inventory (`<path>.inventory`) and, with `[bola]` endpoints, of the owned objects and baselines (`<path>.bola`), each atomic with mode 0600 and versioned on its own |
-| `admin.rs` | Admin server: `/metrics`, `/healthz`, `/inventory`, `/inventory/openapi.json`, `/bans`, `POST /bans/unban` |
+| `admin/mod.rs` | Admin server: `/metrics`, `/healthz`, `/summary`, `/events`, `/inventory`, `/inventory/openapi.json`, `/bans`, `POST /bans/unban`, the UI's files (`admin/ui/`: `index.html`, `app.js`, `app.css`, `favicon.svg`, built in with `include_str!`) |
+| `admin/auth.rs` | `[admin]`: the bearer token (SHA-256, constant-time compare) and the browser checks (cross-site, DNS rebinding) run before every admin route but `/healthz` |
+| `observability/recent.rs` | The latest 500 notable decision-log lines for `/events` (filled by `proxy/decision_log.rs`) |
 | `util.rs` | `now_secs`, `header_str`, `form_decode` (exact one-pass form decoding) |
 | `state.rs` | `State { compiled, learned, runtime }`: the config snapshot (`Compiled`, swapped as a whole), what is learned from traffic (`Learned`) and process plumbing (`Runtime`). See [Shared state](#shared-state-and-concurrency) |
 | `config.rs` | `GatewayConfig` and every section (serde, `deny_unknown_fields`), defaults, `validate()` |

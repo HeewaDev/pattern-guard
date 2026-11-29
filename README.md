@@ -49,6 +49,7 @@ client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your app
 | Business-operation protection (checkout, transfers, payment callbacks) | ✅ `[[operations]]`: budgets per account across IPs, allowed sources, replay and race protection on transaction ids |
 | Account takeover: distributed brute force, credential stuffing | ✅ `[[logins]]`: failures per account from any IP, failing accounts per IP |
 | Automatic escalating bans, honeypot traps | ✅ `[bans]`, `[traps]`, `/bans` admin API |
+| Local web UI: overview, latest decisions with reasons, bans, API inventory | 🧪 admin port `/ui/`, behind an `[admin]` token, CSRF and DNS-rebinding checks |
 | Deception: decoys in pages and robots.txt that only attackers touch | 🧪 `[deception]`: hidden link, fake internal endpoint and API key, honeypot field, `Disallow:` lines; a touch bans the IP and the account and challenges the subnet (a browser's touch for a page, which a third party can cause, is only logged) |
 | Blocks that give an attacker nothing to iterate on | 🧪 `[block_response]`: one uniform answer for every block, tarpit, fake success, shadow sandbox |
 | An agent's retry loop: rewriting a blocked payload until it passes | 🧪 `[waf.near_duplicate]`: still-suspicious variants blocked, five more banned; typing in a search box after a false positive never counts |
@@ -170,7 +171,7 @@ rather than spoofable disguises.
 - Proof-of-work challenge with an HMAC-signed, IP-bound clearance cookie.
 - CrowdSec bouncer, plus Suricata and Wazuh alert feeds.
 - Per-IP connection cap and slowloris timeouts.
-- Async decision log with EVE/ECS-style fields, Prometheus metrics, API inventory.
+- Async decision log with EVE/ECS-style fields, Prometheus metrics (Grafana dashboard and alert rules in `deploy/`), API inventory, a local web UI on the admin port.
 
 **Against autonomous agents.** An agent explores everything, retries and follows a plan;
 each of these targets one of those habits. Decoys that only something reading the page

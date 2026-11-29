@@ -107,6 +107,9 @@ pub struct GatewayConfig {
     /// A decision endpoint for nginx `auth_request` and Envoy `ext_authz` (off by default).
     #[serde(default)]
     pub authz: AuthzConfig,
+    /// Who may use the admin port (`admin_listen`): a bearer token, browser checks.
+    #[serde(default)]
+    pub admin: AdminConfig,
     /// Country-based access control from an IP-to-country CSV.
     #[serde(default)]
     pub geo: GeoConfig,
@@ -751,7 +754,7 @@ pub struct AccessConfig {
     pub challenge: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CrowdSecConfig {
     #[serde(default)]
@@ -780,6 +783,24 @@ pub struct CrowdSecConfig {
     /// Environment variable holding the machine's password.
     #[serde(default)]
     pub password_env: Option<String>,
+}
+
+/// The bouncer key and the machine password are shown as `<redacted>`.
+impl std::fmt::Debug for CrowdSecConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |s: &Option<String>| s.as_ref().map(|_| "<redacted>");
+        f.debug_struct("CrowdSecConfig")
+            .field("enabled", &self.enabled)
+            .field("url", &self.url)
+            .field("api_key", &redacted(&self.api_key))
+            .field("api_key_env", &self.api_key_env)
+            .field("poll_secs", &self.poll_secs)
+            .field("push", &self.push)
+            .field("machine_id", &self.machine_id)
+            .field("password", &redacted(&self.password))
+            .field("password_env", &self.password_env)
+            .finish()
+    }
 }
 
 fn d_crowdsec_machine() -> String {
@@ -1177,6 +1198,39 @@ pub enum LeakAction {
     Block,
     /// Pass it through and record it in the decision log.
     Log,
+}
+
+/// `[admin]`: the admin port's access (see `admin/auth.rs`).
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Environment variable holding the bearer token that every admin request but
+    /// `/healthz` (and the UI's static files) must send. Without a token the admin port
+    /// is open to whoever reaches it.
+    #[serde(default)]
+    pub token_env: Option<String>,
+    /// The token itself (at least 24 visible ASCII characters). Prefer `token_env`.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// `/metrics` without the token (for a Prometheus that can't send one).
+    #[serde(default)]
+    pub metrics_public: bool,
+    /// Host names a browser may reach the admin port by, besides IP addresses and
+    /// `localhost` (a browser request naming another host is refused: DNS rebinding).
+    #[serde(default)]
+    pub hosts: Vec<String>,
+}
+
+/// The token is shown as `<redacted>`.
+impl std::fmt::Debug for AdminConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminConfig")
+            .field("token_env", &self.token_env)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("metrics_public", &self.metrics_public)
+            .field("hosts", &self.hosts)
+            .finish()
+    }
 }
 
 /// `[authz]`: decisions without forwarding, for a proxy in front that asks (see

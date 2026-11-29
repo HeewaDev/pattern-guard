@@ -1879,8 +1879,48 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
 
 ## Admin endpoints (`admin_listen`, keep private)
 
+**Web UI.** Open `http://127.0.0.1:9901/` (the admin port) in a browser: an overview
+(requests, blocks by layer, WAF classes, challenges, decision time, bans, the agent
+defence, what is enabled), the latest blocks, challenges and delays with every reason and
+WAF finding (filter by IP, path, layer or reason; click a row), the bans (lift one), and
+the API inventory with its draft OpenAPI. It refreshes every 5 s while the tab is visible.
+It is three static files built into the binary (no CDN, no build step), served under a
+strict Content-Security-Policy, and it reads the endpoints below with the token you give
+it (kept for the browser tab only).
+
+**Token** (`[admin]`, recommended): every endpoint but `/healthz`, the UI's files and,
+with `metrics_public`, `/metrics` then needs `Authorization: Bearer <token>`.
+
+```toml
+[admin]
+token_env = "PATTERN_GUARD_ADMIN_TOKEN"   # at least 24 visible ASCII characters
+metrics_public = false                    # true: Prometheus scrapes /metrics without it
+hosts = []                                # names a browser may use besides IPs and localhost
+```
+```bash
+export PATTERN_GUARD_ADMIN_TOKEN=$(openssl rand -hex 24)
+curl -H "Authorization: Bearer $PATTERN_GUARD_ADMIN_TOKEN" http://127.0.0.1:9901/bans
+```
+
+Prometheus sends it with `authorization: { credentials: <token> }` in its scrape config.
+The token is read when the config is compiled, so a reload picks up a new one; it is kept
+as its SHA-256 and compared in constant time. Without a token the port is open to whoever
+reaches it, as before, and the gateway warns at start when it listens beyond loopback.
+
+**Browser checks** (always, token or not): a browser request from another site
+(`Sec-Fetch-Site: cross-site` or `same-site`, or an `Origin` that isn't the admin port) is
+refused with 403, so a page the operator happens to visit can't lift a ban through their
+browser (CSRF). A browser request must name the port by an IP address, `localhost` or one
+of `hosts`, so a name an attacker points at 127.0.0.1 can't read it (DNS rebinding). curl,
+Prometheus and other clients that aren't browsers send none of these headers and aren't
+affected. Every admin answer carries `Cache-Control: no-store`, `X-Content-Type-Options:
+nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
+
 | Path | |
 |---|---|
+| `/` , `/ui/` | The web UI (open: it holds no data) |
+| `/summary` | Version, mode, listen and upstream addresses, uptime, model, and which features are on (`admin_token`, `decision_log`, `features.*`) |
+| `/events?limit=N` | The latest blocks, challenges and delays (and in detect mode what would have been), newest first, as their decision-log lines (default 100, at most 500 kept, in memory) |
 | `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status and pushed bans, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), verified tokens (`[identity]`), BOLA signals (`[bola]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
 | `/healthz` | `ok` |
 | `/inventory` | [API discovery](#api-discovery): every route seen (`GET /api/items/{n}`), confirmed ones first, each tier most requested first, with `confirmed`, `stats` (requests, blocked, served, status codes, first/last seen), `auth` (requests with and without credentials, the kinds), `params` (name, `in`, main `type`, counts per type, seen, first/last seen) and, with a spec, `spec.status` (`documented` with its `path`; for a confirmed route `shadow`; on probation `unconfirmed`, or `unserved`: never answered by the application). Top level: `count`, `confirmed`, `probation`, and with a spec, `spec` with its version, operations, how many were used, and the zombies. At most 10 000 confirmed and 10 000 probation routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |

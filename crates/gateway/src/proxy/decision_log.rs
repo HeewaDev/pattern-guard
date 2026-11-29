@@ -226,8 +226,15 @@ pub(super) fn log_decision(
             )
         );
     }
-    if let Some(log) = &state.runtime.log {
-        log.log(line(parts, c, status));
+    let notable = c.action > Action::Allow;
+    if state.runtime.log.is_some() || notable {
+        let l = line(parts, c, status);
+        if notable {
+            state.runtime.recent.push(&l);
+        }
+        if let Some(log) = &state.runtime.log {
+            log.log(l);
+        }
     }
 }
 
