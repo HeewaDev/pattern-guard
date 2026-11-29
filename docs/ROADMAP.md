@@ -56,12 +56,12 @@ Effort: S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks, for one experienced de
 **Goal:** replace synthetic evidence with real evidence.
 - [ ] Shadow deployment on at least one real site for 2+ weeks (`mode = "detect"`); weekly false-positive review.
 - [ ] Labelled real dataset: CSIC-2010-style HTTP dataset for the WAF; public nginx logs (e.g. Zaker 2019, check licence) for behaviour.
-- [ ] `pattern-guard replay` report includes per-layer breakdown and exportable false-positive list.
+- [x] `pattern-guard replay` report includes a per-layer breakdown (legitimate records first). [ ] Exportable false-positive list.
 - [x] CI gates (`eval.yml`, `tools/eval/gates.toml`): `waf_eval` development sets and benign corpus,
       `crs_eval` (per category, PL1) and `realworld_eval` must not regress beyond tolerance. The
       hold-out numbers are reported there but deliberately not gated, so a red gate never invites
       tuning on hold-out data.
-- [ ] `cargo-fuzz` targets: log parsing, WAF decoding, gateway request path.
+- [x] `cargo-fuzz` targets: log parsing, WAF decoding (values, whole requests, multipart), configs (`fuzz/`, nightly CI). [ ] Gateway request path.
 
 **Done when:** real-traffic KPIs above are measured and published in FEATURES.md §3, CI
 gates are live, and fuzzers have run 24 h without crashes.
@@ -72,9 +72,9 @@ code-execution attempts without CVE-specific signatures. Uses the techniques fro
 open-appsec's engine (Apache-2.0) and OWASP CRS. The full list, with source paths, is in
 [RESEARCH.md](RESEARCH.md) §4.
 
-- [ ] **Measure first.** `crs_eval` (CRS regression tests) and a quantitative
-      false-positive corpus (100k English sentences, CRS-style) run in CI; every change
-      reports before/after numbers.
+- [x] **Measure first.** `crs_eval` (CRS regression tests) runs in CI with gates, and every
+      change reports before/after numbers. [ ] A quantitative false-positive corpus (100k
+      English sentences, CRS-style).
 - [ ] **Full-request decoding.** [x] Multipart parsed part by part, keeping each field name.
       Base64, JSON-in-string and delimiter splitting, with a depth limit. Evasion re-scan
       loop: decode only when a trigger is present, and keep the result only if new
