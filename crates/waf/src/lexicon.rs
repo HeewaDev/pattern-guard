@@ -131,6 +131,9 @@ impl Lexicons {
             if !applies {
                 continue;
             }
+            // a call with PHP's argument syntax: a string, variable or number, or empty
+            // parentheses followed by more code (`f()[0]`, `f();`); not prose ("use f() to")
+            let mut with_args = false;
             let hit = l.ac.find_iter(value).any(|m| match l.scope {
                 Scope::Call => {
                     let before_ok = m.start() == 0
@@ -138,12 +141,25 @@ impl Lexicons {
                             || bytes[m.start() - 1] == b'_');
                     // `exec/*x*/()`: PHP reads a comment as a space
                     let after = skip_space_and_comments(&value[m.end()..]);
-                    before_ok && after.starts_with('(')
+                    let call = before_ok && after.starts_with('(');
+                    if call {
+                        let inside = after[1..].trim_start();
+                        let empty_then_code = inside
+                            .strip_prefix(')')
+                            .is_some_and(|r| r.trim_start().starts_with(['[', ';', ')', '-']));
+                        with_args |= inside.starts_with(['\'', '"', '$'])
+                            || inside.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                            || empty_then_code;
+                    }
+                    call
                 }
                 _ => true,
             });
             if hit {
                 out.push((l.class, l.name, l.weight));
+                if with_args {
+                    out.push((l.class, "php_function_call_args", 2.0));
+                }
             }
         }
         out

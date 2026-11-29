@@ -1237,3 +1237,25 @@ fn php_short_echo_and_commented_calls() {
         assert!(value_score(&w, benign) < BLOCK, "{benign}");
     }
 }
+
+/// CRS 933150 (development data): a high-risk PHP function from the CRS list called with
+/// PHP's argument syntax (scored 5); the same names in prose or with plain identifiers not.
+#[test]
+fn php_function_names_called_with_arguments() {
+    let w = Inspector::new();
+    for attack in [
+        "posix_getpwuid('foo', 25)",
+        "get_defined_functions()[0]",
+        "base64_decode('aWQ=')",
+        "file_get_contents($_GET['x'])",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "use base64_decode() to read the payload",
+        "array_map(fn, xs) returns a new array",
+        "call array_push() twice",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}

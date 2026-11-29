@@ -503,7 +503,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `passthru`, `shell_exec`, `popen`, `proc_open`, `assert`, `create_function`, … called with
   a string, variable or number or with nothing, comments allowed before the parenthesis
   (`exec/*x*/('id')`); `php_short_echo`: `<?=` before an expression. PHP function names
-  from the CRS list are also found with a comment before their parenthesis.
+  from the CRS list are also found with a comment before their parenthesis, and called with
+  PHP's argument syntax (a string, variable or number, or `()` followed by code:
+  `posix_getpwuid('foo', 25)`, `get_defined_functions()[0]`) add `php_function_call_args`
+  (2); prose (`use base64_decode() to`) and identifiers (`array_map(fn, xs)`) don't.
 
 - **WAF accuracy (CRS PL1 64.6 % → 71.4 %, all levels 54.6 % → 59.3 %, blocked negatives
   unchanged, benign corpus unchanged).** File names in upload headers (`X-Filename`,
