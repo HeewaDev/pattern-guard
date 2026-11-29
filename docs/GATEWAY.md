@@ -1454,7 +1454,7 @@ because it only acts on clients that had a WAF block in the last `window_secs`:
   re-sends a field with small changes many times. A value that is a typing edit of the
   client's previous value in the same parameter (ignoring whitespace: text added or
   removed at the end, or one character inserted or deleted anywhere) never counts; for
-  that, the gateway keeps the last value (first 256 bytes) of two parameters per client
+  that, the gateway keeps the last value (first 256 bytes) of four parameters per client (cookies aside)
   that had a block, in memory only. An attacker's variants replace or rewrite characters
   (`i$9d`, then `i$8d`), so they still count. The risk left: a person who, after a false
   positive, pastes or rewrites several characters at once, in the middle of the text, five
@@ -1781,7 +1781,7 @@ attacker-sized value:
 | WebSocket tunnels (`[websocket]`) | `max_tunnels` (default 10 000) open at once; more get 503 | the client's connection and one to the app, with their buffers (8 KiB each way) |
 | Sessions (`[sessions]`) | `max_sessions` (default 100 000; least recently used evicted) | ~150 bytes keyed by a 64-bit hash of the IP or account; stage times, counts and three hashed 404 paths, no path, value or token |
 | Clean answers per route (`[exploit_detection]`) | `max_routes` (default 10 000; least recently used evicted) | the last 16 sizes, record counts and latencies, keyed by a 64-bit hash of the route: ~200 bytes, nothing of the answers |
-| Near-duplicates of blocked payloads (`[waf.near_duplicate]`) | `max_clients` (default 10 000; least recently used evicted), only clients with a WAF block | at most `remember` (8) fingerprints of 32 × 4 bytes, `ban_after` 64-bit hashes and the last value of 2 parameters (≤ 256 bytes each, to recognise typing): ~2 KiB |
+| Near-duplicates of blocked payloads (`[waf.near_duplicate]`) | `max_clients` (default 10 000; least recently used evicted), only clients with a WAF block | at most `remember` (8) fingerprints of 32 × 4 bytes, `ban_after` 64-bit hashes and the last value of 4 parameters (≤ 256 bytes each, to recognise typing): ~2.5 KiB |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 
 **Decision log under pressure.** With `log.mask` on, sensitive values are masked before

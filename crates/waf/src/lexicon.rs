@@ -55,6 +55,13 @@ impl Lexicons {
                 include_str!("../data/crs/restricted-files.data"),
             ),
             (
+                "ai_assistant_file",
+                AttackClass::PathTraversal,
+                7.0,
+                Scope::Path,
+                include_str!("../data/ai-assistant-files.data"),
+            ),
+            (
                 "unix_shell",
                 AttackClass::CommandInjection,
                 4.0,
@@ -90,6 +97,20 @@ impl Lexicons {
         })
         .collect();
         Self { lists }
+    }
+
+    /// Whether `path` (`/<file name>`, lowercased) names a restricted file: a phrase of
+    /// the restricted-files list that ends where the name ends or at a `.` or `/` (so
+    /// `.boto` matches `/.boto` and `/x.boto.bak`, not `/abc.botox.jpg`).
+    pub(crate) fn restricted_name(&self, path: &str) -> bool {
+        let Some(l) = self.lists.iter().find(|l| l.name == "restricted_file") else {
+            return false;
+        };
+        let b = path.as_bytes();
+        l.ac.find_iter(path).any(|m| {
+            let phrase_end = b[m.end() - 1];
+            phrase_end == b'/' || m.end() == b.len() || matches!(b[m.end()], b'.' | b'/')
+        })
     }
 
     /// Indicators hit by `value` (already decoded and lowercased) at `location`.
@@ -140,11 +161,30 @@ mod tests {
     fn lists_load_and_match() {
         let l = Lexicons::new();
         assert!(
-            l.lists.iter().all(|x| x.ac.patterns_len() > 50),
+            (l.lists.iter()).all(|x| x.ac.patterns_len()
+                > if x.name == "ai_assistant_file" {
+                    20
+                } else {
+                    50
+                }),
             "every list loaded"
         );
         assert!(names(&l, "query:f", "../../etc/passwd").contains(&"lfi_os_file"));
         assert!(names(&l, "path", "/.git/config").contains(&"restricted_file"));
+        for p in [
+            "/.cursor/mcp.json",
+            "/app/.claude/settings.local.json",
+            "/.aider.chat.history.md",
+        ] {
+            assert!(names(&l, "path", p).contains(&"ai_assistant_file"), "{p}");
+        }
+        for p in [
+            "/api/continue/session",
+            "/blog/claude-tips",
+            "/css/cursor.css",
+        ] {
+            assert!(!names(&l, "path", p).contains(&"ai_assistant_file"), "{p}");
+        }
         assert!(
             !names(&l, "query:f", ".git/config").contains(&"restricted_file"),
             "path-only list"

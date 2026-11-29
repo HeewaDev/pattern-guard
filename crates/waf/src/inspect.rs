@@ -532,6 +532,11 @@ impl Inspector {
                 {
                     continue;
                 }
+                // a Markdown table row (`| id | name |`): cells between pipes, not a
+                // pipeline into `id`
+                if name == "shell_chain" && is_table_row(v) {
+                    continue;
+                }
                 add(class, name, w);
                 // a header never holds shell command substitution legitimately
                 // (Shellshock-era payloads in User-Agent, Referer, X-Forwarded-For)
@@ -706,8 +711,27 @@ impl Inspector {
                 "cookie" => {
                     for part in value.split(';') {
                         let (k, v) = part.split_once('=').unwrap_or(("", part));
+                        // names too, as for query parameters: `java.lang.Runtime=x`
+                        if !k.trim().is_empty() {
+                            push(self.scan_value(&scan, "cookie-name", k.trim(), true));
+                        }
                         push(self.scan_value(&scan, &format!("cookie:{}", k.trim()), v.trim(), true));
                     }
+                }
+                // the file name of a raw upload (XHR uploaders, `PUT` with a name header):
+                // the checks of a multipart part's file name
+                "x-filename" | "x_filename" | "x.filename" | "x-file-name" => {
+                    let location = format!("header:{n}");
+                    push(self.scan_value(&scan, &location, value, false));
+                    let found = self.file_name_indicators(value);
+                    let score: f64 = found.iter().map(|(_, w)| w).sum::<f64>().min(10.0);
+                    push((score >= self.min_score).then(|| Finding {
+                        class: MaliciousUpload,
+                        score,
+                        location,
+                        indicators: found.into_iter().map(|(n, _)| n).collect(),
+                        sample: truncate(value, SAMPLE_BYTES).to_string(),
+                    }));
                 }
                 _ => push(self.inspect_value_filtered(&scan, &format!("header:{n}"), value, false, true)),
             }
@@ -906,6 +930,19 @@ impl Inspector {
         parameters
     }
 
+    /// The upload checks of a file name (a multipart part's, or an upload header's):
+    /// server scripts, double extensions, traversal, NUL, server config and session files,
+    /// and files a site never accepts by upload (`wp-config.php`, `.bashrc`, `config.yml`).
+    fn file_name_indicators(&self, name: &str) -> Vec<(&'static str, f64)> {
+        let mut found = multipart::filename_indicators(name);
+        let stored = format!("/{}", multipart::normalize_filename(name));
+        // the whole name, or up to an extension: `.boto` and `.boto.bak`, not `a.botox.jpg`
+        if self.lexicons.restricted_name(&stored) {
+            found.push(("upload_restricted_file", 7.0));
+        }
+        found
+    }
+
     /// `name=value&…` pairs: names (also collected for session-fixation detection) and
     /// values, with `+` as a space.
     fn inspect_form(
@@ -1005,18 +1042,7 @@ impl Inspector {
             let mut inds: Vec<(&'static str, f64)> = Vec::new();
             for name in &file_names {
                 out.extend(self.scan_value(scan, &format!("filename:{field}"), name, false));
-                let mut found = multipart::filename_indicators(name);
-                // files a site never accepts by upload (wp-config.php, .bashrc, config.yml)
-                let stored = format!("/{}", multipart::normalize_filename(name));
-                if self
-                    .lexicons
-                    .scan("path", &stored)
-                    .iter()
-                    .any(|(_, n, _)| *n == "restricted_file")
-                {
-                    found.push(("upload_restricted_file", 7.0));
-                }
-                for f in found {
+                for f in self.file_name_indicators(name) {
                     if !inds.iter().any(|(n, _)| *n == f.0) {
                         inds.push(f);
                     }
@@ -1274,6 +1300,17 @@ fn windows(s: &str) -> Vec<&str> {
             .find(|(_, c)| c.is_whitespace())
             .map_or(latest, |(i, c)| earliest + i + c.len_utf8());
     }
+}
+
+/// A Markdown table row: starts and ends with `|`, with at least two cells and no other
+/// shell separator.
+fn is_table_row(v: &str) -> bool {
+    let t = v.trim();
+    t.len() >= 3
+        && t.starts_with('|')
+        && t.ends_with('|')
+        && t.matches('|').count() >= 3
+        && !t.contains([';', '&', '`', '$', '\n'])
 }
 
 fn floor_char(s: &str, mut i: usize) -> usize {

@@ -157,6 +157,8 @@ impl Shell {
         let mut at_start = false;
         let mut args = false;
         let mut dangerous = false;
+        // a chained command with a shell's arguments, or on its own (`;ps`, `;perf -v`)
+        let mut chained_shellish = false;
         let mut globbed = false;
         let mut glob_file = false;
         let mut commands = 0;
@@ -201,6 +203,12 @@ impl Shell {
                 dangerous |= !at_value_start
                     && (c.has_args || c.bare)
                     && self.dangerous.contains(c.name.as_str());
+                // a long flag too (`--version`): prose writes `--` with spaces around it
+                let long_flag = segment.split_whitespace().any(|w| {
+                    w.strip_prefix("--")
+                        .is_some_and(|f| f.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()))
+                });
+                chained_shellish |= !at_value_start && (c.has_args || c.bare || long_flag);
             }
             first = false;
             match next {
@@ -213,6 +221,15 @@ impl Shell {
         }
         if chained {
             out.push(("shell_chained_command", 5.0));
+            // `;ps`, `&& id`: a value that starts by ending a command is made to be
+            // appended to one (`ping $host`), when the command is on its own or has a
+            // shell's arguments (`;top Something else` is prose). Not `|`: a Markdown
+            // table row starts so.
+            let lead = norm.trim_start();
+            let leading = lead.starts_with(';') || lead.starts_with("&&") || lead.starts_with("||");
+            if leading && chained_shellish {
+                out.push(("shell_leading_separator", 2.0));
+            }
         } else if at_start {
             out.push(("shell_command_word", 3.0));
         }

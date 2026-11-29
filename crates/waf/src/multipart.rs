@@ -462,7 +462,9 @@ pub(crate) fn filename_indicators(name: &str) -> Vec<(&'static str, f64)> {
     }
     let exts: Vec<&str> = base.split('.').skip(1).collect();
     let server_exec = |e: &str| {
-        e.starts_with("php")
+        // php, php3 … php8 (not `phpinfo`, a name)
+        e.strip_prefix("php")
+            .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
             || matches!(
                 e,
                 "phtml"

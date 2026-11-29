@@ -1,0 +1,31 @@
+# Configuration and memory of AI coding assistants and agent frameworks, committed or
+# copied next to an application by mistake. They hold API keys, MCP server commands and
+# hooks; a website never serves them, and scanners now probe for them. Matched in the URL
+# path only, with the slashes, so `/api/continue/session` doesn't match `/.continue/`.
+# Our own list (not from CRS); CRS 930140 checks the same kind of files.
+/.claude/
+/.cursor/
+/.cursorrules
+/.continue/
+/.aider
+/.roo/
+/.roomodes
+/.zed/
+/.cline/
+/.clinerules
+/.kiro/
+/.windsurf/
+/.windsurfrules
+/.rovodev/
+/.codex/
+/.opencode/
+/.a0proj/
+/.plandex/
+/.fabric/
+/.n8n/
+/.gemini/
+/.amazonq/
+/.junie/
+/.goose/
+/.github/copilot-instructions.md
+/.vscode/mcp.json

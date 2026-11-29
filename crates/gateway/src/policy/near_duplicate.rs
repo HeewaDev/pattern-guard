@@ -31,7 +31,7 @@
 //!
 //! **Memory.** An LRU of `max_clients` clients, each with at most `remember` fingerprints
 //! (32 × 4 bytes), `ban_after` value hashes and, to recognise typing, the last normalised
-//! value (first 256 bytes) of at most two parameters; in memory only, never logged or
+//! value (first 256 bytes) of at most four parameters; in memory only, never logged or
 //! saved. Only clients that had a WAF block get an entry, so most requests take one map
 //! lookup.
 
@@ -58,7 +58,7 @@ const PREFIX: usize = 256;
 /// Shorter values are not compared: `1` and `2` say nothing about each other.
 const MIN_LEN: usize = 8;
 /// Parameters per client whose last value is kept to recognise typing.
-const TYPED: usize = 2;
+const TYPED: usize = 4;
 
 /// A bottom-k MinHash sketch: the `K` smallest hashes of a value's character 3-grams.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +224,10 @@ impl Matcher<'_> {
             return;
         };
         let parameter = counts_towards_ban(v.location);
-        let typing = parameter && self.typing(v.location, v.normalised);
+        // what a person types: parameters and fields, not cookies (which also come with
+        // every request and would push the typed field out of the client's memory)
+        let typed = parameter && !v.location.starts_with("cookie");
+        let typing = typed && self.typing(v.location, v.normalised);
         if blocking {
             if let Some(c) = class {
                 self.blocked.push((fp, c));
@@ -737,6 +740,31 @@ mod tests {
         assert_eq!(send("127.0.0.1; i$9d", None, 1).counted, 1);
         assert_eq!(send("127.0.0.1; i$8d", None, 2).counted, 1);
         assert!(send("127.0.0.1; i$7d", None, 3).ban);
+    }
+
+    #[test]
+    fn cookies_dont_push_the_typed_field_out() {
+        let nd = NearDuplicates::default();
+        let c = cfg("ban_after = 2");
+        let ip: IpAddr = "203.0.113.22".parse().unwrap();
+        let t0 = Instant::now();
+        let cmdi = AttackClass::CommandInjection;
+        let send = |q: &str, top, at: u64| {
+            let now = t0 + Duration::from_secs(at);
+            let mut m = nd.matcher(&c, 7.0, ip, now);
+            m.observe(&view("query:q", q, top));
+            // every request also carries a session cookie, its name and its value
+            m.observe(&view("cookie-name", "session_token", None));
+            m.observe(&view("cookie:session_token", "a1b2c3d4e5f6a7b8", None));
+            nd.settle(m, ip, now)
+        };
+        send("where is /usr/bin/id on the server", Some((cmdi, 9.0)), 0);
+        let mut q = "where is  on the server".to_string();
+        assert_eq!(send(&q, None, 1).counted, 1);
+        for (i, ch) in "the id tool".chars().enumerate() {
+            q.insert(9 + i, ch);
+            assert!(!send(&q, None, 2 + i as u64).ban, "{q}");
+        }
     }
 
     #[test]

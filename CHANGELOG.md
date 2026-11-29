@@ -338,7 +338,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the client's previous value in the same parameter (text added or removed at the end,
   one character inserted or deleted: a search box that sends every keystroke). Bounded:
   `max_clients` (10 000) × `remember` (8) fingerprints of 128 bytes, plus the last value
-  (≤ 256 bytes) of two parameters per client, in memory only. New metric
+  (≤ 256 bytes) of four parameters per client (not cookies), in memory only. New metric
   `pattern_guard_near_duplicates_total{result="block|count|ban"}`. WAF API:
   `Inspector::inspect_observed` and `ValueView` (every inspected value with its normalised
   form and score); `Bans::ban_offender`.
@@ -494,6 +494,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both.
 
 ### Security
+
+- **WAF accuracy (CRS PL1 64.6 % → 71.4 %, all levels 54.6 % → 59.3 %, blocked negatives
+  unchanged, benign corpus unchanged).** File names in upload headers (`X-Filename`,
+  `X_Filename`, `X.Filename`, `X-File-Name`) get the checks of a multipart file name
+  (server scripts, restricted and config files, PHP session files). Cookie names are
+  inspected like query parameter names (`java.lang.Runtime=…`). Configuration of AI coding
+  assistants in the URL path (`/.cursor/mcp.json`, `/.claude/`, `/.continue/`, …; new list
+  `data/ai-assistant-files.data`) is a restricted file. A value that starts by chaining a
+  command (`;ps`, `&& id`, `;perf --version`) adds `shell_leading_separator`, when the
+  command is on its own or has a shell's arguments. Narrower, fixing false positives:
+  restricted file names in uploads must end at a boundary (`abc.botox.jpg` is no `.boto`),
+  `php` extensions are `php` plus digits (`safe.phpinfo` is no script), and a Markdown table
+  row (`| id | name |`) is no pipeline into `id`.
 
 - **WAF: two red-team bypasses closed.** A column comparison after a number with SQL
   comments for spaces (`1/**/OR/**/hidden=1` scored 2, `1 OR hidden=1` 7): the

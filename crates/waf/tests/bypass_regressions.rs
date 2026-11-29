@@ -1123,3 +1123,66 @@ fn comment_spaced_column_breakout_and_glued_backticks() {
         assert!(value_score(&w, benign) < BLOCK, "{benign}");
     }
 }
+
+/// CRS 932235 / 932340 (development data): a command chained at the very start of a
+/// value (`;ps`, scored 5) is made to be appended to a command line. And a Markdown table
+/// row whose column is named like a command (`| id | name |`) is no pipeline into `id`
+/// (it was blocked); a row of real commands with arguments still scores high.
+#[test]
+fn a_value_that_starts_by_chaining_a_command() {
+    let w = Inspector::new();
+    for attack in [
+        ";ps",
+        ";perf --version",
+        "&& id",
+        "|| whoami",
+        "; uname -a",
+        "127.0.0.1 | id",
+        "| id",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "| id | name | price |",
+        ";) see you",
+        "; this is a comment",
+        "&& is a logical and",
+        "O'Brien; ps: call me",
+        "x;y",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
+
+/// CRS 932180 / 933110 / 944140 (development data): a server script or restricted file
+/// named in an upload header (`X-Filename: a.php`), as in a multipart file name; and the
+/// names that are none (`safe.phpinfo`, `abc.botox.jpg`). Also a Java class in a cookie's
+/// name (944), and a command chained at a value's start only with a shell's arguments.
+#[test]
+fn upload_headers_cookie_names_and_leading_commands() {
+    let w = Inspector::new();
+    for (k, v) in [
+        ("X-Filename", "a.php"),
+        ("X-File-Name", "shell.jsp"),
+        ("X.Filename", "a.php5"),
+        ("X_Filename", ".htaccess"),
+        ("Cookie", "java.lang.Runtime=test"),
+    ] {
+        assert!(request_score(&w, &[(k, v)], None, b"") >= BLOCK, "{k}: {v}");
+    }
+    for (k, v) in [
+        ("X-Filename", "abc.botox.jpg"),
+        ("X-Filename", "holiday photo.jpeg"),
+        ("X-File-Name", "safe.phpinfo"),
+        ("Cookie", "_ga=GA1.2.3; PHPSESSID=abc123; wp-settings-1=x"),
+    ] {
+        assert!(request_score(&w, &[(k, v)], None, b"") < BLOCK, "{k}: {v}");
+    }
+    for benign in [
+        ";top Something else, “The Title”",
+        ";stat space",
+        "; see below",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
