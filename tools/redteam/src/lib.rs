@@ -21,6 +21,7 @@ pub mod harness;
 pub mod oracle;
 pub mod report;
 pub mod rng;
+pub mod warmup;
 
 /// The demo shop's vulnerabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

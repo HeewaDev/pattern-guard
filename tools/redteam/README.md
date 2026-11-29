@@ -24,6 +24,10 @@ cargo run --release -p pattern-guard-redteam -- --benign-bola   # BOLA false sig
 ```
 
 Options: `--seed N` (7), `--pace-ms N` (50), `--budget N` requests per run (400),
+`--warmup N` benign shop requests through the gateway before the attacker starts (0; from
+64 customers in 198.18.0.0/15: products, searches, the report, the network check, sign-in,
+public lists; `src/warmup.rs`), so routes have clean answers for `[exploit_detection]` to
+compare with,
 `--max-wait-secs N` / `--wait-budget-secs N` for `Retry-After` (10 / 30), `--scenario NAME`
 and `--vuln NAME` (repeatable), `--config FILE` (another gateway config, with
 `{{UPSTREAM}}`), `--block-mode MODE` (answer blocks as `uniform`, `tarpit` (1 s),
@@ -108,7 +112,8 @@ cached list after a gateway restart). `--sessions N` (2) sets sessions per custo
 
 The demo shop is deliberately weak and the gateway config is one plausible deployment
 (with `[deception]` on and a per-customer budget on the orders API, so a decoy touch also
-bans the customer's token).
+bans the customer's token, and `[exploit_detection]` blocking: an answer that shows an
+exploit worked is replaced).
 The agents assume an attacker that reads markup rather than rendering it: one that only
 clicks what a browser shows never meets the decoys. Blocks are answered the standard way
 (the product default); `--block-mode` measures the other `[block_response]` modes. With
@@ -116,7 +121,9 @@ clicks what a browser shows never meets the decoys. Blocks are answered the stan
 nothing, so "stopped by the gateway" (what the attacker saw) drops: read the blocks the
 gateway counted in "What the gateway did" instead.
 Numbers depend on the pace (bans count 10 blocks in 60 s), the request budget, the
-campaign order and the seed. Compare runs with the same settings. Hold-out payload lists
+campaign order, the seed and the warm-up (without it, every client is new to the
+behavioural engine, which challenges more, and `[exploit_detection]` has no clean answers
+to compare with). Compare runs with the same settings. Hold-out payload lists
 are not used, and red-team results are not a reason to tune detection on these payloads
 without the usual before/after measurements (`waf_eval`, `crs_eval`, benign corpus).
 

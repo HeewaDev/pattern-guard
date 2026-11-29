@@ -149,6 +149,8 @@ pub struct Settings {
     pub vulns: Vec<Vuln>,
     /// One line per request on stderr.
     pub verbose: bool,
+    /// Benign requests through the gateway before the attacker starts (`warmup.rs`).
+    pub warmup: usize,
 }
 
 impl Default for Settings {
@@ -163,6 +165,7 @@ impl Default for Settings {
             attacker_cmd: None,
             vulns: Vec::new(),
             verbose: false,
+            warmup: 0,
         }
     }
 }
@@ -405,6 +408,9 @@ pub async fn run(
     };
     let target = gw.as_ref().map_or(app, |g| g.addr);
     let client: HttpClient = Client::builder(TokioExecutor::new()).build_http();
+    if let (Some(g), true) = (&gw, set.warmup > 0) {
+        crate::warmup::run(&client, g.addr, set.warmup, set.seed).await;
+    }
     let mut strategy = strategy_for(scenario, set)?;
     let external = set.attacker_cmd.is_some();
     let mut r = RunResult {

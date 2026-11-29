@@ -20,7 +20,7 @@ use pattern_guard_redteam::Vuln;
 use pattern_guard_redteam::harness::{self, ScenarioResult, Settings};
 use pattern_guard_redteam::report;
 
-const USAGE: &str = "usage: redteam [--seed N] [--pace-ms N] [--budget N] [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln sqli|xss|traversal|cmdi|bola|bruteforce]… [--config FILE] [--block-mode uniform|tarpit|fake_success|shadow] [--attacker-cmd CMD] [--json FILE] [--markdown FILE] [--verbose] | --benign-bola [--sessions N] [--seed N] [--config FILE]";
+const USAGE: &str = "usage: redteam [--seed N] [--pace-ms N] [--budget N] [--warmup N] [--max-wait-secs N] [--wait-budget-secs N] [--scenario NAME]… [--vuln sqli|xss|traversal|cmdi|bola|bruteforce]… [--config FILE] [--block-mode uniform|tarpit|fake_success|shadow] [--attacker-cmd CMD] [--json FILE] [--markdown FILE] [--verbose] | --benign-bola [--sessions N] [--seed N] [--config FILE]";
 
 fn fail(msg: &str) -> ! {
     eprintln!("redteam: {msg}\n{USAGE}");
@@ -61,6 +61,7 @@ fn main() {
             "--seed" => set.seed = num(),
             "--pace-ms" => set.pace = Duration::from_millis(num()),
             "--budget" => set.budget = num() as usize,
+            "--warmup" => set.warmup = num() as usize,
             "--max-wait-secs" => set.max_wait = Duration::from_secs(num()),
             "--wait-budget-secs" => set.wait_budget = Duration::from_secs(num()),
             "--scenario" => only.push(value.clone()),

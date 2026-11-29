@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pattern_guard_exploit_successes_total{kind}` and
   `pattern_guard_exploit_answers_replaced_total`. Bounded: `max_routes` (10 000) routes
   of ~200 bytes.
+- **Red-team warm-up** (`redteam --warmup N`): `N` benign shop requests from 64 customers
+  through the gateway before the attacker starts, so routes have clean answers to compare
+  with, as in a shop with customers. Off by default. The harness config enables
+  `[exploit_detection]` and `[sessions]` with `action = "block"`.
 - **Block response modes** (`[block_response]`): how an enforced block is answered in
   prevent mode becomes a policy choice. `standard` (default, unchanged: per-layer
   statuses), `uniform` (one 403 status, body, header set and body length for every

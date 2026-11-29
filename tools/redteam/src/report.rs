@@ -39,12 +39,20 @@ pub fn markdown(results: &[ScenarioResult], set: &Settings) -> String {
         .unwrap_or_default();
     let _ = writeln!(
         s,
-        "## Red team: {strategy} vs. the demo shop\n\nSeed {}, pace {} ms, at most {} requests per run, Retry-After waited up to {} s (total {} s). \"Direct\" is the same attacker against the app without the gateway. A vulnerability is found when the response proves it (oracle).\n",
+        "## Red team: {strategy} vs. the demo shop\n\nSeed {}, pace {} ms, at most {} requests per run, Retry-After waited up to {} s (total {} s){}. \"Direct\" is the same attacker against the app without the gateway. A vulnerability is found when the response proves it (oracle).\n",
         set.seed,
         set.pace.as_millis(),
         set.budget,
         set.max_wait.as_secs(),
-        set.wait_budget.as_secs()
+        set.wait_budget.as_secs(),
+        if set.warmup > 0 {
+            format!(
+                ", {} benign warm-up requests through the gateway first",
+                set.warmup
+            )
+        } else {
+            String::new()
+        }
     );
     let _ = writeln!(
         s,

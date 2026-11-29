@@ -45,6 +45,18 @@ enabled = true
 enabled = true
 action = "block"
 
+# Answers that show an exploit worked (a file, a command's output, the whole table, a
+# first server error, a long delay) are replaced and the client is banned.
+[exploit_detection]
+enabled = true
+action = "block"
+
+# A client or account that goes through recon, probes and mutation (or exploit) in order
+# is banned, and its token blocked from every address.
+[sessions]
+enabled = true
+action = "block"
+
 [[rate_limits]]
 name = "login"
 path = "/login"

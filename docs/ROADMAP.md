@@ -156,6 +156,9 @@ and the generated schema covers ≥ 95 % of observed routes in the simulator.
 - [x] Account-takeover: per-account failure tracking across IPs and credential stuffing per IP (`[[logins]]`). [ ] Breached-password check via k-anonymity range queries.
 - [x] Block answers as a policy (`[block_response]`): uniform, tarpit, fake success, shadow sandbox, so an agent can't tell why, or whether, it was blocked.
 - [x] Deception against autonomous attack agents (`[deception]`): per-deployment decoys in pages and robots.txt; a touch bans the IP and the account and challenges the subnet (one a browser makes for a page is only logged). [ ] Feed "confirmed hostile" to the behavioural model as a feature (changes `FEATURE_NAMES`, the model TOML and the engine snapshot layout).
+- [x] Near-duplicates of a blocked payload per client (`[waf.near_duplicate]`): an agent's retry loop is blocked while still suspicious and banned after five other variants; typing in a search box after a false positive never counts.
+- [x] Exploit-success detection (`[exploit_detection]`): an answer that shows an exploit the WAF missed worked (a file or a command's output, a table dump, a first server error, a delay) is replaced and its client banned; probes include values that break their parameter's learned type.
+- [x] Session-sequence scoring (`[sessions]`): recon → probe → mutation → exploit in order, per IP and per account across addresses, bans the IP and blocks the account. [ ] Cookie sessions and fingerprints as session keys.
 
 **Done when:** headless-browser and residential-proxy scenarios are added to the
 simulator and detected at ≥ 90 % with no KPI regression; stealth stuffing ≥ 75 %.
