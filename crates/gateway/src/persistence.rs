@@ -939,15 +939,16 @@ mod tests {
             "the hour that was left, not a year: {l}"
         );
 
-        // half an hour passed since the save
+        // half an hour passed since the save (the state built first: building it compiles
+        // the WAF, which takes seconds on a slow machine; and a few seconds of slack)
+        let b = state("[bans]\nmax_ban_secs = 7200\n");
         let mut v = json(&path);
         v["saved_at"] = Value::from(now_secs() - 1800);
         v["intel"][0]["expires"] = Value::from(now_secs() + 1800);
         fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
-        let b = state("[bans]\nmax_ban_secs = 7200\n");
         restore(&b, &path);
         let l = left(&b, "203.0.113.7").unwrap();
-        assert!((1799..=1800).contains(&l), "{l}");
+        assert!((1790..=1800).contains(&l), "{l}");
 
         // a crafted expiry is cut to what the source can give
         let mut v = json(&path);
