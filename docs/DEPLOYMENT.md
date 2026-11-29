@@ -230,6 +230,14 @@ block_secs = 3600
 **Prometheus**: scrape `http://127.0.0.1:9901/metrics`. Alert examples are in
 [OPERATIONS.md](OPERATIONS.md#metrics-and-alerts).
 
+### Monitoring
+
+Prometheus scrapes `/metrics` on the admin port: `deploy/prometheus/prometheus.yml` is a
+minimal config, `deploy/prometheus/pattern-guard-alerts.yml` the alert rules (gateway down,
+upstream errors, a high share of blocks, slow decisions, an exploit success, dropped
+decision-log lines, failing state saves and reloads, CrowdSec, TLS handshakes). Import
+`deploy/grafana/pattern-guard-dashboard.json` into Grafana for the dashboard.
+
 ## 5. Several instances
 
 - Run N gateways behind your load balancer.

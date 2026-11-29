@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Grafana dashboard and Prometheus alert rules** (`deploy/grafana/`, `deploy/prometheus/`):
+  a dashboard of 17 panels over the gateway's metrics (requests and blocks by action and
+  layer, WAF classes, challenges, the agent defence, API security, health, plumbing) with a
+  `job` variable; 10 alert rules (checked with `promtool check rules`); a minimal scrape
+  config.
+
 - **Decision endpoint for nginx `auth_request` and Envoy `ext_authz`** (`[authz]`, off by
   default): on its own listener (`listen`, 127.0.0.1:9100), a check names the original
   request (`X-Original-URI` / `X-Original-Method`, or its own path minus `path_prefix`);

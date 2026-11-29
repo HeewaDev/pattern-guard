@@ -50,6 +50,7 @@ re-verified line by line.
 | 1.20 | Declarative config files | Community | ✅ `guard.toml`, `gateway.toml` (validated, `--check`) | |
 | 1.21 | Web management UI (SaaS) | Community (3 agents) | ⬜ | Local dashboard on the admin port first |
 | 1.22 | Log storage / event viewer | Community 10K/mo · Premium 1M/mo | ✅ async JSON decision log (EVE/ECS-like, `srcip` for Wazuh) · ⬜ local viewer | |
+| 1.22b | Monitoring: Prometheus metrics, dashboards, alerts | Community | ✅ `/metrics` on the admin port · 🧪 Grafana dashboard (`deploy/grafana/`, 17 panels) and Prometheus alert rules (`deploy/prometheus/`, 10 rules, `promtool check rules`) | |
 | 1.23 | Monitor-only (detect) vs prevent mode | Community | ✅ `mode = "detect" \| "prevent"`, `would_mitigate` metric | |
 | 1.24 | Playgrounds / virtual labs | Community | 🧪 traffic simulator + `realworld_eval` · ✅ docker-compose demo (`deploy/docker/compose.yml`) | |
 | 1.25 | Independent security audit | Done for open-appsec (2022) | ⬜ | After 1.0 |

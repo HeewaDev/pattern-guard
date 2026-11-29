@@ -1,0 +1,10 @@
+# A minimal Prometheus config for Pattern-Guard: scrape the gateway's admin port (keep it
+# private) and load the alert rules next to this file.
+global:
+  scrape_interval: 15s
+rule_files:
+  - pattern-guard-alerts.yml
+scrape_configs:
+  - job_name: pattern-guard
+    static_configs:
+      - targets: ["127.0.0.1:9901"]   # admin_listen

@@ -1,0 +1,86 @@
+# Prometheus alert rules for Pattern-Guard (the gateway's /metrics on the admin port).
+# Load with `rule_files: [pattern-guard-alerts.yml]`; the scrape job is assumed to be
+# called `pattern-guard` (change `job="pattern-guard"` below otherwise).
+groups:
+  - name: pattern-guard
+    rules:
+      - alert: PatternGuardDown
+        expr: up{job="pattern-guard"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Pattern-Guard on {{ $labels.instance }} is not answering on its admin port"
+          description: "The gateway may be down: traffic stops (it fails closed). Check the service and /healthz."
+
+      - alert: PatternGuardUpstreamErrors
+        expr: sum by (instance) (rate(pattern_guard_upstream_errors_total[5m])) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Pattern-Guard on {{ $labels.instance }} cannot reach the application"
+          description: "More than one upstream error a second for 5 minutes (502 / 504 to clients)."
+
+      - alert: PatternGuardHighBlockShare
+        expr: |
+          sum by (instance) (rate(pattern_guard_requests_total{action="block"}[10m]))
+            / clamp_min(sum by (instance) (rate(pattern_guard_requests_total[10m])), 1e-9) > 0.2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Pattern-Guard on {{ $labels.instance }} blocks over 20 % of requests"
+          description: "An attack, or a false positive hitting real users: read the decision log (OPERATIONS.md, 'Fixing a false positive')."
+
+      - alert: PatternGuardSlowDecisions
+        expr: |
+          sum by (instance) (rate(pattern_guard_decision_seconds_sum[5m]))
+            / clamp_min(sum by (instance) (rate(pattern_guard_decision_seconds_count[5m])), 1e-9) > 0.005
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Pattern-Guard on {{ $labels.instance }} takes over 5 ms per decision"
+          description: "Inspection is slower than usual (large bodies, hostile input, or too little CPU)."
+
+      - alert: PatternGuardExploitSuccess
+        expr: sum by (instance, kind) (increase(pattern_guard_exploit_successes_total[5m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "An answer on {{ $labels.instance }} showed an exploit worked ({{ $labels.kind }})"
+          description: "[exploit_detection] saw exploit output or a probe's anomalous answer. The application has a vulnerability the WAF missed: read the decision log (layer exploit)."
+
+      - alert: PatternGuardDecisionLogDropping
+        expr: increase(pattern_guard_decision_log_dropped_total[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Pattern-Guard on {{ $labels.instance }} drops decision-log lines"
+          description: "The log's disk is slow or full: lines are dropped so requests never wait."
+
+      - alert: PatternGuardStateSaveFailing
+        expr: increase(pattern_guard_state_saves_total{result="error"}[30m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Pattern-Guard on {{ $labels.instance }} cannot save its learned state"
+          description: "[persistence] saves fail (disk full, permissions): a restart would forget what was learned."
+
+      - alert: PatternGuardReloadFailed
+        expr: increase(pattern_guard_config_reloads_total{result="error"}[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "A config reload on {{ $labels.instance }} was refused"
+          description: "The running config stays; the gateway's stderr says which key is wrong."
+
+      - alert: PatternGuardCrowdSecDown
+        # only meaningful with [crowdsec] configured
+        expr: pattern_guard_crowdsec_up == 0
+        for: 10m
+        labels: { severity: info }
+        annotations:
+          summary: "Pattern-Guard on {{ $labels.instance }} cannot pull CrowdSec decisions"
+          description: "The last known decisions stay until they expire."
+
+      - alert: PatternGuardTlsHandshakeFailures
+        expr: sum by (instance) (rate(pattern_guard_tls_handshake_failures_total[5m])) > 5
+        for: 10m
+        labels: { severity: info }
+        annotations:
+          summary: "Many TLS handshakes fail on {{ $labels.instance }}"
+          description: "Scanners, clients without a common TLS version, or an expired certificate ([tls])."

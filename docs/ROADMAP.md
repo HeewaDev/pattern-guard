@@ -166,7 +166,7 @@ simulator and detected at ≥ 90 % with no KPI regression; stealth stuffing ≥ 
 
 ### M6 — Ecosystem and visibility · M
 - [ ] Push decisions to CrowdSec (`POST /v1/alerts`) so CrowdSec bouncers enforce them network-wide.
-- [ ] Grafana dashboard JSON and Prometheus alert rules in `deploy/`.
+- [x] Grafana dashboard JSON and Prometheus alert rules in `deploy/` (`deploy/grafana/`, `deploy/prometheus/`).
 - [ ] Wazuh decoder + rules package, tested against a live manager.
 - [ ] Local web UI on the admin port: live decisions, top offenders, inventory, one-click exclusions.
 - [ ] Attack analytics: group decisions into incidents (actor × fingerprint × time).
