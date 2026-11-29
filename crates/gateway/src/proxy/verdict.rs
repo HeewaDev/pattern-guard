@@ -48,10 +48,14 @@ pub enum Layer {
     Behaviour,
     DataLeak,
     Bola,
+    /// `[exploit_detection]`: an answer showed that an exploit worked.
+    Exploit,
+    /// `[sessions]`: the client's requests went through the stages of an attack.
+    Session,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 13] = [
+    pub const ALL: [Layer; 15] = [
         Layer::DenyList,
         Layer::Protocol,
         Layer::Trap,
@@ -65,6 +69,8 @@ impl Layer {
         Layer::Behaviour,
         Layer::DataLeak,
         Layer::Bola,
+        Layer::Exploit,
+        Layer::Session,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -82,6 +88,8 @@ impl Layer {
             Layer::Behaviour => "behaviour",
             Layer::DataLeak => "data_leak",
             Layer::Bola => "bola",
+            Layer::Exploit => "exploit",
+            Layer::Session => "session",
         }
     }
 
@@ -90,9 +98,13 @@ impl Layer {
     /// don't either: they judge one verified user, who keeps being refused while over a
     /// threshold, and banning the IP would lock out everyone behind it (a NAT, an
     /// office) on a signal that can fire on legitimate use (a cached list after a
-    /// restart).
+    /// restart). `[sessions]` bans when it decides; a blocked account's requests don't
+    /// count again.
     pub fn counts_towards_bans(self) -> bool {
-        !matches!(self, Layer::Reputation | Layer::Trap | Layer::Bola)
+        !matches!(
+            self,
+            Layer::Reputation | Layer::Trap | Layer::Bola | Layer::Session
+        )
     }
 }
 
@@ -227,7 +239,9 @@ mod tests {
                 "waf",
                 "behaviour",
                 "data_leak",
-                "bola"
+                "bola",
+                "exploit",
+                "session"
             ]
         );
     }
@@ -250,7 +264,8 @@ mod tests {
                 "challenge_list",
                 "waf",
                 "behaviour",
-                "data_leak"
+                "data_leak",
+                "exploit"
             ]
         );
     }

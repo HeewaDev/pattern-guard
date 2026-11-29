@@ -295,6 +295,11 @@ impl Matcher<'_> {
         typing
     }
 
+    /// Whether the client had a WAF block within the window.
+    pub fn had_blocks(&self) -> bool {
+        !self.remembered.is_empty()
+    }
+
     /// The near-duplicate to block the request for, if any.
     pub fn hit(&self) -> Option<&Hit> {
         self.hit.as_ref().map(|(h, _)| h)

@@ -153,6 +153,7 @@ async fn shadow(
             b.id,
             Some(assessment),
             false,
+            None,
         )
         .await;
         if matches!(status, 502 | 504) {

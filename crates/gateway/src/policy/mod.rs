@@ -25,6 +25,7 @@ pub mod path;
 pub mod protocol;
 pub mod rate_limit;
 pub mod rules;
+pub mod sessions;
 
 /// SHA-256 of a scope and a value, 64 bits kept: how user names, accounts and object
 /// ids are stored and logged.

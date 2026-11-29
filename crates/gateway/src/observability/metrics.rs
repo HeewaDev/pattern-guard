@@ -54,6 +54,18 @@ pub struct Metrics {
     pub near_duplicate_blocks: AtomicU64,
     pub near_duplicate_counted: AtomicU64,
     pub near_duplicate_bans: AtomicU64,
+    /// `[exploit_detection]`: answers that showed an exploit worked, by kind, and the ones
+    /// replaced (prevent mode, `action = "block"`).
+    pub exploit_output: AtomicU64,
+    pub exploit_records: AtomicU64,
+    pub exploit_size: AtomicU64,
+    pub exploit_server_error: AtomicU64,
+    pub exploit_slow: AtomicU64,
+    pub exploit_blocked: AtomicU64,
+    /// `[sessions]`: sessions decided (logged or blocked), and requests refused because
+    /// their account was blocked by a decision.
+    pub session_decided: AtomicU64,
+    pub session_account_blocks: AtomicU64,
     pub duration_us_sum: AtomicU64,
     pub requests: AtomicU64,
     /// HTML pages and robots.txt files that got the `[deception]` decoys.
@@ -86,6 +98,18 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    /// One `[exploit_detection]` detection (`Detection::metric_kind`).
+    pub fn inc_exploit(&self, kind: &str) {
+        let c = match kind {
+            "records" => &self.exploit_records,
+            "size" => &self.exploit_size,
+            "server_error" => &self.exploit_server_error,
+            "slow" => &self.exploit_slow,
+            _ => &self.exploit_output,
+        };
+        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn inc_waf(&self, class: &'static str) {
         *self
             .waf
@@ -361,6 +385,54 @@ impl Metrics {
                 v.load(Relaxed)
             );
         }
+        c(
+            &mut s,
+            "pattern_guard_exploit_successes_total",
+            "Answers that showed an exploit worked ([exploit_detection]), by kind (output: a file or command output to a request that asked for it; records, size, server_error, slow: a probe's answer far from the route's clean ones).",
+        );
+        for (kind, v) in [
+            ("output", &self.exploit_output),
+            ("records", &self.exploit_records),
+            ("size", &self.exploit_size),
+            ("server_error", &self.exploit_server_error),
+            ("slow", &self.exploit_slow),
+        ] {
+            let _ = writeln!(
+                s,
+                "pattern_guard_exploit_successes_total{{kind=\"{kind}\"}} {}",
+                v.load(Relaxed)
+            );
+        }
+        c(
+            &mut s,
+            "pattern_guard_exploit_answers_replaced_total",
+            "Answers [exploit_detection] replaced with an error page (prevent mode, action = \"block\").",
+        );
+        let _ = writeln!(
+            s,
+            "pattern_guard_exploit_answers_replaced_total {}",
+            self.exploit_blocked.load(Relaxed)
+        );
+        c(
+            &mut s,
+            "pattern_guard_sessions_decided_total",
+            "Client or account sessions that went through block_after attack stages in order ([sessions]).",
+        );
+        let _ = writeln!(
+            s,
+            "pattern_guard_sessions_decided_total {}",
+            self.session_decided.load(Relaxed)
+        );
+        c(
+            &mut s,
+            "pattern_guard_session_account_blocks_total",
+            "Requests refused because their account was blocked by a [sessions] decision.",
+        );
+        let _ = writeln!(
+            s,
+            "pattern_guard_session_account_blocks_total {}",
+            self.session_account_blocks.load(Relaxed)
+        );
         c(
             &mut s,
             "pattern_guard_config_reloads_total",

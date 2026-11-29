@@ -47,6 +47,8 @@ learning layers.
 | `intel/feeds.rs` | Tails Suricata EVE and Wazuh alert files |
 | `intel/tasks.rs` | `IntelTasks`: the running CrowdSec and feed tasks, restarted on reload when their config changes |
 | `hardening/headers.rs` | Security headers added to responses, fingerprinting headers removed |
+| `policy/sessions.rs` | `[sessions]`: `Sessions` (stage times per IP and account session, learned), `Keys`, `Evidence`, `record` (the ordered chain decides), `blocked` (accounts a decision blocked), `recon_path` |
+| `hardening/exploit.rs` | `[exploit_detection]`: exploit output signatures, `Seen` (what the WAF saw in every value: the probe, the mentions), `Watch` (per request), `Baselines` (clean answers per route, learned), `judge` / `learn` |
 | `hardening/leaks.rs` | Response signatures: SQL / PHP / Java / Python / .NET / Node errors, directory listings, private keys, AWS keys |
 | `hardening/decoys.rs` | Puts the decoys into HTML pages (a small tokenizer that never inserts into comments, tags or raw text) and robots.txt; buffers at most `max_body_bytes` for one second |
 | `hardening/classify.rs` | Sensitive data: `Class` (email < phone < iban < secret < national_id < card), recognisers by look and field name (Luhn and scheme, IBAN mod 97 whatever the name, secret formats shared with `leaks.rs`, entropy under credential names), `classify_json` for sampled responses, `Classifier` / `Sample` / `Tee` (1 in `classify_one_in` responses copied as they stream, classified on a blocking thread, ≤ 64 at a time), and the decision-log masks (`mask_url`, `mask_evidence`, `mask_text`) |
@@ -191,11 +193,13 @@ therefore the tie-break order, is:
 | 8 | `rule` (log) | Allow | `rule-log:<name>` |
 | 9 | `challenge_list` | Challenge | `challenge_list` |
 | 10 | `reputation` | Block (ban), Challenge | `<source>: <reason>`; decoy marks after it: `gateway:decoy: account=<hash>` (Block), `gateway:decoy: subnet <net>` / `fingerprint` (Challenge) |
+| 10b | `session` | Block | `session:account blocked after <chain>`: the request's account (`[sessions]`) a decision blocked |
 | 11 | `waf` | Block when top score ≥ `block_score` (7); then, from `near_duplicate::apply`, Block for a near-duplicate of a payload this client had blocked (suspicious, same class) or for the `ban_after`-th other one | `waf:<class> at <location> (score N)`, `waf:near_duplicate at <location> (…)` |
 | 12 | `behaviour` | Block, Challenge, Delay | `ml:<reason>,<reason>,…` |
 | 13 | `bola` | Block, Challenge, Allow (log, the default) | `bola:<endpoint>:<signal>+<signal> user=<hash> object=<hash>` |
+| 14 | `session` | Block (`action = "block"`, prevent mode), Allow (logged) | `session:<stage>><stage>><stage> (<why>, …)`: this request completed the session's chain (`[sessions]`); also recorded after the answer (404, exploit, another user's object), banning for the requests that follow |
 
-The engine's `Warn` maps to Allow. The `data_leak` layer is raised later, on the response.
+The engine's `Warn` maps to Allow. The `data_leak` and `exploit` layers are raised later, on the response (`forward::ResponseFlag`).
 
 ### Enforcement
 
@@ -334,7 +338,8 @@ with SHA-256, keeping 64 bits. Caches hold at most 200 000 entries, and 256 acco
   snapshot too, for its connection-level limits.
 - `learned`: what is learned from traffic. The behavioural `Guard`, the `IntelStore`,
   ban `Offenders`, rate-limit `Buckets`, `OperationCaches` (with the login counters), the
-  `Inventory`, `BolaState` (`[bola]`) and the `NearDuplicates` fingerprints. Entries of rate limits, operations and logins are keyed by the definition's
+  `Inventory`, `BolaState` (`[bola]`), the `NearDuplicates` fingerprints, the exploit
+  `Baselines` and the `Sessions`. Entries of rate limits, operations and logins are keyed by the definition's
   name (`policy::definition_ids`), not its position in the config.
 - `runtime`: the WAF `Inspector` (config-independent and expensive to build), the upstream
   HTTP client, `Metrics`, the decision log, the connection and in-flight counts, the request
@@ -353,6 +358,8 @@ A request that reaches the fuse takes these locks:
 | `learned.decoy_marks` | one `Mutex` over three `LruCache`s (100 000 each) | 1× with `[deception]` (2× when an account is marked, 3× on a touch) | |
 | `learned.bola` | one `Mutex` (owned sets, windows, sharers, baselines) | verified users only: 1× on a `[bola]` endpoint, 1× more when the answer is settled, 1× per 2xx JSON answer read for ids | a few lookups held; the JSON is parsed outside the lock |
 | `learned.near_duplicates` | `Mutex<LruCache>` (`max_clients`, 10 000) | 1× (copy the client's fingerprints and last values), again when a value was blocked or counted, or a client with blocks sent a parameter (its last value, for typing) | matching runs outside the lock |
+| `learned.exploit` | `Mutex<LruCache>` (`max_routes`, 10 000) | with `[exploit_detection]`: 1× per forwarded answer (learn a clean one, or read the route for a probe) | the answer is scanned outside the lock |
+| `learned.sessions` | `Mutex<LruCache>` (`max_sessions`, 100 000) | with `[sessions]`: 1× for an account block, 1× for the request's evidence, 1× for the answer's | |
 | `intel` | `RwLock` | 1 read | single IPs and /64s are map lookups; other ranges a linear scan |
 | `in_flight` | `Mutex<HashMap>` | per request (enter and leave) | requests in flight per resolved client IP |
 | `conns` | `Mutex<HashMap>` | per connection, not per request | |

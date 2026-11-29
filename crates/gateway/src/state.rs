@@ -31,6 +31,7 @@ use crate::challenge::Challenger;
 use crate::config::GatewayConfig;
 use crate::geo::{GeoDb, GeoPolicy};
 use crate::hardening::classify::Classifier;
+use crate::hardening::exploit::{Baselines, ExploitDetector};
 use crate::hardening::headers::SecurityHeaders;
 use crate::hardening::leaks::LeakInspector;
 use crate::hardening::origin_auth::OriginAuth;
@@ -107,6 +108,8 @@ pub struct Compiled {
     pub protocol: Protocol,
     pub security_headers: SecurityHeaders,
     pub leaks: Option<LeakInspector>,
+    /// `[exploit_detection]`; `None` when off.
+    pub exploit: Option<ExploitDetector>,
     /// The secret header for the upstream (`[origin_auth]`); `secret_env` is read when
     /// the snapshot is compiled.
     pub origin_auth: Option<OriginAuth>,
@@ -164,6 +167,7 @@ impl Compiled {
             protocol: Protocol::new(cfg.protocol.clone()),
             security_headers: SecurityHeaders::new(&cfg.response_headers)?,
             leaks: LeakInspector::new(&cfg.response_inspection),
+            exploit: ExploitDetector::new(&cfg.exploit_detection),
             origin_auth: OriginAuth::new(&cfg.origin_auth)?,
             geo_db,
             geo_policy: GeoPolicy::new(&cfg.geo),
@@ -196,6 +200,10 @@ pub struct Learned {
     pub bola: BolaState,
     /// Fingerprints of payloads the WAF blocked, per client (`[waf.near_duplicate]`).
     pub near_duplicates: NearDuplicates,
+    /// Clean answers per route (`[exploit_detection]`).
+    pub exploit: Baselines,
+    /// Attack stages per client and account (`[sessions]`).
+    pub sessions: crate::policy::sessions::Sessions,
 }
 
 impl Learned {
@@ -215,6 +223,8 @@ impl Learned {
             decoy_marks: Marks::default(),
             bola: BolaState::new(cfg.bola.max_users),
             near_duplicates: NearDuplicates::default(),
+            exploit: Baselines::default(),
+            sessions: crate::policy::sessions::Sessions::default(),
         }
     }
 }

@@ -43,6 +43,13 @@ const SIGNATURES: &[(&str, &str)] = &[
     ("aws_access_key", AWS_ACCESS_KEY),
 ];
 
+/// No `Content-Encoding` (or `identity`): the body can be read as sent.
+pub fn uncompressed(h: &HeaderMap) -> bool {
+    h.get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|e| e.eq_ignore_ascii_case("identity"))
+}
+
 pub struct LeakInspector {
     set: RegexSet,
     pub max_bytes: usize,
@@ -76,11 +83,7 @@ impl LeakInspector {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let encoded = h
-            .get("content-encoding")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|e| !e.eq_ignore_ascii_case("identity"));
-        !encoded
+        uncompressed(h)
             && self
                 .content_types
                 .iter()

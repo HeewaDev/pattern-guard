@@ -757,6 +757,24 @@ impl Inventory {
         self.sensitivity(&self.route_of(method, path, spec))
     }
 
+    /// The parameter `name` (`id`, the part after `query:`, `form:` or `json:`) of `route`
+    /// (`METHOD /template`): its usual type, when at least `min_seen` clean requests
+    /// carried it and nearly all (95 %) with that type. Confirmed routes only.
+    pub fn usual_type(&self, route: &str, name: &str, min_seen: u64) -> Option<ValueType> {
+        let g = self.lock();
+        let r = g.routes.peek(route)?;
+        r.params
+            .iter()
+            .filter(|(k, _)| k.split_once(':').is_some_and(|(_, n)| n == name))
+            .find_map(|(_, p)| {
+                let t = p.main_type();
+                let n = p.types[t.index()];
+                let total: u32 = p.types.iter().sum();
+                (u64::from(total) >= min_seen && f64::from(n) >= 0.95 * f64::from(total))
+                    .then_some(t)
+            })
+    }
+
     /// Confirmed routes.
     pub fn len(&self) -> usize {
         self.len.load(Relaxed)

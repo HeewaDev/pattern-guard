@@ -57,6 +57,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Session-sequence scoring** (`[sessions]`, off by default, `action = "log"` when on):
+  per client IP and per account (the verified user, else a keyed hash of the
+  `Authorization` or `X-Api-Key` value), the stages of an attack: recon (`robots.txt`, API
+  docs, `.git`, decoys and traps, the third distinct 404), probes (WAF findings, protocol
+  violations, BOLA signals), mutation (a suspicious near-duplicate, WAF blocks in two
+  attack classes or three blocks) and exploit (`[exploit_detection]`, another user's
+  object read on a 2xx answer). `block_after` (3) stages reached in order within
+  `window_secs` (600) decide, once per window: `action = "block"` (prevent mode) blocks
+  the request, bans the IP through `[bans]` and, with `block_accounts`, blocks the account
+  from every address for `bans.ban_secs`. New layer `session` (does not count towards
+  repeat-offender bans); new metrics `pattern_guard_sessions_decided_total` and
+  `pattern_guard_session_account_blocks_total`. Bounded: `max_sessions` (100 000) of
+  ~150 bytes, hashed keys only.
+- **Exploit-success detection** (`[exploit_detection]`, off by default, `action = "log"`
+  when on; needs `[response_inspection]`): an answer that shows an exploit the WAF missed
+  worked. Exploit output (`/etc/passwd` lines, a process environment, `win.ini`, the
+  output of `id` or `uname -a`) to a request that names the file or carries
+  command-injection traces; and a probe (a WAF score of at least `probe_score` that wasn't
+  blocked, a challenge passed with a clearance, a client with a WAF block within the
+  near-duplicate window) answered with `extra_records` more records than the route's
+  clean answers ever had (a tautology listing the table), `size_factor` times the bytes,
+  a first server error or `slow_secs` more delay (a time-based injection); SQL or NoSQL
+  traces in a value at any score, or a value of another type than its parameter's usual
+  one (the API inventory's learned types: text for an integer `id`), make a weak probe
+  (twice the margin for records). The
+  answers to probes and to requests that asked for a file are read whatever their type.
+  Path templates learn
+  from their last 16 clean answers only (`min_samples` before comparing; probes never
+  teach). `action = "block"` (prevent mode) replaces the answer with the generic 500 page
+  and bans the client through `[bans]`. New layer `exploit`; new metrics
+  `pattern_guard_exploit_successes_total{kind}` and
+  `pattern_guard_exploit_answers_replaced_total`. Bounded: `max_routes` (10 000) routes
+  of ~200 bytes.
 - **Block response modes** (`[block_response]`): how an enforced block is answered in
   prevent mode becomes a policy choice. `standard` (default, unchanged: per-layer
   statuses), `uniform` (one 403 status, body, header set and body length for every

@@ -91,6 +91,13 @@ pub struct GatewayConfig {
     /// Block responses that leak errors, stack traces, directory listings or keys.
     #[serde(default)]
     pub response_inspection: ResponseInspectionConfig,
+    /// Exploit-success detection: a probe answered with exploit output, many more
+    /// records or bytes than the route returns, a first server error or a long delay.
+    #[serde(default)]
+    pub exploit_detection: ExploitConfig,
+    /// Session-sequence scoring: recon, probes, mutation, exploit, in order.
+    #[serde(default)]
+    pub sessions: SessionsConfig,
     /// Country-based access control from an IP-to-country CSV.
     #[serde(default)]
     pub geo: GeoConfig,
@@ -1135,6 +1142,111 @@ pub enum LeakAction {
     Log,
 }
 
+/// `[sessions]`: a client's requests scored as a sequence (see `policy/sessions.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// `log` (default): the decision is logged. `block`: in prevent mode the request is
+    /// blocked, the IP banned through `[bans]` and the account blocked from every address.
+    #[serde(default = "d_exploit_action")]
+    pub action: LeakAction,
+    /// Stages reached in order (recon, probe, mutation, exploit) that decide (2–4).
+    #[serde(default = "d_sessions_block_after")]
+    pub block_after: u32,
+    /// How long a stage counts.
+    #[serde(default = "d_sessions_window")]
+    pub window_secs: u64,
+    /// With `action = "block"`: also block the session's account (the verified user, or
+    /// the `Authorization` / `X-Api-Key` value) for `bans.ban_secs`, from every address.
+    #[serde(default = "d_true")]
+    pub block_accounts: bool,
+    /// Sessions remembered (least recently used evicted).
+    #[serde(default = "d_sessions_max")]
+    pub max_sessions: usize,
+}
+
+impl Default for SessionsConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_sessions_block_after() -> u32 {
+    3
+}
+fn d_sessions_window() -> u64 {
+    600
+}
+fn d_sessions_max() -> usize {
+    100_000
+}
+
+/// `[exploit_detection]`: what the WAF missed, seen in the answer (see
+/// `hardening/exploit.rs`). Reads the responses `[response_inspection]` buffers.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExploitConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// `log` (default): decision log and metrics only. `block`: in prevent mode the answer
+    /// is replaced by a generic error page and the client is banned through `[bans]`.
+    #[serde(default = "d_exploit_action")]
+    pub action: LeakAction,
+    /// A request is a probe when the WAF scored one of its values at least this (below
+    /// `waf.block_score`), when another layer challenged it (it passed with a clearance),
+    /// or when its client had a WAF block within `waf.near_duplicate.window_secs`.
+    #[serde(default = "d_log_score")]
+    pub probe_score: f64,
+    /// Clean answers of a route needed before a probe's answer is compared with them.
+    #[serde(default = "d_exploit_min_samples")]
+    pub min_samples: u32,
+    /// A probe answered with at least `extra_records` more records (`<tr>`, `<li>`, JSON
+    /// objects) than the route's most, and 1.5 times as many: flagged.
+    #[serde(default = "d_exploit_extra_records")]
+    pub extra_records: u32,
+    /// A probe answered with this many times the route's largest clean answer (and at
+    /// least 1 KiB more): flagged.
+    #[serde(default = "d_exploit_size_factor")]
+    pub size_factor: f64,
+    /// A probe answered this many seconds later than the route's slowest clean answer
+    /// (and three times as late): flagged (time-based injection).
+    #[serde(default = "d_exploit_slow_secs")]
+    pub slow_secs: f64,
+    /// Routes whose clean answers are remembered (least recently used evicted).
+    #[serde(default = "d_exploit_max_routes")]
+    pub max_routes: usize,
+    /// Path prefixes never checked (an admin console that shows system files).
+    #[serde(default)]
+    pub exclude_paths: Vec<String>,
+}
+
+impl Default for ExploitConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_exploit_action() -> LeakAction {
+    LeakAction::Log
+}
+fn d_exploit_min_samples() -> u32 {
+    5
+}
+fn d_exploit_extra_records() -> u32 {
+    3
+}
+fn d_exploit_size_factor() -> f64 {
+    3.0
+}
+fn d_exploit_slow_secs() -> f64 {
+    2.0
+}
+fn d_exploit_max_routes() -> usize {
+    10_000
+}
+
 /// Data-leak inspection of upstream responses (opt-in: it buffers text responses).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1542,6 +1654,30 @@ impl GatewayConfig {
                     .into(),
             );
         }
+        let ss = &self.sessions;
+        if !(2..=4).contains(&ss.block_after)
+            || ss.window_secs == 0
+            || !(1..=10_000_000).contains(&ss.max_sessions)
+        {
+            return Err(
+                "sessions: need block_after 2–4, window_secs ≥ 1, max_sessions 1–10 000 000".into(),
+            );
+        }
+        let x = &self.exploit_detection;
+        if x.enabled && !self.response_inspection.enabled {
+            return Err("exploit_detection: needs [response_inspection] enabled = true (it reads the answers that buffers; response_inspection.action = \"log\" leaves leaks unblocked)".into());
+        }
+        if !(0.0..=self.waf.block_score).contains(&x.probe_score)
+            || !(1..=1000).contains(&x.min_samples)
+            || !(1..=100_000).contains(&x.extra_records)
+            || !x.size_factor.is_finite()
+            || x.size_factor < 1.5
+            || !x.slow_secs.is_finite()
+            || x.slow_secs < 0.1
+            || !(1..=10_000_000).contains(&x.max_routes)
+        {
+            return Err("exploit_detection: need 0 ≤ probe_score ≤ waf.block_score, min_samples 1–1000, extra_records 1–100 000, size_factor ≥ 1.5, slow_secs ≥ 0.1, max_routes 1–10 000 000".into());
+        }
         let nd = &self.waf.near_duplicate;
         let similarity_ok = nd.similarity > 0.0 && nd.similarity <= 1.0;
         if !similarity_ok
@@ -1630,8 +1766,13 @@ impl GatewayConfig {
         }
         let b = &self.block_response;
         for l in &b.standard_layers {
-            let ok = (crate::proxy::Layer::ALL.iter())
-                .any(|x| x.as_str() == l && *x != crate::proxy::Layer::DataLeak);
+            let ok = (crate::proxy::Layer::ALL.iter()).any(|x| {
+                x.as_str() == l
+                    && !matches!(
+                        x,
+                        crate::proxy::Layer::DataLeak | crate::proxy::Layer::Exploit
+                    )
+            });
             if !ok {
                 return Err(format!(
                     "block_response.standard_layers: unknown layer {l:?}"
@@ -1923,6 +2064,65 @@ mod tests {
         let e = GatewayConfig::from_toml_str(tiny).unwrap_err();
         assert!(e.contains("waf.inspect_body_bytes"), "{e}");
         assert!(GatewayConfig::from_toml_str(&format!("{tiny}flag_oversize = false\n")).is_ok());
+    }
+
+    #[test]
+    fn sessions_keys() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        let s = &c.sessions;
+        assert!(!s.enabled && s.action == LeakAction::Log && s.block_accounts);
+        assert_eq!(
+            (s.block_after, s.window_secs, s.max_sessions),
+            (3, 600, 100_000)
+        );
+        let bad = |t: &str| {
+            GatewayConfig::from_toml_str(&format!("upstream = \"http://x\"\n[sessions]\n{t}\n"))
+                .is_err()
+        };
+        for t in [
+            "block_after = 1",
+            "block_after = 5",
+            "window_secs = 0",
+            "max_sessions = 0",
+            "x = 1",
+        ] {
+            assert!(bad(t), "{t}");
+        }
+        assert!(!bad("enabled = true\naction = \"block\"\nblock_after = 2"));
+    }
+
+    #[test]
+    fn exploit_detection_keys() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        let x = &c.exploit_detection;
+        assert!(!x.enabled && x.action == LeakAction::Log);
+        assert_eq!(
+            (x.probe_score, x.min_samples, x.extra_records, x.size_factor),
+            (4.0, 5, 3, 3.0)
+        );
+        let toml = |t: &str| {
+            GatewayConfig::from_toml_str(&format!(
+                "upstream = \"http://x\"\n[response_inspection]\nenabled = true\n[exploit_detection]\nenabled = true\n{t}\n"
+            ))
+        };
+        assert!(toml("action = \"block\"").is_ok());
+        for bad in [
+            "probe_score = 8.0",
+            "min_samples = 0",
+            "extra_records = 0",
+            "size_factor = 1.0",
+            "slow_secs = 0.0",
+            "max_routes = 0",
+            "action = \"challenge\"",
+            "typo = 1",
+        ] {
+            assert!(toml(bad).is_err(), "{bad}");
+        }
+        let e = GatewayConfig::from_toml_str(
+            "upstream = \"http://x\"\n[exploit_detection]\nenabled = true\n",
+        )
+        .unwrap_err();
+        assert!(e.contains("response_inspection"), "{e}");
     }
 
     #[test]

@@ -324,6 +324,37 @@ max_bytes = 262144
 content_types = ["text/html", "text/plain", "application/json", "application/xml", "text/xml"]
 action = "block"
 
+# ---- Exploit-success detection (needs [response_inspection]). An answer showing a file
+# or command output to a request that asked for it (/etc/passwd, id, uname -a), or a probe
+# (WAF score >= probe_score, a challenge passed with a clearance, a client with a WAF
+# block) answered with far more records or bytes, a first server error or a long delay
+# compared with the route's clean answers. action = "log" | "block" (generic 500 page,
+# client banned through [bans]).
+[exploit_detection]
+enabled = false
+action = "log"
+probe_score = 4.0
+min_samples = 5
+extra_records = 3
+size_factor = 3.0
+slow_secs = 2.0
+max_routes = 10000
+exclude_paths = []
+
+# ---- Session-sequence scoring. Per client IP and per account (verified user, or the
+# Authorization / X-Api-Key value, hashed): recon (robots.txt, API docs, decoys, 404s),
+# probes (WAF findings, protocol violations, BOLA signals), mutation (a suspicious
+# near-duplicate, WAF blocks in two classes or three blocks), exploit ([exploit_detection],
+# another user's object read). block_after stages in order decide: action = "log" |
+# "block" (block, ban the IP through [bans], block the account from every address).
+[sessions]
+enabled = false
+action = "log"
+block_after = 3
+window_secs = 600
+block_accounts = true
+max_sessions = 100000
+
 # ---- API discovery. The inventory (admin /inventory, draft OpenAPI at
 # /inventory/openapi.json) is always on; parameter types are learned, never values. With a
 # spec, routes the app serves but the spec doesn't document are reported as shadow APIs,

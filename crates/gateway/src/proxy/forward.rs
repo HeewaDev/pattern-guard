@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::Ordering::Relaxed;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -15,12 +15,13 @@ use hyper::http::uri::{Authority, Scheme};
 use hyper::{Request, Response, StatusCode, Uri};
 use pattern_guard::Assessment;
 
-use super::Body;
 use super::client_ip::forwarding_chain;
 use super::responses::{full, respond};
+use super::{Body, Layer};
 use crate::config::{LeakAction, Mode};
 use crate::hardening::classify::Sample;
 use crate::hardening::decoys::inject;
+use crate::hardening::exploit::{Observed, Watch};
 use crate::hardening::leaks::LeakInspector;
 use crate::state::{Compiled, State};
 use crate::util::header_str;
@@ -54,8 +55,30 @@ impl CloneHead for hyper::http::request::Parts {
     }
 }
 
+/// What the answer showed: a data leak (`[response_inspection]`) or an exploit success
+/// (`[exploit_detection]`), and whether the answer was replaced.
+#[derive(Debug, Clone)]
+pub(super) struct ResponseFlag {
+    pub layer: Layer,
+    /// `data_leak:<signature>`, `exploit:<kind> on <route> (…)`.
+    pub reason: String,
+    pub blocked: bool,
+}
+
+impl ResponseFlag {
+    fn leak(signature: &str, blocked: bool) -> Self {
+        Self {
+            layer: Layer::DataLeak,
+            reason: format!("data_leak:{signature}"),
+            blocked,
+        }
+    }
+}
+
 /// Forwards the request. `peer` is the TCP peer, `ip` the resolved client. `classify`:
-/// the response may be sampled for sensitive data (`[api] classify_one_in`).
+/// the response may be sampled for sensitive data (`[api] classify_one_in`). `watch`:
+/// the answer is checked for an exploit success, or teaches its route
+/// (`[exploit_detection]`).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn forward(
     state: &State,
@@ -67,10 +90,11 @@ pub(super) async fn forward(
     id: &str,
     assessment: Option<&Assessment>,
     classify: bool,
-) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
+    watch: Option<&Watch>,
+) -> (Response<Body>, u16, Option<ResponseFlag>) {
     let to = (&c.upstream_scheme, &c.upstream_authority);
     forward_to(
-        state, c, to, parts, body, peer, ip, id, assessment, classify,
+        state, c, to, parts, body, peer, ip, id, assessment, classify, watch,
     )
     .await
 }
@@ -89,7 +113,8 @@ pub(super) async fn forward_to(
     id: &str,
     assessment: Option<&Assessment>,
     classify: bool,
-) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
+    watch: Option<&Watch>,
+) -> (Response<Body>, u16, Option<ResponseFlag>) {
     let pq = parts
         .uri
         .path_and_query()
@@ -185,8 +210,10 @@ pub(super) async fn forward_to(
     *req.headers_mut() = headers;
 
     let timeout = Duration::from_secs(c.cfg.upstream_timeout_secs.max(1));
+    let sent = Instant::now();
     match tokio::time::timeout(timeout, state.runtime.client.request(req)).await {
         Ok(Ok(resp)) => {
+            let latency = sent.elapsed();
             let status = resp.status().as_u16();
             let (mut rp, b) = resp.into_parts();
             strip_hop_by_hop(&mut rp.headers);
@@ -195,22 +222,53 @@ pub(super) async fn forward_to(
             }
             c.security_headers.apply(&mut rp.headers);
             let sample = sample.filter(|_| Sample::wants(&rp.headers));
-            let (resp, status, leak) =
-                match c.leaks.as_ref().filter(|l| l.should_inspect(&rp.headers)) {
-                    None => {
-                        let b = match sample {
-                            Some(s) => s.tee(b).boxed(),
-                            None => b.boxed(),
-                        };
-                        (Response::from_parts(rp, b), status, None)
+            let watch = watch.map(|w| (w, latency));
+            // the leak checks read text answers; `[exploit_detection]` also reads the answer
+            // to a probe, or to a request that asked for a file or a command's output,
+            // whatever its type (a traversal's `/etc/passwd` comes as a download)
+            let scan_leaks = c
+                .leaks
+                .as_ref()
+                .is_some_and(|l| l.should_inspect(&rp.headers));
+            let for_exploit = watch.is_some_and(|(w, _)| w.wants_body())
+                && crate::hardening::leaks::uncompressed(&rp.headers);
+            let (resp, status, leak) = match c.leaks.as_ref().filter(|_| scan_leaks || for_exploit)
+            {
+                None => {
+                    // not buffered: sizes from `Content-Length`, statuses and delays
+                    let size = header_str(&rp.headers, "content-length")
+                        .and_then(|v| v.trim().parse::<usize>().ok());
+                    let seen = Observed {
+                        status,
+                        latency,
+                        size,
+                        body: None,
+                    };
+                    let flag = watch.and_then(|(w, _)| exploit_check(state, c, w, &seen));
+                    if flag.as_ref().is_some_and(|f| f.blocked) {
+                        return (error_page(c, html, id), 500, flag);
                     }
-                    Some(insp) => {
-                        inspect_response(state, c, insp, rp, b, status, html, id, sample).await
-                    }
-                };
+                    let b = match sample {
+                        Some(s) => s.tee(b).boxed(),
+                        None => b.boxed(),
+                    };
+                    (Response::from_parts(rp, b), status, flag)
+                }
+                Some(insp) => {
+                    let to = Inspect {
+                        insp,
+                        scan_leaks,
+                        html,
+                        id,
+                        sample,
+                        watch,
+                    };
+                    inspect_response(state, c, to, rp, b, status).await
+                }
+            };
             match decoys {
                 // after leak inspection, so a decoy can't look like a leak
-                Some((d, method, path)) if !leak.is_some_and(|(_, blocked)| blocked) => {
+                Some((d, method, path)) if !leak.as_ref().is_some_and(|f| f.blocked) => {
                     let decoys = d.decoys(&c.challenger);
                     let max = d.cfg.max_body_bytes;
                     let metrics = &state.runtime.metrics;
@@ -264,21 +322,79 @@ fn strip_hop_by_hop(h: &mut HeaderMap) {
     }
 }
 
-/// Buffers up to `max_bytes` of a text response, scans it for data leaks and either
-/// replaces it (block, prevent mode) or passes it on unchanged (prefix + rest of stream).
-/// A sampled response is classified from the same prefix.
-#[allow(clippy::too_many_arguments)]
+/// `[exploit_detection]` on one answer: a probe's answer judged, a clean one learned.
+/// The flag is blocking in prevent mode with `action = "block"`.
+fn exploit_check(state: &State, c: &Compiled, w: &Watch, o: &Observed<'_>) -> Option<ResponseFlag> {
+    let x = c.exploit.as_ref()?;
+    let base = &state.learned.exploit;
+    // judged first: a request that asked for a file is clean to the WAF
+    let Some(d) = x.judge(base, w, o) else {
+        x.learn(base, w, o);
+        return None;
+    };
+    state.runtime.metrics.inc_exploit(d.metric_kind());
+    let blocked = x.cfg.action == LeakAction::Block && c.cfg.mode == Mode::Prevent;
+    if blocked {
+        state.runtime.metrics.exploit_blocked.fetch_add(1, Relaxed);
+        state
+            .runtime
+            .metrics
+            .inc_blocked_by(Layer::Exploit.as_str());
+    }
+    let probe = (w.probe.as_deref())
+        .map(|p| format!(", probe: {p}"))
+        .or_else(|| w.weak.as_deref().map(|p| format!(", weak probe: {p}")))
+        .unwrap_or_default();
+    Some(ResponseFlag {
+        layer: Layer::Exploit,
+        reason: format!("exploit:{} on {} ({}{probe})", d.kind, w.route, d.detail),
+        blocked,
+    })
+}
+
+/// The generic error page that replaces a blocked answer (it looks like the
+/// application failing, not like a block).
+fn error_page(c: &Compiled, html: bool, id: &str) -> Response<Body> {
+    let mut r = if html {
+        respond(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/html; charset=utf-8",
+            format!(
+                "<!doctype html><html lang=en><head><meta charset=utf-8><title>Internal Server Error</title></head>\
+                 <body style=\"font:16px/1.5 system-ui,sans-serif;max-width:30rem;margin:4rem auto;padding:0 1rem\"><h1>Something went wrong</h1><p>Reference: <code>{id}</code></p></body></html>"
+            ),
+        )
+    } else {
+        respond(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "application/json",
+            format!("{{\"error\":\"internal_error\",\"request_id\":\"{id}\"}}"),
+        )
+    };
+    c.security_headers.apply(r.headers_mut());
+    r
+}
+
+/// Buffers up to `max_bytes` of a text response, scans it for data leaks (and, with
+/// `watch`, for an exploit success) and either replaces it (block, prevent mode) or
+/// passes it on unchanged (prefix + rest of stream). A sampled response is classified
+/// from the same prefix.
 async fn inspect_response(
     state: &State,
     c: &Compiled,
-    insp: &LeakInspector,
+    to: Inspect<'_>,
     rp: hyper::http::response::Parts,
     mut body: Incoming,
     status: u16,
-    html: bool,
-    id: &str,
-    sample: Option<Sample>,
-) -> (Response<Body>, u16, Option<(&'static str, bool)>) {
+) -> (Response<Body>, u16, Option<ResponseFlag>) {
+    let Inspect {
+        insp,
+        scan_leaks,
+        html,
+        id,
+        sample,
+        watch,
+    } = to;
     let mut chunks: VecDeque<Bytes> = VecDeque::new();
     let mut total = 0usize;
     let mut complete = false;
@@ -322,48 +438,77 @@ async fn inspect_response(
     if let Some(s) = sample {
         s.finish(Bytes::copy_from_slice(&buf));
     }
-    let leak = insp.scan(&buf[..buf.len().min(insp.max_bytes)]);
+    let leak = (scan_leaks)
+        .then(|| insp.scan(&buf[..buf.len().min(insp.max_bytes)]))
+        .flatten();
     if let Some(sig) = leak {
         if insp.action == LeakAction::Block && c.cfg.mode == Mode::Prevent {
             state
                 .runtime
                 .metrics
-                .inc_blocked_by(super::Layer::DataLeak.as_str());
-            let mut r = if html {
-                respond(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "text/html; charset=utf-8",
-                    format!(
-                        "<!doctype html><html lang=en><head><meta charset=utf-8><title>Internal Server Error</title></head>\
-                         <body style=\"font:16px/1.5 system-ui,sans-serif;max-width:30rem;margin:4rem auto;padding:0 1rem\"><h1>Something went wrong</h1><p>Reference: <code>{id}</code></p></body></html>"
-                    ),
-                )
-            } else {
-                respond(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "application/json",
-                    format!("{{\"error\":\"internal_error\",\"request_id\":\"{id}\"}}"),
-                )
-            };
-            c.security_headers.apply(r.headers_mut());
-            return (r, 500, Some((sig, true)));
+                .inc_blocked_by(Layer::DataLeak.as_str());
+            return (
+                error_page(c, html, id),
+                500,
+                Some(ResponseFlag::leak(sig, true)),
+            );
+        }
+    }
+    if let Some((w, latency)) = watch {
+        let o = Observed {
+            status,
+            latency,
+            size: complete.then_some(buf.len()).or_else(|| {
+                // longer than was read: at least that much
+                header_str(&rp.headers, "content-length")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .or(w.probe.is_some().then_some(buf.len()))
+            }),
+            body: Some((&buf, complete)),
+        };
+        if let Some(f) = exploit_check(state, c, w, &o) {
+            if f.blocked {
+                return (error_page(c, html, id), 500, Some(f));
+            }
+            return (rejoin(rp, buf, complete, body), status, Some(f));
         }
     }
     let leak = leak.or(echoed.then_some("origin_auth_secret"));
+    (
+        rejoin(rp, buf, complete, body),
+        status,
+        leak.map(|s| ResponseFlag::leak(s, false)),
+    )
+}
+
+/// The answer from what was buffered and the rest of the stream.
+fn rejoin(
+    rp: hyper::http::response::Parts,
+    buf: Vec<u8>,
+    complete: bool,
+    rest: Incoming,
+) -> Response<Body> {
     let out: Body = if complete {
         full(Bytes::from(buf))
     } else {
         Rejoin {
             prefix: VecDeque::from([Bytes::from(buf)]),
-            rest: body,
+            rest,
         }
         .boxed()
     };
-    (
-        Response::from_parts(rp, out),
-        status,
-        leak.map(|s| (s, false)),
-    )
+    Response::from_parts(rp, out)
+}
+
+/// What [`inspect_response`] reads an answer for.
+struct Inspect<'a> {
+    insp: &'a LeakInspector,
+    /// The leak signatures apply (a text answer).
+    scan_leaks: bool,
+    html: bool,
+    id: &'a str,
+    sample: Option<Sample>,
+    watch: Option<(&'a Watch, Duration)>,
 }
 
 /// A body that yields already-read chunks, then the rest of the upstream stream.

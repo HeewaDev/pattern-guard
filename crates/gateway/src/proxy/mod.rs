@@ -33,11 +33,13 @@ use verify::verify;
 
 use crate::challenge::VERIFY_PATH;
 use crate::config::{BolaAction, LimitAction, Mode, OperationAction, RuleAction};
+use crate::hardening::exploit::{Seen, Watch};
 use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
 use crate::observability::discovery;
 use crate::policy::browser::made_for_a_page;
 use crate::policy::path::PathView;
+use crate::policy::sessions::{Evidence, Stage, recon_path};
 use crate::state::{Compiled, State};
 use crate::util::header_str;
 
@@ -104,8 +106,19 @@ pub async fn handle(
     // as used, so an operation only a partner calls is no zombie.
     if any_contains(&c.allow, ip) {
         let method = parts.method.clone();
-        let (resp, status, _) =
-            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false).await;
+        let (resp, status, _) = forward(
+            &state,
+            &c,
+            parts,
+            body,
+            peer.ip(),
+            ip,
+            &id,
+            None,
+            false,
+            None,
+        )
+        .await;
         discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
         return Ok(resp);
     }
@@ -115,8 +128,19 @@ pub async fn handle(
     let rule = c.rules.evaluate(ip, &parts, country);
     if matches!(rule.terminal, Some((RuleAction::Allow, _))) {
         let method = parts.method.clone();
-        let (resp, status, _) =
-            forward(&state, &c, parts, body, peer.ip(), ip, &id, None, false).await;
+        let (resp, status, _) = forward(
+            &state,
+            &c,
+            parts,
+            body,
+            peer.ip(),
+            ip,
+            &id,
+            None,
+            false,
+            None,
+        )
+        .await;
         discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
         return Ok(resp);
     }
@@ -213,6 +237,8 @@ pub async fn handle(
     let mut near = (nd.enabled && c.cfg.waf.enabled && payload).then(|| {
         (state.learned.near_duplicates).matcher(nd, c.cfg.waf.block_score, ip, Instant::now())
     });
+    // every value's score, also below `log_score`: what `[exploit_detection]` reads
+    let mut seen = Seen::default();
     let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
         let headers: Vec<(String, String)> = parts
             .headers
@@ -232,13 +258,21 @@ pub async fn handle(
             body: &body,
         };
         let (waf, limits) = (&state.runtime.waf, c.cfg.waf.inspect_limits());
-        match near.as_mut() {
-            Some(m) => waf.inspect_observed(&req, limits, &mut |v| {
-                if !excluded(v.location) {
-                    m.observe(v)
+        let exploit = c.exploit.is_some();
+        if near.is_some() || exploit {
+            waf.inspect_observed(&req, limits, &mut |v| {
+                if excluded(v.location) {
+                    return;
                 }
-            }),
-            None => waf.inspect_with(&req, limits),
+                if let Some(m) = near.as_mut() {
+                    m.observe(v);
+                }
+                if exploit {
+                    seen.observe(v);
+                }
+            })
+        } else {
+            waf.inspect_with(&req, limits)
         }
         .findings
         .into_iter()
@@ -389,6 +423,26 @@ pub async fn handle(
         };
         verdict.raise(Signal::new(a, Layer::Reputation, m.reason));
     }
+    // `[sessions]`: an account a decision blocked, from any address
+    let sessions = &state.learned.sessions;
+    let scfg = &c.cfg.sessions;
+    let skeys = (scfg.enabled).then(|| sessions.keys(ip, user.map(|u| u.hash), &parts.headers));
+    if let Some(why) = skeys.and_then(|k| sessions.blocked(scfg, k, Instant::now())) {
+        state
+            .runtime
+            .metrics
+            .session_account_blocks
+            .fetch_add(1, Relaxed);
+        verdict.raise(Signal::new(
+            Action::Block,
+            Layer::Session,
+            format!("session:account blocked after {why}"),
+        ));
+    }
+    let waf_block = (findings.iter())
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .filter(|t| t.score >= c.cfg.waf.block_score)
+        .map(|t| t.class.as_str());
     if let Some(top) = findings.iter().max_by(|a, b| a.score.total_cmp(&b.score)) {
         if top.score >= c.cfg.waf.block_score {
             verdict.raise(Signal::new(
@@ -403,6 +457,8 @@ pub async fn handle(
             ));
         }
     }
+    let had_blocks = near.as_ref().is_some_and(|m| m.had_blocks());
+    let near_hit = near.as_ref().is_some_and(|m| m.hit().is_some());
     if let Some(m) = near {
         crate::policy::near_duplicate::apply(&state, &c, &mut verdict, m, ip);
     }
@@ -428,9 +484,47 @@ pub async fn handle(
         };
         verdict.raise(Signal::new(a, Layer::Bola, hit.reason()));
     }
+    // `[sessions]`: what this request shows of an attack's stages; a session that went
+    // through `block_after` of them in order is decided here (blocking this request)
+    let session_block =
+        scfg.action == crate::config::LeakAction::Block && c.cfg.mode == Mode::Prevent;
+    let block_for =
+        (session_block && scfg.block_accounts).then(|| Duration::from_secs(c.cfg.bans.ban_secs));
+    let mut session_logged = false;
+    if let Some(k) = skeys {
+        let mut e = Evidence::default();
+        if recon_path(parts.uri.path()) {
+            e.saw(Stage::Recon, "recon_path");
+        }
+        if decoy.touch.is_some() || decoy.logged.is_some() {
+            e.saw(Stage::Recon, "decoy");
+        }
+        if trap.is_some() {
+            e.saw(Stage::Recon, "trap");
+        }
+        if !findings.is_empty() {
+            e.saw(Stage::Probe, "waf");
+        }
+        if violation.is_some() {
+            e.saw(Stage::Probe, "protocol");
+        }
+        if bola_hit.is_some() {
+            e.saw(Stage::Probe, "bola");
+        }
+        if near_hit {
+            e.saw(Stage::Mutation, "near_duplicate");
+        }
+        e.waf_block = waf_block;
+        if let Some(d) = sessions.record(scfg, k, &e, block_for, Instant::now()) {
+            session_logged = true;
+            decided_session(&state, &c, &mut verdict, ip, &d.reason, session_block);
+        }
+    }
     if !c.cfg.challenge.enabled {
         verdict.challenge_disabled();
     }
+    // what another layer suspected, before a clearance lifts it (an exploit probe)
+    let suspected = (verdict.action() >= Action::Challenge).then(|| verdict.layer());
     if matches!(verdict.action(), Action::Challenge | Action::Delay)
         && c.challenger
             .has_clearance(ip, header_str(&parts.headers, "cookie"))
@@ -587,7 +681,49 @@ pub async fn handle(
         }
     }
 
-    let (resp, status, leak) = forward(
+    let watch = (c.exploit.as_ref())
+        .filter(|x| !x.excluded(parts.uri.path()))
+        .map(|x| {
+            let probe = match (&seen.top, suspected) {
+                (Some((s, class, at)), _) if *s >= x.cfg.probe_score => {
+                    Some(format!("waf {} at {at} score {s:.1}", class.as_str()))
+                }
+                (_, Some(l)) => Some(format!("{} suspected it", l.as_str())),
+                _ if had_blocks => Some("client had a WAF block".to_string()),
+                _ => None,
+            };
+            // a delay (a new client the engine is unsure of) is no suspicion of an attack
+            let learn = probe.is_none()
+                && action <= Action::Delay
+                && findings.is_empty()
+                && violation.is_none();
+            let route = (state.learned.inventory).route_of(
+                parts.method.as_str(),
+                parts.uri.path(),
+                c.api_spec.as_deref(),
+            );
+            let mut mentions = seen.mentions;
+            let mut weak = None;
+            if probe.is_none() {
+                weak = type_violation(&state, &route, &parts, &body, x.cfg.min_samples);
+                if weak.is_some() {
+                    mentions |= crate::hardening::exploit::mention::TYPE;
+                } else if mentions & crate::hardening::exploit::mention::QUERY != 0 {
+                    weak = Some("sql traces".to_string());
+                }
+            }
+            // a value with SQL traces (any score), or of another type than its parameter's,
+            // is no clean answer to learn from either
+            let learn = learn && mentions & crate::hardening::exploit::mention::WEAK == 0;
+            Watch {
+                route,
+                probe,
+                weak,
+                learn,
+                mentions,
+            }
+        });
+    let (resp, status, flag) = forward(
         &state,
         &c,
         parts.clone_head(),
@@ -597,19 +733,50 @@ pub async fn handle(
         &id,
         Some(&assessment),
         violation.is_none(),
+        watch.as_ref(),
     )
     .await;
     op_ticket.complete(status);
     let resp = bola_ticket.settle(&state, &parts.method, status, resp);
     state.learned.guard.observe_response(&event, status);
     discover(status, false);
-    if let Some((signature, blocked)) = leak {
-        let mut leak_reasons = verdict.reasons().to_vec();
-        leak_reasons.push(format!("data_leak:{signature}"));
+    // `[sessions]`: what the answer showed (a missing path, an exploit, another user's
+    // object read); a decision now bans for the requests to come
+    let mut reasons = verdict.reasons().to_vec();
+    if let Some(k) = skeys {
+        let mut e = Evidence::default();
+        if status == 404 {
+            e.not_found = Some(parts.uri.path().to_string());
+        }
+        if flag.as_ref().is_some_and(|f| f.layer == Layer::Exploit) {
+            e.saw(Stage::Exploit, "exploit");
+        }
+        if bola_hit.is_some() && (200..300).contains(&status) {
+            e.saw(Stage::Exploit, "bola_read");
+        }
+        if let Some(d) = sessions.record(scfg, k, &e, block_for, Instant::now()) {
+            session_logged = true;
+            let mut after = Verdict::default();
+            decided_session(&state, &c, &mut after, ip, &d.reason, session_block);
+            reasons.extend(after.reasons().iter().cloned());
+        }
+    }
+    if let Some(f) = flag {
+        let mut leak_reasons = reasons;
+        leak_reasons.push(f.reason.clone());
+        // an answer that shows an exploit worked: the client is banned (prevent mode,
+        // `action = "block"`), as for near-duplicates
+        if f.layer == Layer::Exploit && f.blocked {
+            if let Some(d) =
+                (c.bans).ban_offender(&state.learned.offenders, ip, &state.learned.intel, f.reason)
+            {
+                leak_reasons.push(format!("banned for {}s", d.as_secs()));
+            }
+        }
         let ctx = LogCtx {
             reasons: &leak_reasons,
-            action: if blocked { Action::Block } else { action },
-            layer: if blocked { Layer::DataLeak } else { layer },
+            action: if f.blocked { Action::Block } else { action },
+            layer: if f.blocked { f.layer } else { layer },
             ..ctx
         };
         log_decision(&state, &parts, &ctx, status);
@@ -619,11 +786,80 @@ pub async fn handle(
         || decoy.logged.is_some()
         || trap_logged.is_some()
         || bola_hit.is_some()
+        || session_logged
         || c.cfg.log.include_allowed
     {
+        let ctx = LogCtx {
+            reasons: &reasons,
+            ..ctx
+        };
         log_decision(&state, &parts, &ctx, status);
     }
     Ok(resp)
+}
+
+/// The first parameter of the request whose value is of another type than its usual one
+/// on this route (or on the `GET` of its template: an application that reads
+/// `$_REQUEST` answers a `POST` like the `GET`), as `query:id is integer, got string`.
+fn type_violation(
+    state: &State,
+    route: &str,
+    parts: &hyper::http::request::Parts,
+    body: &[u8],
+    min_seen: u32,
+) -> Option<String> {
+    use crate::observability::inventory::ValueType;
+    let inv = &state.learned.inventory;
+    let get = route.split_once(' ').map(|(_, t)| format!("GET {t}"));
+    let params = crate::observability::discovery::request_params(parts, body, 64 * 1024);
+    params.iter().find_map(|(key, t)| {
+        let name = key.split_once(':').map_or(key.as_str(), |(_, n)| n);
+        let usual = inv
+            .usual_type(route, name, u64::from(min_seen))
+            .or_else(|| {
+                get.as_deref()
+                    .and_then(|g| inv.usual_type(g, name, u64::from(min_seen)))
+            })?;
+        let strict = matches!(
+            usual,
+            ValueType::Integer
+                | ValueType::Number
+                | ValueType::Boolean
+                | ValueType::Uuid
+                | ValueType::Date
+                | ValueType::DateTime
+                | ValueType::Email
+        );
+        // an integer is a number too; a JSON client may quote a number
+        let fits = *t == usual
+            || (usual == ValueType::Number && *t == ValueType::Integer)
+            || *t == ValueType::Null;
+        (strict && !fits).then(|| format!("{key} is {}, got {}", usual.as_str(), t.as_str()))
+    })
+}
+
+/// A `[sessions]` decision: raised on `verdict` (a block in prevent mode with `action =
+/// "block"`, which also bans the client through `[bans]`; otherwise logged).
+fn decided_session(
+    state: &State,
+    c: &Compiled,
+    verdict: &mut Verdict,
+    ip: std::net::IpAddr,
+    reason: &str,
+    block: bool,
+) {
+    state.runtime.metrics.session_decided.fetch_add(1, Relaxed);
+    let why = format!("session:{reason}");
+    if !block {
+        verdict.raise(Signal::new(Action::Allow, Layer::Session, why));
+        verdict.note("session: would block");
+        return;
+    }
+    verdict.raise(Signal::new(Action::Block, Layer::Session, why.clone()));
+    if let Some(d) = (c.bans).ban_offender(&state.learned.offenders, ip, &state.learned.intel, why)
+    {
+        verdict.note(format!("banned for {}s", d.as_secs()));
+    }
 }
 
 #[cfg(test)]

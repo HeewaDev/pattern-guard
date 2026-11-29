@@ -4,6 +4,7 @@
 
 pub mod classify;
 pub mod decoys;
+pub mod exploit;
 pub mod headers;
 pub mod leaks;
 pub mod origin_auth;

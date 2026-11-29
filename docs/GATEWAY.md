@@ -146,8 +146,10 @@ severe layer wins (Block > Challenge > Delay > Allow). The deciding layer appear
 `layer` in the decision log and in `pattern_guard_blocked_total{layer=...}`:
 `deny_list`, `rule`, `geo`, `protocol`, `trap`, `rate_limit`, `operation`, `reputation`,
 `waf`, `behaviour`, `data_leak`, `bola` (new in this release, with
-[BOLA detection](#bola-detection)). Enforced blocks from any layer except `reputation`,
-`trap` and `bola` count towards automatic bans.
+[BOLA detection](#bola-detection)), `exploit` (new in this release, with
+[exploit-success detection](#exploit-success-detection)), `session` (new in this release,
+with [session-sequence scoring](#session-sequence-scoring)). Enforced blocks from any layer except `reputation`,
+`trap`, `bola` and `session` count towards automatic bans.
 
 ## Client IP
 
@@ -943,6 +945,123 @@ In prevent mode with `action = "block"`, the response is replaced by a generic 5
 otherwise it is passed through and logged (layer `data_leak`). Responses larger than
 `max_bytes` are inspected at the start and the rest is streamed unchanged.
 
+## Exploit-success detection
+
+An attacker, or an agent, iterates until a payload works, and the WAF misses the one that
+does. The answer shows it worked. `[exploit_detection]` (off by default, `action = "log"`
+when on) reads the answers `[response_inspection]` buffers (it needs it enabled; with
+`response_inspection.action = "log"` leaks are still only logged) and flags two kinds of
+answers, layer `exploit`, reason `exploit:<kind> on <METHOD /template> (…)`:
+
+* **Exploit output** to a request that asked for it: `/etc/passwd` lines (`unix_passwd`),
+  a process environment (`proc_environ`), `win.ini` (`win_ini`), the output of `id`
+  (`id_output`) or `uname -a` (`uname_output`). "Asked for it": a value of the request
+  names the file (`passwd`, `/etc/`, `environ`, `/proc/`, `win.ini`), or the WAF found
+  command-injection traces in one (any score, even far below `log_score`). A tutorial page
+  that shows a passwd line is read by requests that don't, so it passes.
+* **A probe's answer far from the route's normal.** A request is a *probe* when the WAF
+  scored one of its values at least `probe_score` (default 4, its log level) without
+  blocking it, when another layer challenged it and it passed with a clearance (an agent
+  that solves proof-of-work), or when its client had a WAF block within
+  `waf.near_duplicate.window_secs` (needs `[waf.near_duplicate]`, on by default). A
+  request with SQL or NoSQL traces in a value, at any score (`1 OR 1 IN (1)` scores 2), is
+  a weak probe: compared too, with twice the margin for records. So is a value of
+  another type than its parameter's usual one, as the API inventory learned it from
+  clean requests (at least `min_samples`, 95 % of one type): `1 OR 1 LIKE 1`, which the
+  WAF sees nothing in, sent where `id` was always an integer. A broken link with a text
+  id is a weak probe too, but its answer ("no such item") lists no more than usual. Its answer is compared
+  with the last 16 clean answers of the same path template (`/products`, `/api/orders/{n}`,
+  whatever the method: an application that reads `$_REQUEST` answers a `POST` of JSON
+  like the `GET`), once there are `min_samples` (5):
+  * `records`: `extra_records` (3) more records than the most the route returned, and
+    1.5 times as many (`<tr>`, `<li>`, JSON objects: a tautology or `UNION` that lists the
+    table, another customer's data);
+  * `size`: `size_factor` (3) times the largest clean answer and 1 KiB more (sizes of
+    unbuffered answers from `Content-Length`);
+  * `server_error`: a 5xx where the route's clean answers had none;
+  * `slow`: `slow_secs` (2 s) later than the slowest clean answer and three times as late
+    (a time-based injection: `SLEEP(5)`).
+
+Only clean requests teach a route: no WAF finding, nothing challenged, allowed, from a
+client without WAF blocks. Probes never do, so an attacker can't make its dump the normal.
+
+In prevent mode with `action = "block"` the answer is replaced by the generic 500 page of
+data-leak blocking (it looks like the application failing, not like a block: no signal to
+iterate on) and the client is banned through `[bans]` (`ban_secs`, escalation). Detect
+mode and `action = "log"` only log. `exclude_paths` (prefixes) are never checked, e.g. an
+admin console that shows system files. Metrics
+`pattern_guard_exploit_successes_total{kind="output|records|size|server_error|slow"}` and
+`pattern_guard_exploit_answers_replaced_total`.
+
+```toml
+[response_inspection]
+enabled = true
+
+[exploit_detection]
+enabled = true
+action = "log"       # "block": replace the answer (prevent mode) and ban the client
+probe_score = 4.0    # a WAF score that makes a request a probe (below waf.block_score)
+min_samples = 5      # clean answers of a route before probes are compared with them
+extra_records = 3    # more records than the route's most (and 1.5x): flagged
+size_factor = 3.0    # times the largest clean answer (and 1 KiB more): flagged
+slow_secs = 2.0      # later than the slowest clean answer (and 3x): flagged
+max_routes = 10000   # routes remembered (LRU)
+exclude_paths = []   # path prefixes never checked
+```
+
+The answers to a probe, or to a request that asked for a file or a command's output,
+are read whatever their type (a traversal's `/etc/passwd` comes as a download), up to
+`response_inspection.max_bytes`.
+
+What it doesn't see: an exploit whose answer looks like any other (blind injection
+without a delay, a write that returns 200), answers it doesn't buffer (compressed,
+binary, or past `max_bytes`: only `Content-Length`, the status and the delay), and probes
+on a route with fewer than `min_samples` clean answers (a new route, or one only
+attackers use).
+
+## Session-sequence scoring
+
+One request rarely shows an attack; the order of many does. `[sessions]` (off by default,
+`action = "log"` when on) scores what a client does through the stages of an attack:
+
+| Stage | What counts |
+|---|---|
+| recon | paths that map an application: `robots.txt`, `sitemap.xml`, `swagger` / `api-docs` / `openapi*`, `.git`, `.env`, `server-status`, `actuator`, `phpinfo`; a decoy or trap touch; the third distinct path answered 404 |
+| probe | a WAF finding (at `log_score` or above), a `[protocol]` violation, a `[bola]` signal |
+| mutation | a near-duplicate of a blocked payload that is still suspicious; WAF blocks in two attack classes, or three WAF blocks |
+| exploit | an `[exploit_detection]` detection; a `[bola]` signal on a 2xx answer (another user's object was read) |
+
+A session is kept per client IP and, when the request carries one, per **account**: the
+verified user of `[identity]`, else a keyed hash of the `Authorization` or `X-Api-Key`
+value. An agent that rotates its address but keeps its token is one session. When a
+session reaches `block_after` (3) stages in order within `window_secs` (a stage may be
+skipped; a stage counts after another when it was seen after that one was first seen),
+it is decided, once per window:
+
+* prevent mode, `action = "block"`: the request is blocked (layer `session`, reason
+  `session:recon>probe>mutation (robots.txt, waf, near_duplicate)`), the IP banned
+  through `[bans]` (`ban_secs`, escalation), and with `block_accounts` (default) the
+  account blocked from every address for `bans.ban_secs` (`session:account blocked
+  after …`). A decision on the answer (a 404, an exploit) bans for the requests that
+  follow.
+* detect mode, or `action = "log"`: the decision is logged (`session: would block`).
+
+A person rarely gets there: a false positive is a probe, editing it is no mutation (only
+a near-duplicate the WAF still finds suspicious is), and recon paths are what crawlers,
+scanners and agents fetch, not browsers. A developer who reads the API docs, then sends
+payloads in two attack classes, does: run security tests from an `allow` address.
+Metrics `pattern_guard_sessions_decided_total`, `pattern_guard_session_account_blocks_total`.
+
+```toml
+[sessions]
+enabled = true
+action = "log"         # "block": block, ban the IP, block the account (prevent mode)
+block_after = 3        # stages reached in order that decide (2–4)
+window_secs = 600      # how long a stage counts
+block_accounts = true  # with "block": the account too, from every address, for bans.ban_secs
+max_sessions = 100000  # sessions remembered (LRU)
+```
+
 ## API discovery
 
 The gateway keeps an inventory of your API as its traffic shows it, compares it with the
@@ -1628,6 +1747,8 @@ attacker-sized value:
 | `[bola]` owned objects per user | `bola.max_users` users (default 20 000, least recently active evicted) | two Bloom filters of `max_ids_per_user` (512) hashed ids, 1 KiB each (the second only once the first is full); one answer adds at most 256 |
 | `[bola]` windows per user and endpoint, sharers per object | `bola.max_users` windows; 100 000 objects | ~0.6 KiB per window, ~1.1 KiB with the last 32 unowned numeric ids (as block hashes); ~60 bytes per object (at most 4 users each, hashed) |
 | `[bola]` answers being read for ids | 64 MiB in total, `bola.max_response_bytes` each | the answer's bytes so far; past the total an answer is read only as far as it got (`pattern_guard_bola_unread_responses_total`) |
+| Sessions (`[sessions]`) | `max_sessions` (default 100 000; least recently used evicted) | ~150 bytes keyed by a 64-bit hash of the IP or account; stage times, counts and three hashed 404 paths, no path, value or token |
+| Clean answers per route (`[exploit_detection]`) | `max_routes` (default 10 000; least recently used evicted) | the last 16 sizes, record counts and latencies, keyed by a 64-bit hash of the route: ~200 bytes, nothing of the answers |
 | Near-duplicates of blocked payloads (`[waf.near_duplicate]`) | `max_clients` (default 10 000; least recently used evicted), only clients with a WAF block | at most `remember` (8) fingerprints of 32 × 4 bytes, `ban_after` 64-bit hashes and the last value of 2 parameters (≤ 256 bytes each, to recognise typing): ~2 KiB |
 | Decision-log queue (lines waiting for the disk) | 10 000 lines and `limits.decision_log_queue_bytes` (default 16 MiB, minimum 64 KiB) | one line, a few KiB at most (see below) |
 
