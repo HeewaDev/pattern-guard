@@ -256,3 +256,96 @@ block_secs = 3600
   feature layout still gets the bans and the clearance key back.
 - Read [CHANGELOG.md](../CHANGELOG.md) for breaking config changes.
 - Run `--check` before restarting or reloading.
+
+## 8. Shadow deployment on a live site (detect mode first)
+
+The first weeks in front of a real application: the gateway inspects, scores and logs
+everything and blocks nothing, so a false positive costs a log line, not a customer.
+This is how a real false-block rate gets measured before anything is enforced.
+
+**Before you start**
+
+- **Hosting.** The gateway has to sit in the request path: a VPS, a container host or
+  Kubernetes works. A serverless platform (Vercel, Netlify, …) doesn't let you put a
+  proxy in front of the app; put it behind a CDN with the gateway on a server instead,
+  or don't use it there.
+- **WebSockets** aren't passed through yet. Route their paths (`/socket.io/`, `/ws`, …)
+  from the TLS terminator straight to the app, everything else through the gateway.
+- **Uploads.** Raise `max_body_bytes` (default 10 MiB) to your largest legitimate body;
+  bigger bodies are refused with 413 even in detect mode.
+- **Long requests.** `upstream_timeout_secs` (default 30) must exceed your slowest
+  endpoint (reports, exports).
+- Keep the app reachable directly from the TLS terminator for the rollback (below);
+  firewall it to the gateway only once you enforce.
+
+**Config** (start from [deploy/docker/gateway.toml](../deploy/docker/gateway.toml) or
+the example in section 1):
+
+```toml
+listen = "0.0.0.0:8080"
+upstream = "http://app:3000"          # your application
+mode = "detect"                       # log only
+admin_listen = "127.0.0.1:9901"       # private: no authentication
+max_body_bytes = 10485760             # your largest legitimate upload
+upstream_timeout_secs = 30            # above your slowest endpoint
+
+[client_ip]
+trusted_proxies = ["127.0.0.1"]       # the TLS terminator's address(es) only
+
+[challenge]
+secret = "<openssl rand -hex 32>"     # the same on every instance
+
+[log]
+decisions = "/var/log/pattern-guard/decisions.jsonl"
+
+[persistence]
+path = "/var/lib/pattern-guard/state.json"
+
+# answer-side checks, logged only
+[response_inspection]
+enabled = true
+action = "log"
+
+[exploit_detection]
+enabled = true
+action = "log"
+
+[sessions]
+enabled = true
+action = "log"
+
+# [deception] stays off at first: it adds decoys to your pages (invisible, but it
+# changes the HTML your app sends). Turn it on once the logs look clean.
+```
+
+Run `pattern-guard-gateway --config gateway.toml --check`, start it, then point the TLS
+terminator at it (section 2).
+
+**Check it works**
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://your.site/                      # 200, through the gateway
+curl -s -o /dev/null -w '%{http_code}\n' "https://your.site/?q=1'%20OR%201=1--"   # still 200 (detect)
+tail -n 1 /var/log/pattern-guard/decisions.jsonl | jq '.pattern_guard | {action, layer, enforced, reasons}'
+curl -s 127.0.0.1:9901/metrics | grep -E 'pattern_guard_requests_total|would_mitigate'
+```
+
+The second request appears as `"action": "block", "enforced": false` (layer `waf`).
+
+**Rollback** is one line in the TLS terminator: point it back at the app
+(`reverse_proxy 127.0.0.1:3000`, `proxy_pass http://127.0.0.1:3000;`) and reload it.
+
+**Every week**
+
+- Review what would have been blocked, by layer, and the clients and routes behind it
+  ([OPERATIONS.md](OPERATIONS.md): the `jq` commands, and "Fixing a false positive"):
+  every would-be block of a real user is a false positive to fix (an exclusion, a
+  trusted actor, a raised threshold) before anything is enforced.
+- The false-block rate: would-be blocks of legitimate requests over all requests. The
+  1.0 target is at most 0.05 %.
+- Keep the decision log (rotate it, `logrotate` with `copytruncate`) and the metrics.
+
+**Moving to prevent mode**, once a week of logs has no false positive left in a layer:
+set `mode = "prevent"` with the answer-side layers still at `log`, then switch them to
+`block` one at a time (`[exploit_detection]`, then `[sessions]`), a week apart, watching
+the same review. Firewall the app to the gateway only at that point.
