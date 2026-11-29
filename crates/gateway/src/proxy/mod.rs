@@ -6,6 +6,7 @@ mod client_ip;
 mod decision_log;
 mod forward;
 mod responses;
+mod tunnel;
 mod verdict;
 mod verify;
 
@@ -78,7 +79,11 @@ pub async fn handle(
         crate::util::now_secs(),
         state.runtime.req_counter.fetch_add(1, Relaxed)
     );
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    // a WebSocket handshake: its connection, should `[websocket]` tunnel it
+    let on_upgrade = tunnel::is_websocket(&parts)
+        .then(|| parts.extensions.remove::<hyper::upgrade::OnUpgrade>())
+        .flatten();
     let ip = client_ip(&c, peer.ip(), &parts.headers);
 
     if parts.uri.path() == VERIFY_PATH {
@@ -96,6 +101,26 @@ pub async fn handle(
     let c = state.compiled();
     let ip = client_ip(&c, peer.ip(), &parts.headers);
 
+    // `[websocket]`: an allowed upgrade is tunnelled once forwarded; at `max_tunnels`, 503
+    let ws = &c.cfg.websocket;
+    let mut upgrade = match on_upgrade {
+        Some(on) if ws.enabled && tunnel::allowed(ws, parts.uri.path()) => {
+            let metrics = &state.runtime.metrics;
+            if metrics.websocket_open.load(Relaxed) >= ws.max_tunnels as u64 {
+                metrics.websocket_refused.fetch_add(1, Relaxed);
+                return Ok(respond(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "text/plain",
+                    "too many WebSocket connections",
+                ));
+            }
+            Some(tunnel::Upgrade {
+                on,
+                state: state.clone(),
+            })
+        }
+        _ => None,
+    };
     let path_q = parts
         .uri
         .path_and_query()
@@ -117,6 +142,7 @@ pub async fn handle(
             None,
             false,
             None,
+            upgrade.take(),
         )
         .await;
         discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
@@ -139,6 +165,7 @@ pub async fn handle(
             None,
             false,
             None,
+            upgrade.take(),
         )
         .await;
         discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
@@ -743,6 +770,7 @@ pub async fn handle(
         Some(&assessment),
         violation.is_none(),
         watch.as_ref(),
+        upgrade.take(),
     )
     .await;
     op_ticket.complete(status);

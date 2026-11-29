@@ -1479,6 +1479,34 @@ Per-client and not per payload: a client that rotates its address with every req
 (residential proxies) is not caught by this; the rate of WAF blocks across clients is
 what shows that.
 
+## WebSockets
+
+`[websocket]` (off by default) passes WebSocket upgrades through. The handshake (`GET`
+with `Upgrade: websocket`) goes through the whole decision like any request: its URL,
+headers and cookies are inspected, the behavioural engine, bans and `[sessions]` see it,
+and a blocked one never reaches the app. When it is allowed and the app answers 101, the
+gateway joins the client's connection and its own to the app and copies the bytes both
+ways until either side closes. Frames are not inspected; a browser's handshake carries
+its cookies, so a clearance cookie lifts a challenge as for any page.
+
+* `paths`: prefixes that may upgrade (empty: any path). A handshake elsewhere reaches the
+  app as a plain request, without the upgrade headers.
+* `max_tunnels` (10 000): tunnels open at once; a further upgrade gets 503. Each holds
+  the client's connection (`limits.max_connections_per_ip` applies) and one connection to
+  the app; tunnels are cut when the gateway stops.
+* Metrics: `pattern_guard_websocket_tunnels` (open), and
+  `pattern_guard_websocket_upgrades_total{result="tunnelled|refused"}`.
+
+Off, a handshake reaches the app as a plain `GET` without the upgrade headers (most
+servers answer 400 or 426), as before.
+
+```toml
+[websocket]
+enabled = true
+paths = ["/ws", "/socket.io/"]   # empty: any path
+max_tunnels = 10000
+```
+
 ## Connection-level protection
 
 * `limits.max_connections_per_ip`: concurrent connections per client IP (trusted proxies exempt).
@@ -1750,6 +1778,7 @@ attacker-sized value:
 | `[bola]` owned objects per user | `bola.max_users` users (default 20 000, least recently active evicted) | two Bloom filters of `max_ids_per_user` (512) hashed ids, 1 KiB each (the second only once the first is full); one answer adds at most 256 |
 | `[bola]` windows per user and endpoint, sharers per object | `bola.max_users` windows; 100 000 objects | ~0.6 KiB per window, ~1.1 KiB with the last 32 unowned numeric ids (as block hashes); ~60 bytes per object (at most 4 users each, hashed) |
 | `[bola]` answers being read for ids | 64 MiB in total, `bola.max_response_bytes` each | the answer's bytes so far; past the total an answer is read only as far as it got (`pattern_guard_bola_unread_responses_total`) |
+| WebSocket tunnels (`[websocket]`) | `max_tunnels` (default 10 000) open at once; more get 503 | the client's connection and one to the app, with their buffers (8 KiB each way) |
 | Sessions (`[sessions]`) | `max_sessions` (default 100 000; least recently used evicted) | ~150 bytes keyed by a 64-bit hash of the IP or account; stage times, counts and three hashed 404 paths, no path, value or token |
 | Clean answers per route (`[exploit_detection]`) | `max_routes` (default 10 000; least recently used evicted) | the last 16 sizes, record counts and latencies, keyed by a 64-bit hash of the route: ~200 bytes, nothing of the answers |
 | Near-duplicates of blocked payloads (`[waf.near_duplicate]`) | `max_clients` (default 10 000; least recently used evicted), only clients with a WAF block | at most `remember` (8) fingerprints of 32 × 4 bytes, `ban_after` 64-bit hashes and the last value of 2 parameters (≤ 256 bytes each, to recognise typing): ~2 KiB |
@@ -1782,7 +1811,8 @@ linear scan; keep CrowdSec range decisions to a few thousand.
 
 ## Limits of this version
 
-* HTTP/1.1 only towards clients and upstream; no WebSocket upgrade passthrough yet.
+* HTTP/1.1 only towards clients and upstream; WebSocket upgrades only with `[websocket]`,
+  frames not inspected.
 * Request bodies are buffered (up to `max_body_bytes` each, `limits.max_buffered_body_bytes`
   in total) for inspection; responses are streamed.
 * CrowdSec local API over `http://` only (it normally runs on localhost).

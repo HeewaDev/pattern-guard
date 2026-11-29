@@ -154,6 +154,7 @@ async fn shadow(
             Some(assessment),
             false,
             None,
+            None,
         )
         .await;
         if matches!(status, 502 | 504) {

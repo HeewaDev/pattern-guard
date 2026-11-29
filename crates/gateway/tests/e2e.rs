@@ -5092,3 +5092,125 @@ async fn sessions_in_detect_mode_or_with_log_only_log() {
         );
     }
 }
+
+// ---- [websocket] ----
+
+/// An upstream that accepts a WebSocket upgrade on any path and echoes the bytes it
+/// gets; without the upgrade headers it answers 426.
+async fn start_ws_upstream() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            tokio::spawn(async move {
+                let svc = service_fn(|mut req: Request<hyper::body::Incoming>| async move {
+                    let upgrade = req
+                        .headers()
+                        .get("upgrade")
+                        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+                    if !upgrade {
+                        let mut r = Response::new(Full::new(Bytes::from("upgrade required")));
+                        *r.status_mut() = StatusCode::UPGRADE_REQUIRED;
+                        return Ok::<_, Infallible>(r);
+                    }
+                    let on = hyper::upgrade::on(&mut req);
+                    tokio::spawn(async move {
+                        if let Ok(io) = on.await {
+                            let mut io = TokioIo::new(io);
+                            let mut buf = [0u8; 64];
+                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                            while let Ok(n) = io.read(&mut buf).await {
+                                if n == 0 || io.write_all(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    let mut r = Response::new(Full::new(Bytes::new()));
+                    *r.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+                    r.headers_mut()
+                        .insert("connection", "upgrade".parse().unwrap());
+                    r.headers_mut()
+                        .insert("upgrade", "websocket".parse().unwrap());
+                    Ok(r)
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .with_upgrades()
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+/// A WebSocket handshake on a raw connection: the status line, and the stream to talk on.
+async fn ws_handshake(gw: SocketAddr, path: &str, ip: &str) -> (String, tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(gw).await.unwrap();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: shop.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         X-Forwarded-For: {ip}\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut b).await.unwrap() == 0 {
+            break;
+        }
+        head.push(b[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    (head.lines().next().unwrap_or("").to_string(), s)
+}
+
+#[tokio::test]
+async fn websocket_upgrades_are_judged_then_tunnelled() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let up = start_ws_upstream().await;
+    let gw = start_gateway_for(up, "[websocket]\nenabled = true\npaths = [\"/ws\"]\n").await;
+    // an allowed handshake: 101, then bytes both ways
+    let (status, mut s) = ws_handshake(gw.addr, "/ws/chat", "198.51.100.30").await;
+    assert!(status.contains("101"), "{status}");
+    s.write_all(b"hello through the gateway").await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"hello through the gateway");
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    assert!(
+        m.contains("pattern_guard_websocket_tunnels 1")
+            && m.contains("pattern_guard_websocket_upgrades_total{result=\"tunnelled\"} 1"),
+        "{m}"
+    );
+    drop(s);
+    // the handshake is inspected like any request
+    let (status, _) = ws_handshake(
+        gw.addr,
+        "/ws/chat?room=1%27%20UNION%20SELECT%20password%20FROM%20users--",
+        "198.51.100.31",
+    )
+    .await;
+    assert!(status.contains("403"), "{status}");
+    // a path not listed doesn't upgrade: the app answers the plain request
+    let (status, _) = ws_handshake(gw.addr, "/api/stream", "198.51.100.32").await;
+    assert!(status.contains("426"), "{status}");
+}
+
+#[tokio::test]
+async fn websocket_is_off_by_default_and_capped() {
+    let up = start_ws_upstream().await;
+    let gw = start_gateway_for(up, "").await;
+    let (status, _) = ws_handshake(gw.addr, "/ws", "198.51.100.40").await;
+    assert!(
+        status.contains("426"),
+        "not passed through by default: {status}"
+    );
+    let gw = start_gateway_for(up, "[websocket]\nenabled = true\nmax_tunnels = 1\n").await;
+    let (first, _keep) = ws_handshake(gw.addr, "/ws", "198.51.100.41").await;
+    assert!(first.contains("101"), "{first}");
+    let (second, _) = ws_handshake(gw.addr, "/ws", "198.51.100.42").await;
+    assert!(second.contains("503"), "max_tunnels: {second}");
+}

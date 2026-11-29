@@ -189,7 +189,7 @@ answer.
 | Monitor hosts itself | Wazuh does; the gateway enforces Wazuh's alerts |
 | Run a global threat-intel network of its own | Uses CrowdSec's community network |
 | CDN / caching | Different product category |
-| HTTP/2, HTTP/3, TLS, WebSockets | Terminate TLS and HTTP/2/3 in front of it (nginx, Caddy, a CDN); WebSocket upgrades aren't passed through yet: route those paths straight to the app |
+| HTTP/2, HTTP/3, TLS | Terminate TLS and HTTP/2/3 in front of it (nginx, Caddy, a CDN). WebSockets pass through with `[websocket]` (the handshake is judged, frames are not inspected) |
 
 ## Layout
 

@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **WebSocket passthrough** (`[websocket]`, off by default): an `Upgrade: websocket`
+  handshake is judged like any request (WAF on its URL, headers and cookies, behaviour,
+  bans, sessions); allowed and answered 101 by the app, the client's connection and the
+  gateway's to the app are joined (frames not inspected). `paths` (prefixes, empty: any),
+  `max_tunnels` (10 000; more get 503). Metrics `pattern_guard_websocket_tunnels` and
+  `pattern_guard_websocket_upgrades_total{result}`. Off, a handshake reaches the app as a
+  plain request, as before.
+
 - **`pattern-guard replay` reports per layer**: the WAF now runs on each log line too
   (method, path and query, User-Agent; `--no-waf` replays the engine alone), and the
   report says what the behavioural engine, the WAF and either would stop, false positives

@@ -43,7 +43,7 @@ re-verified line by line.
 | 1.13 | CrowdSec integration | Community | ✅ (as bouncer) · ⬜ push our decisions to CrowdSec (`POST /v1/alerts`) | |
 | 1.14 | Rate limiting | (docs; edition unverified) | ✅ per-route token buckets keyed by IP, IP+route or API-key header (`[[rate_limits]]`, 429 + Retry-After) · adaptive surge detection · per-IP connection cap | |
 | 1.15 | File upload security | Enterprise (third-party listings; unverified) | 🧪 multipart parsed per part; server scripts, double extensions, config / session / restricted files, NUL and traversal in names, PHP hidden in binary files (`crates/waf/src/multipart.rs`) · ⬜ magic-byte vs extension check, per-path size limits, ClamAV hook | |
-| 1.16 | Deploy as NGINX / Kong / APISIX / Envoy / Istio attachment | Community | ✅ standalone reverse proxy (`gateway/`) · ⬜ nginx `auth_request` / Envoy `ext_authz` decision endpoint · ⬜ WebSocket passthrough · ⬜ HTTP/2 | |
+| 1.16 | Deploy as NGINX / Kong / APISIX / Envoy / Istio attachment | Community | ✅ standalone reverse proxy (`gateway/`) · ⬜ nginx `auth_request` / Envoy `ext_authz` decision endpoint · 🧪 WebSocket passthrough (`[websocket]`) · ⬜ HTTP/2 | |
 | 1.17 | Kubernetes ingress / Helm | Community | ⬜ | Container image + Helm chart |
 | 1.18 | Docker / Linux installer | Community | ✅ `Dockerfile` (non-root, ~125 MB), `deploy/docker/compose.yml`, hardened `deploy/systemd/` unit | |
 | 1.19 | Gateway VM for AWS / Azure / VMware | Enterprise | ⬜ | Later: image build scripts |
@@ -133,7 +133,7 @@ re-verified line by line.
 | 2c.13 | Tor / anonymiser / DNSBL blocking | open-appsec Enterprise, BunkerWeb | ⬜ |
 | 2c.14 | Path-level authentication (basic auth / OIDC) | BunkerWeb, SafeLine | ⬜ |
 | 2c.15 | Per-path body limits, upload filtering | SafeLine, open-appsec | 🧪 global `max_body_bytes` · ⬜ per path, file-type checks |
-| 2c.16 | WebSocket, HTTP/2, TLS termination, caching, compression | BunkerWeb, SafeLine (nginx-based) | ⬜ (TLS via a front proxy today) |
+| 2c.16 | WebSocket, HTTP/2, TLS termination, caching, compression | BunkerWeb, SafeLine (nginx-based) | 🧪 WebSocket passthrough (`[websocket]`: the handshake judged like any request, then tunnelled; frames not inspected; `paths`, `max_tunnels`; e2e-tested) · ⬜ HTTP/2, TLS (via a front proxy today), caching, compression |
 | 2c.17 | Hot reload of config without dropping connections | all of the above | ✅ `SIGHUP` / `systemctl reload`: the whole config and the engine model are validated before the swap, a request is judged on the config current when its body has arrived, learned state is kept; restart-only keys in GATEWAY.md |
 | 2c.21 | Graceful shutdown: stop accepting, drain requests in progress, flush logs | nginx (`quit`), HAProxy (soft stop), Envoy (drain) | ✅ SIGTERM / SIGINT, `limits.shutdown_grace_secs` (`crates/gateway/src/shutdown.rs`, e2e-tested) |
 | 2c.27 | Origin authentication: secret header to the upstream, so direct requests that bypass the gateway can be refused | Cloudflare (authenticated origin pulls), AWS CloudFront (custom origin header) | ✅ `[origin_auth]`, applies on reload; never sent on TRACE, overwritten in buffered text responses with `[response_inspection]` (unit tests, e2e `origin_auth_secret_reaches_upstream_only`) · ⬜ mTLS to the upstream · ⬜ redaction in compressed or unbuffered responses |

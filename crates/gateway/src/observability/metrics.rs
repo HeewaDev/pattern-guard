@@ -66,6 +66,11 @@ pub struct Metrics {
     /// their account was blocked by a decision.
     pub session_decided: AtomicU64,
     pub session_account_blocks: AtomicU64,
+    /// `[websocket]`: tunnels open now, upgrades passed through, upgrades refused at
+    /// `max_tunnels`.
+    pub websocket_open: AtomicU64,
+    pub websocket_upgrades: AtomicU64,
+    pub websocket_refused: AtomicU64,
     pub duration_us_sum: AtomicU64,
     pub requests: AtomicU64,
     /// HTML pages and robots.txt files that got the `[deception]` decoys.
@@ -413,6 +418,26 @@ impl Metrics {
             "pattern_guard_exploit_answers_replaced_total {}",
             self.exploit_blocked.load(Relaxed)
         );
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_websocket_tunnels WebSocket tunnels open ([websocket]).\n# TYPE pattern_guard_websocket_tunnels gauge\npattern_guard_websocket_tunnels {}",
+            self.websocket_open.load(Relaxed)
+        );
+        c(
+            &mut s,
+            "pattern_guard_websocket_upgrades_total",
+            "WebSocket upgrades by result (tunnelled: the upstream switched protocols; refused: max_tunnels were open).",
+        );
+        for (result, v) in [
+            ("tunnelled", &self.websocket_upgrades),
+            ("refused", &self.websocket_refused),
+        ] {
+            let _ = writeln!(
+                s,
+                "pattern_guard_websocket_upgrades_total{{result=\"{result}\"}} {}",
+                v.load(Relaxed)
+            );
+        }
         c(
             &mut s,
             "pattern_guard_sessions_decided_total",

@@ -341,6 +341,13 @@ slow_secs = 2.0
 max_routes = 10000
 exclude_paths = []
 
+# ---- WebSocket passthrough (off by default). The handshake is judged like any request;
+# allowed and answered 101 by the app, the connection is tunnelled (frames not inspected).
+[websocket]
+enabled = false
+paths = []                             # prefixes that may upgrade; empty: any
+max_tunnels = 10000                    # open at once; more get 503
+
 # ---- Session-sequence scoring. Per client IP and per account (verified user, or the
 # Authorization / X-Api-Key value, hashed): recon (robots.txt, API docs, decoys, 404s),
 # probes (WAF findings, protocol violations, BOLA signals), mutation (a suspicious

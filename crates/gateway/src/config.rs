@@ -98,6 +98,9 @@ pub struct GatewayConfig {
     /// Session-sequence scoring: recon, probes, mutation, exploit, in order.
     #[serde(default)]
     pub sessions: SessionsConfig,
+    /// WebSocket upgrades passed through to the upstream (off by default).
+    #[serde(default)]
+    pub websocket: WebSocketConfig,
     /// Country-based access control from an IP-to-country CSV.
     #[serde(default)]
     pub geo: GeoConfig,
@@ -1142,6 +1145,31 @@ pub enum LeakAction {
     Log,
 }
 
+/// `[websocket]`: `Upgrade: websocket` requests, judged like any request, then tunnelled
+/// to the upstream (see `proxy/tunnel.rs`). Frames are not inspected.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSocketConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Path prefixes that may upgrade (empty: any path).
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Tunnels open at once; more upgrades are refused with 503.
+    #[serde(default = "d_ws_max_tunnels")]
+    pub max_tunnels: usize,
+}
+
+impl Default for WebSocketConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_ws_max_tunnels() -> usize {
+    10_000
+}
+
 /// `[sessions]`: a client's requests scored as a sequence (see `policy/sessions.rs`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1654,6 +1682,14 @@ impl GatewayConfig {
                     .into(),
             );
         }
+        let ws = &self.websocket;
+        if !(1..=1_000_000).contains(&ws.max_tunnels)
+            || ws.paths.iter().any(|p| !p.starts_with('/'))
+        {
+            return Err(
+                "websocket: need max_tunnels 1–1 000 000 and paths that start with /".into(),
+            );
+        }
         let ss = &self.sessions;
         if !(2..=4).contains(&ss.block_after)
             || ss.window_secs == 0
@@ -2064,6 +2100,19 @@ mod tests {
         let e = GatewayConfig::from_toml_str(tiny).unwrap_err();
         assert!(e.contains("waf.inspect_body_bytes"), "{e}");
         assert!(GatewayConfig::from_toml_str(&format!("{tiny}flag_oversize = false\n")).is_ok());
+    }
+
+    #[test]
+    fn websocket_keys() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        assert!(!c.websocket.enabled && c.websocket.paths.is_empty());
+        assert_eq!(c.websocket.max_tunnels, 10_000);
+        let bad = |t: &str| {
+            GatewayConfig::from_toml_str(&format!("upstream = \"http://x\"\n[websocket]\n{t}\n"))
+                .is_err()
+        };
+        assert!(bad("max_tunnels = 0") && bad("paths = [\"ws\"]") && bad("x = 1"));
+        assert!(!bad("enabled = true\npaths = [\"/ws\", \"/socket.io/\"]"));
     }
 
     #[test]

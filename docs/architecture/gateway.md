@@ -47,6 +47,7 @@ learning layers.
 | `intel/feeds.rs` | Tails Suricata EVE and Wazuh alert files |
 | `intel/tasks.rs` | `IntelTasks`: the running CrowdSec and feed tasks, restarted on reload when their config changes |
 | `hardening/headers.rs` | Security headers added to responses, fingerprinting headers removed |
+| `proxy/tunnel.rs` | `[websocket]`: recognising a handshake, the allowed paths, the upgrade headers towards the app, and the tunnel (`copy_bidirectional` between the two upgraded connections) |
 | `policy/sessions.rs` | `[sessions]`: `Sessions` (stage times per IP and account session, learned), `Keys`, `Evidence`, `record` (the ordered chain decides), `blocked` (accounts a decision blocked), `recon_path` |
 | `hardening/exploit.rs` | `[exploit_detection]`: exploit output signatures, `Seen` (what the WAF saw in every value: the probe, the mentions), `Watch` (per request), `Baselines` (clean answers per route, learned), `judge` / `learn` |
 | `hardening/leaks.rs` | Response signatures: SQL / PHP / Java / Python / .NET / Node errors, directory listings, private keys, AWS keys |

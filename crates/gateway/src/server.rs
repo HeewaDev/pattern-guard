@@ -326,7 +326,10 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
             b.timer(TokioTimer::new())
                 .header_read_timeout(header_timeout)
                 .keep_alive(true);
-            let conn = b.serve_connection(TokioIo::new(stream), svc);
+            // upgrades: `[websocket]` tunnels (proxy/tunnel.rs); without one, nothing upgrades
+            let conn = b
+                .serve_connection(TokioIo::new(stream), svc)
+                .with_upgrades();
             shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown()).await;
         });
     }

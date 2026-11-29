@@ -17,6 +17,7 @@ use pattern_guard::Assessment;
 
 use super::client_ip::forwarding_chain;
 use super::responses::{full, respond};
+use super::tunnel::{self, Upgrade};
 use super::{Body, Layer};
 use crate::config::{LeakAction, Mode};
 use crate::hardening::classify::Sample;
@@ -91,10 +92,11 @@ pub(super) async fn forward(
     assessment: Option<&Assessment>,
     classify: bool,
     watch: Option<&Watch>,
+    upgrade: Option<Upgrade>,
 ) -> (Response<Body>, u16, Option<ResponseFlag>) {
     let to = (&c.upstream_scheme, &c.upstream_authority);
     forward_to(
-        state, c, to, parts, body, peer, ip, id, assessment, classify, watch,
+        state, c, to, parts, body, peer, ip, id, assessment, classify, watch, upgrade,
     )
     .await
 }
@@ -114,6 +116,7 @@ pub(super) async fn forward_to(
     assessment: Option<&Assessment>,
     classify: bool,
     watch: Option<&Watch>,
+    upgrade: Option<Upgrade>,
 ) -> (Response<Body>, u16, Option<ResponseFlag>) {
     let pq = parts
         .uri
@@ -148,6 +151,9 @@ pub(super) async fn forward_to(
     let chain = forwarding_chain(c, peer, &parts.headers);
     let mut headers = parts.headers;
     strip_hop_by_hop(&mut headers);
+    if upgrade.is_some() {
+        tunnel::request_headers(&mut headers);
+    }
     if decoys.as_ref().is_some_and(|(_, _, p)| p == "/robots.txt") {
         // uncompressed, so the decoy lines can be added (robots.txt is small)
         headers.remove(header::ACCEPT_ENCODING);
@@ -212,9 +218,26 @@ pub(super) async fn forward_to(
     let timeout = Duration::from_secs(c.cfg.upstream_timeout_secs.max(1));
     let sent = Instant::now();
     match tokio::time::timeout(timeout, state.runtime.client.request(req)).await {
-        Ok(Ok(resp)) => {
+        Ok(Ok(mut resp)) => {
             let latency = sent.elapsed();
             let status = resp.status().as_u16();
+            if let (Some(up), StatusCode::SWITCHING_PROTOCOLS) = (upgrade, resp.status()) {
+                // the upstream accepted the WebSocket: join the two connections
+                let upstream = hyper::upgrade::on(&mut resp);
+                let (mut rp, _) = resp.into_parts();
+                let protocol = rp.headers.get(header::UPGRADE).cloned();
+                strip_hop_by_hop(&mut rp.headers);
+                rp.headers
+                    .insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+                if let Some(p) = protocol {
+                    rp.headers.insert(header::UPGRADE, p);
+                }
+                if let Some(a) = &c.origin_auth {
+                    a.strip(&mut rp.headers);
+                }
+                tunnel::spawn(up, upstream);
+                return (Response::from_parts(rp, full(Bytes::new())), status, None);
+            }
             let (mut rp, b) = resp.into_parts();
             strip_hop_by_hop(&mut rp.headers);
             if let Some(a) = &c.origin_auth {

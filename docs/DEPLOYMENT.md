@@ -274,8 +274,9 @@ This is how a real false-block rate gets measured before anything is enforced.
   Kubernetes works. A serverless platform (Vercel, Netlify, …) doesn't let you put a
   proxy in front of the app; put it behind a CDN with the gateway on a server instead,
   or don't use it there.
-- **WebSockets** aren't passed through yet. Route their paths (`/socket.io/`, `/ws`, …)
-  from the TLS terminator straight to the app, everything else through the gateway.
+- **WebSockets** are passed through with `[websocket] enabled = true` (their paths in
+  `paths`, e.g. `["/socket.io/", "/ws"]`): the handshake is judged like any request, the
+  frames are not inspected. Without it, a handshake reaches the app as a plain request.
 - **Uploads.** Raise `max_body_bytes` (default 10 MiB) to your largest legitimate body;
   bigger bodies are refused with 413 even in detect mode.
 - **Long requests.** `upstream_timeout_secs` (default 30) must exceed your slowest
