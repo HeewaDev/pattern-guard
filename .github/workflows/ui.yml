@@ -1,0 +1,37 @@
+# The admin console (ui/, React). Its build is committed in
+# crates/gateway/src/admin/ui/dist so that building the gateway needs no Node; this job
+# checks that the committed build is the build of the source, that the source never
+# writes HTML from strings, and that production dependencies have permissive licences.
+name: UI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ui:
+    name: Build, licences, committed build up to date
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      - name: Licences (production dependencies)
+        run: npm run licences
+      - name: No HTML from strings in the source
+        run: "! grep -rnE 'dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML|document\\.write|eval\\(|new Function' src"
+      - run: npm run build
+      - name: The committed build is the build of the source
+        working-directory: .
+        run: git diff --exit-code -- crates/gateway/src/admin/ui/dist

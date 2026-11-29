@@ -1879,14 +1879,31 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
 
 ## Admin endpoints (`admin_listen`, keep private)
 
-**Web UI.** Open `http://127.0.0.1:9901/` (the admin port) in a browser: an overview
-(requests, blocks by layer, WAF classes, challenges, decision time, bans, the agent
-defence, what is enabled), the latest blocks, challenges and delays with every reason and
-WAF finding (filter by IP, path, layer or reason; click a row), the bans (lift one), and
-the API inventory with its draft OpenAPI. It refreshes every 5 s while the tab is visible.
-It is three static files built into the binary (no CDN, no build step), served under a
-strict Content-Security-Policy, and it reads the endpoints below with the token you give
-it (kept for the browser tab only).
+**Console.** Open `http://127.0.0.1:9901/` (the admin port) in a browser:
+
+- **Overview**: requests, mitigated, served and decision time for a time range (30 min,
+  1 h, 6 h, 24 h, 7 days); traffic over time stacked by action; mitigations by layer;
+  WAF attack classes; top clients, countries, paths (as templates) and user agents, each
+  with its mitigated share; responses by status class. A top client or path opens its
+  security events.
+- **Security events**: mitigations over time and the latest 500 blocks, challenges and
+  delays, filtered by text (IP, path, request id, reason), action and layer; a row opens
+  the whole decision (reasons, WAF findings with their indicators and sample, reputation,
+  TLS fingerprint, the decision-log line to copy).
+- **Bot analytics**: the bot-score distribution (1 automated … 99 human) and its shares.
+- **Bans** (lift one, with a confirmation), **API inventory** (routes, parameters and
+  their types, authentication, data in responses, spec status; the draft OpenAPI) and
+  **System** (mode, addresses, model, what is turned on).
+
+It refreshes while the tab is visible, follows the system's light or dark theme (or the
+one you pick), and works at phone width. The history behind the charts is the
+[`/analytics`](#admin-endpoints-admin_listen-keep-private) store: per minute for 24 hours,
+per hour for 7 days, in memory (a restart starts it again). The console is a React app
+(`ui/`) whose build is part of the binary: no CDN, no web fonts, nothing loaded from
+elsewhere, served under a Content-Security-Policy that allows only its own script and
+connections to the admin port (styles may be inline: its dialogs add a `<style>` for
+scroll locking). It reads the endpoints below with the token you give it, kept for the
+browser tab only.
 
 **Token** (`[admin]`, recommended): every endpoint but `/healthz`, the UI's files and,
 with `metrics_public`, `/metrics` then needs `Authorization: Bearer <token>`.
@@ -1920,6 +1937,7 @@ nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
 |---|---|
 | `/` , `/ui/` | The web UI (open: it holds no data) |
 | `/summary` | Version, mode, listen and upstream addresses, uptime, model, and which features are on (`admin_token`, `decision_log`, `features.*`) |
+| `/analytics?range=30m\|1h\|6h\|24h\|7d` | Traffic for the console (default 24 h): `series` (requests by action per step: 1 min up to 1 h, 5 min for 6 h, 15 min for 24 h, 1 h for 7 days), `totals` (actions, statuses, `logged_only` in detect mode), `layers` (mitigations by layer), `waf_classes`, `bot_scores` (10 bins), `decision_ms` (p50/p95/p99), `top` (`ip`, `country`, `path`, `user_agent`: count and mitigated, lower bounds). Every request is counted; per minute for 24 h and per hour for 7 days, at most about 6 MB, in memory |
 | `/events?limit=N` | The latest blocks, challenges and delays (and in detect mode what would have been), newest first, as their decision-log lines (default 100, at most 500 kept, in memory) |
 | `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status and pushed bans, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), verified tokens (`[identity]`), BOLA signals (`[bola]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
 | `/healthz` | `ok` |

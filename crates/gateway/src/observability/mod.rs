@@ -1,6 +1,7 @@
 //! What the gateway reports: Prometheus metrics, the JSON decision log, the API inventory
 //! and API discovery against the application's OpenAPI description.
 
+pub mod analytics;
 pub mod apispec;
 pub mod discovery;
 pub mod eventlog;

@@ -264,6 +264,8 @@ pub struct Runtime {
     pub recent: crate::observability::recent::Recent,
     /// When the gateway started (`/summary`).
     pub started: std::time::Instant,
+    /// Traffic per minute and hour for the admin UI (`/analytics`).
+    pub analytics: crate::observability::analytics::Analytics,
 }
 
 impl Runtime {
@@ -287,6 +289,7 @@ impl Runtime {
             reload_lock: Mutex::new(()),
             recent: Default::default(),
             started: std::time::Instant::now(),
+            analytics: Default::default(),
         }
     }
 }

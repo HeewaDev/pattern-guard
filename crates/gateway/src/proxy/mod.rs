@@ -651,6 +651,7 @@ pub async fn handle(
         mask: c.cfg.log.mask,
         user,
         bola: bola_hit.as_ref(),
+        decide_us,
     };
 
     // ---- `[authz]`: the decision is the answer; nothing is forwarded ----
@@ -849,6 +850,9 @@ pub async fn handle(
             ..ctx
         };
         log_decision(&state, &parts, &ctx, status);
+    } else {
+        // a clean, allowed request: not logged, but counted in the analytics
+        decision_log::record_analytics(&state, &parts, &ctx, status);
     }
     Ok(resp)
 }

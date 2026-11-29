@@ -49,7 +49,7 @@ client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your app
 | Business-operation protection (checkout, transfers, payment callbacks) | ✅ `[[operations]]`: budgets per account across IPs, allowed sources, replay and race protection on transaction ids |
 | Account takeover: distributed brute force, credential stuffing | ✅ `[[logins]]`: failures per account from any IP, failing accounts per IP |
 | Automatic escalating bans, honeypot traps | ✅ `[bans]`, `[traps]`, `/bans` admin API |
-| Local web UI: overview, latest decisions with reasons, bans, API inventory | 🧪 admin port `/ui/`, behind an `[admin]` token, CSRF and DNS-rebinding checks |
+| Web console: traffic over time, mitigations, top clients / paths / countries, security events with reasons, bot scores, bans, API inventory | 🧪 on the admin port (built into the binary), behind an `[admin]` token, CSRF and DNS-rebinding checks |
 | Deception: decoys in pages and robots.txt that only attackers touch | 🧪 `[deception]`: hidden link, fake internal endpoint and API key, honeypot field, `Disallow:` lines; a touch bans the IP and the account and challenges the subnet (a browser's touch for a page, which a third party can cause, is only logged) |
 | Blocks that give an attacker nothing to iterate on | 🧪 `[block_response]`: one uniform answer for every block, tarpit, fake success, shadow sandbox |
 | An agent's retry loop: rewriting a blocked payload until it passes | 🧪 `[waf.near_duplicate]`: still-suspicious variants blocked, five more banned; typing in a search box after a false positive never counts |
@@ -226,6 +226,7 @@ tools/
 config/      example configs (guard.toml, gateway.toml) and demo/ configs
 deploy/      Dockerfile companions (docker/gateway.toml, docker/compose.yml), systemd unit,
              Grafana dashboard (grafana/), Prometheus scrape config and alert rules (prometheus/)
+ui/          the admin console (React; its build is committed in crates/gateway/src/admin/ui/dist)
 scripts/     fetch_eval_data.sh, eval_waf.sh, eval_gates.sh (CI gates), extract_crs_tests.py
 docs/        documentation
 ```

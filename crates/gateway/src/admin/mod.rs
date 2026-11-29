@@ -66,9 +66,26 @@ fn summary_json(state: &State) -> String {
             "sessions": cfg.sessions.enabled,
             "websocket": cfg.websocket.enabled,
             "persistence": cfg.persistence.path.is_some(),
+            "geo": c.geo_db.is_some(),
         },
     })
     .to_string()
+}
+
+/// `/analytics?range=…`: (range, step) in seconds; 24 hours by default.
+fn analytics_range(query: &str) -> Option<(u64, u64)> {
+    let r = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("range="))
+        .unwrap_or("24h");
+    Some(match r {
+        "30m" => (1800, 60),
+        "1h" => (3600, 60),
+        "6h" => (6 * 3600, 300),
+        "24h" => (86_400, 900),
+        "7d" => (7 * 86_400, 3600),
+        _ => return None,
+    })
 }
 
 fn query_usize(query: &str, key: &str) -> Option<usize> {
@@ -77,21 +94,27 @@ fn query_usize(query: &str, key: &str) -> Option<usize> {
         .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
 }
 
-/// The UI's files: (content type, body).
+/// The UI's files (content type, body): the build of `ui/` (React, `npm run build`),
+/// committed so that building the gateway needs no Node.
 fn ui_file(path: &str) -> Option<(&'static str, &'static str)> {
     match path {
-        "/ui" | "/ui/" | "/ui/index.html" => {
-            Some(("text/html; charset=utf-8", include_str!("ui/index.html")))
-        }
-        "/ui/app.js" => Some(("text/javascript; charset=utf-8", include_str!("ui/app.js"))),
-        "/ui/app.css" => Some(("text/css; charset=utf-8", include_str!("ui/app.css"))),
-        "/ui/favicon.svg" => Some(("image/svg+xml", include_str!("ui/favicon.svg"))),
+        "/ui" | "/ui/" | "/ui/index.html" => Some((
+            "text/html; charset=utf-8",
+            include_str!("ui/dist/index.html"),
+        )),
+        "/ui/app.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_str!("ui/dist/app.js"),
+        )),
+        "/ui/app.css" => Some(("text/css; charset=utf-8", include_str!("ui/dist/app.css"))),
+        "/ui/favicon.svg" => Some(("image/svg+xml", include_str!("ui/dist/favicon.svg"))),
         _ => None,
     }
 }
 
-/// The UI loads its own script and style only, and talks only to this port.
-const UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/// The UI runs its own script only and talks only to this port. Styles may also be
+/// inline: its dialogs lock the page's scroll with a `<style>` element they add.
+const UI_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 fn unban(state: &State, query: &str) -> (&'static str, String, StatusCode) {
     let ip = query
@@ -170,6 +193,21 @@ pub(crate) async fn serve_admin(state: Arc<State>, listener: TcpListener, mut to
                     let query = req.uri().query().unwrap_or("");
                     let (ct, body, status) = match path {
                         "/summary" => ("application/json", summary_json(&st), StatusCode::OK),
+                        "/analytics" => match analytics_range(query) {
+                            Some((range, step)) => (
+                                "application/json",
+                                st.runtime
+                                    .analytics
+                                    .json(crate::util::now_secs(), range, step)
+                                    .to_string(),
+                                StatusCode::OK,
+                            ),
+                            None => (
+                                "text/plain",
+                                "range: 30m, 1h, 6h, 24h or 7d".to_string(),
+                                StatusCode::BAD_REQUEST,
+                            ),
+                        },
                         "/events" => (
                             "application/json",
                             st.runtime

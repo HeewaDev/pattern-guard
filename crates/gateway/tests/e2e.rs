@@ -5595,7 +5595,7 @@ async fn admin_token_browser_checks_events_and_ui() {
     );
     let ui = send(gw.admin, "GET", "/ui/", &[], "").await;
     assert_eq!(ui.status, StatusCode::OK);
-    assert!(ui.body.contains("/ui/app.js"));
+    assert!(ui.body.contains("/ui/app.js") && ui.body.contains("/ui/app.css"));
     let csp = ui.headers["content-security-policy"].to_str().unwrap();
     assert!(
         csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"),
@@ -5609,10 +5609,21 @@ async fn admin_token_browser_checks_events_and_ui() {
             .unwrap()
             .starts_with("text/javascript")
     );
-    assert!(
-        !js.body.contains("innerHTML"),
-        "the UI builds everything with textContent"
-    );
+    assert!(js.body.len() > 10_000, "the built UI");
+    let css = send(gw.admin, "GET", "/ui/app.css", &[], "").await;
+    assert_eq!(css.status, StatusCode::OK);
+    let s: serde_json::Value = serde_json::from_str(
+        &send(gw.admin, "GET", "/analytics?range=1h", &auth, "")
+            .await
+            .body,
+    )
+    .unwrap();
+    assert_eq!(s["totals"]["requests"], 2, "the block and the allow: {s}");
+    assert_eq!(s["totals"]["actions"]["block"], 1);
+    assert_eq!(s["layers"]["waf"], 1);
+    assert_eq!(s["top"]["ip"].as_array().unwrap().len(), 2);
+    let bad = send(gw.admin, "GET", "/analytics?range=1y", &auth, "").await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
     let root = send(gw.admin, "GET", "/", &[], "").await;
     assert_eq!(
         (root.status, root.headers["location"].to_str().unwrap()),
@@ -5621,6 +5632,7 @@ async fn admin_token_browser_checks_events_and_ui() {
 
     // everything else needs the token
     for path in [
+        "/analytics",
         "/bans",
         "/metrics",
         "/summary",

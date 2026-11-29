@@ -52,7 +52,7 @@ docker run --rm -v "$PWD/gateway.toml:/etc/pattern-guard/gateway.toml:ro" patter
   nothing learned (see [GATEWAY.md](GATEWAY.md#persistence)).
 - Publish the admin port (9901) on a private address only, and give it a token
   (`[admin] token_env`, see [GATEWAY.md](GATEWAY.md#admin-endpoints-admin_listen-keep-private)):
-  it lifts bans and shows the decisions. Its web UI is at `http://127.0.0.1:9901/`
+  it lifts bans and shows the decisions. Its console is at `http://127.0.0.1:9901/`
   (through an SSH tunnel from your machine: `ssh -L 9901:127.0.0.1:9901 server`).
 - [deploy/docker/compose.yml](../deploy/docker/compose.yml) runs the gateway in front of a
   demo app: `docker compose -f deploy/docker/compose.yml up --build`, then replace `app`

@@ -66,9 +66,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   admin answers carry `no-store`, `nosniff`, `DENY` framing and `no-referrer`. A warning at
   start when the admin port listens beyond loopback without a token. New endpoints
   `/summary` and `/events` (the latest 500 blocks, challenges and delays as decision-log
-  lines, in memory). The web UI at `/ui/` (overview, decisions with details, bans with a
-  two-step lift, API inventory and its draft OpenAPI) is three static files in the binary,
-  served under a strict Content-Security-Policy, building everything with `textContent`.
+  lines, in memory) and `/analytics?range=` (below).
+- **Admin console** at `/` on the admin port: overview (requests, mitigated, served,
+  decision time; traffic stacked by action; mitigations by layer; WAF classes; top clients,
+  countries, paths and user agents; status classes) for 30 min to 7 days, security events
+  with filters and a details drawer, bot-score distribution, bans, API inventory, system;
+  light and dark, phone width. A React app (`ui/`: React 19, Tailwind 4, shadcn/ui,
+  Recharts) built into the binary (`crates/gateway/src/admin/ui/dist`, committed; CI checks
+  the build matches the source, licences and that no HTML is written from strings), served
+  under a Content-Security-Policy with self-only scripts and connections.
+- **Traffic analytics** (`observability/analytics.rs`, admin `/analytics`): every request
+  counted per minute (24 h) and per hour (7 days) by action, mitigating layer, status class,
+  WAF class, bot-score and decision-time histograms, with space-saving top lists of
+  clients, countries, path templates and user agents (lower-bound counts); bounded (about
+  6 MB), per-thread stripes for the current minute (no measurable cost in the load test).
 
 - **Push the gateway's bans to CrowdSec** (`[crowdsec] push`, `machine_id`, `password_env`
   / `password`; off by default): in prevent mode every ban of the gateway's own goes to

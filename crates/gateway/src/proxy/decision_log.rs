@@ -113,6 +113,8 @@ pub(super) struct LogCtx<'a> {
     pub(super) user: Option<User>,
     /// The request's `[bola]` signals.
     pub(super) bola: Option<&'a BolaHit>,
+    /// Time spent deciding, upstream excluded (µs).
+    pub(super) decide_us: u64,
 }
 
 /// `s` masked by `f` when `mask` is set, then cut to `max` bytes.
@@ -200,6 +202,43 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
     line.to_string()
 }
 
+/// One request into the admin UI's analytics (every request: [`log_decision`] calls it,
+/// and the proxy calls it for the clean requests it doesn't log).
+pub(super) fn record_analytics(
+    state: &State,
+    parts: &hyper::http::request::Parts,
+    c: &LogCtx,
+    status: u16,
+) {
+    use crate::observability::analytics::Sample;
+    let template = crate::observability::discovery::template(parts.uri.path());
+    let action = match (c.action, &c.assessment.decision) {
+        (Action::Block, _) => 4,
+        (Action::Challenge, _) => 3,
+        (Action::Delay, _) => 2,
+        (_, pattern_guard::Decision::Warn) => 1,
+        _ => 0,
+    };
+    state.runtime.analytics.record(&Sample {
+        now: crate::util::now_secs(),
+        action,
+        enforced: c.enforced,
+        layer: (c.action > Action::Allow).then(|| c.layer.as_str()),
+        status,
+        bot_score: c.assessment.bot_score,
+        decide_us: c.decide_us,
+        ip: c.ip,
+        country: c.country,
+        path_template: &template,
+        user_agent: header_str(&parts.headers, "user-agent"),
+        waf_class: c
+            .findings
+            .iter()
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+            .map(|f| f.class.as_str()),
+    });
+}
+
 pub(super) fn log_decision(
     state: &State,
     parts: &hyper::http::request::Parts,
@@ -226,6 +265,7 @@ pub(super) fn log_decision(
             )
         );
     }
+    record_analytics(state, parts, c, status);
     let notable = c.action > Action::Allow;
     if state.runtime.log.is_some() || notable {
         let l = line(parts, c, status);
@@ -298,6 +338,7 @@ mod tests {
             mask: true,
             user: None,
             bola: None,
+            decide_us: 0,
         };
         let l = line(&parts, &ctx, 403);
         assert!(l.len() < 12 * 1024, "line of {} bytes", l.len());
@@ -359,6 +400,7 @@ mod tests {
             response_mode: None,
             user: None,
             bola: None,
+            decide_us: 0,
         };
         let v: serde_json::Value = serde_json::from_str(&line(&parts, &ctx, 403)).unwrap();
         assert_eq!(
