@@ -17,7 +17,8 @@ use hyper::body::{Body as _, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Response, StatusCode, header};
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
 
 use crate::ipnet::{any_contains, normalize};
@@ -263,6 +264,36 @@ fn admit(
     }
 }
 
+/// One request: the admission checks, then `proxy::handle`. `fp`: the connection's TLS
+/// fingerprint (`[tls]`). An HTTP/2 request names its host in `:authority`: it becomes
+/// the `Host` header, as HTTP/1.1 sends it, for every layer and the upstream.
+async fn serve_request(
+    st: Arc<State>,
+    peer: std::net::SocketAddr,
+    mut req: hyper::Request<Incoming>,
+    fp: Option<crate::tls::Fingerprint>,
+) -> Result<Response<proxy::Body>, std::convert::Infallible> {
+    if let Some(f) = fp {
+        req.extensions_mut().insert(f);
+    }
+    if !req.headers().contains_key(header::HOST) {
+        let host = (req.uri().authority())
+            .and_then(|a| hyper::header::HeaderValue::from_str(a.as_str()).ok());
+        if let Some(h) = host {
+            req.headers_mut().insert(header::HOST, h);
+        }
+    }
+    // the config when the head arrived: admission and the body-read limits
+    // (proxy::handle takes the current one once the body is in)
+    let c = st.compiled();
+    // held until the response head is ready (body read, inspection, upstream)
+    let _slot = match admit(&st, &c, peer.ip(), req.headers()) {
+        Ok(slot) => slot,
+        Err(refusal) => return Ok(*refusal),
+    };
+    proxy::handle(st, c, peer, req).await
+}
+
 /// Accept loop for the protected listener. Runs forever (accept errors are retried).
 pub async fn serve(state: Arc<State>, listener: TcpListener) {
     serve_until(state, listener, Token::never()).await
@@ -306,30 +337,51 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
         let st = state.clone();
         let header_timeout = Duration::from_secs(c.cfg.limits.header_read_timeout_secs.max(1));
         let conn_token = token.child();
+        let tls = c.tls.clone();
+        // the connection's JA4 is the client fingerprint unless a trusted proxy sends one
+        let use_ja4 = c.cfg.tls.ja4 && c.cfg.client_ip.fingerprint_header.is_none();
         tokio::spawn(async move {
             let _guard = guard;
-            let svc = service_fn(move |req: hyper::Request<Incoming>| {
-                let st = st.clone();
-                async move {
-                    // the config when the head arrived: admission and the body-read
-                    // limits (proxy::handle takes the current one once the body is in)
-                    let c = st.compiled();
-                    // held until the response head is ready (body read, inspection, upstream)
-                    let _slot = match admit(&st, &c, peer.ip(), req.headers()) {
-                        Ok(slot) => slot,
-                        Err(refusal) => return Ok(*refusal),
-                    };
-                    proxy::handle(st, c, peer, req).await
-                }
-            });
-            let mut b = http1::Builder::new();
-            b.timer(TokioTimer::new())
+            let Some(tls) = tls else {
+                let svc = service_fn(move |req| serve_request(st.clone(), peer, req, None));
+                let mut b = http1::Builder::new();
+                b.timer(TokioTimer::new())
+                    .header_read_timeout(header_timeout)
+                    .keep_alive(true);
+                // upgrades: `[websocket]` tunnels (proxy/tunnel.rs); without one, none
+                let conn = b
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .with_upgrades();
+                shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown()).await;
+                return;
+            };
+            // `[tls]`: the ClientHello is read and fingerprinted, then replayed into the
+            // handshake; both within the header timeout (a slow handshake is dropped)
+            let mut stream = stream;
+            let read = crate::tls::read_client_hello(&mut stream);
+            let Ok(Ok((hello, ja4))) = tokio::time::timeout(header_timeout, read).await else {
+                return;
+            };
+            let accept = tokio_rustls::TlsAcceptor::from(tls)
+                .accept(crate::tls::Prefixed::new(hello, stream));
+            let Ok(Ok(stream)) = tokio::time::timeout(header_timeout, accept).await else {
+                st.runtime
+                    .metrics
+                    .tls_handshake_failures
+                    .fetch_add(1, Relaxed);
+                return;
+            };
+            let fp = ja4
+                .filter(|_| use_ja4)
+                .map(|j| crate::tls::Fingerprint(j.into()));
+            let svc = service_fn(move |req| serve_request(st.clone(), peer, req, fp.clone()));
+            let mut b = auto::Builder::new(TokioExecutor::new());
+            b.http1()
+                .timer(TokioTimer::new())
                 .header_read_timeout(header_timeout)
                 .keep_alive(true);
-            // upgrades: `[websocket]` tunnels (proxy/tunnel.rs); without one, nothing upgrades
-            let conn = b
-                .serve_connection(TokioIo::new(stream), svc)
-                .with_upgrades();
+            b.http2().timer(TokioTimer::new());
+            let conn = b.serve_connection_with_upgrades(TokioIo::new(stream), svc);
             shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown()).await;
         });
     }

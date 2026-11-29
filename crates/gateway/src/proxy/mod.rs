@@ -256,6 +256,9 @@ pub async fn handle(
         .and_then(|h| header_str(&parts.headers, h))
     {
         event = event.with_fingerprint(fp);
+    } else if let Some(f) = parts.extensions.get::<crate::tls::Fingerprint>() {
+        // `[tls]`: the connection's JA4
+        event = event.with_fingerprint(f.0.to_string());
     }
     let assessment = state.learned.guard.assess(&event);
 

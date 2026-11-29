@@ -189,7 +189,7 @@ answer.
 | Monitor hosts itself | Wazuh does; the gateway enforces Wazuh's alerts |
 | Run a global threat-intel network of its own | Uses CrowdSec's community network |
 | CDN / caching | Different product category |
-| HTTP/2, HTTP/3, TLS | Terminate TLS and HTTP/2/3 in front of it (nginx, Caddy, a CDN). WebSockets pass through with `[websocket]` (the handshake is judged, frames are not inspected) |
+| HTTP/3, a CDN's edge | Put them in front of it. TLS with HTTP/2 and JA4 fingerprints are native (`[tls]`); WebSockets pass through with `[websocket]` (the handshake is judged, frames are not inspected) |
 
 ## Layout
 
@@ -212,6 +212,7 @@ crates/
              src/hardening/           security headers, data-leak blocking, exploit-success
                                       detection, decoys, data classification, origin auth
              src/identity/            verified users from JWTs
+             src/tls/                 TLS termination, HTTP/2, JA4 fingerprints
              src/geo.rs               IP → country lookup and country policy
              src/challenge/           proof-of-work challenge (+ page.html)
              src/intel/               reputation store, CrowdSec bouncer, Suricata/Wazuh feeds

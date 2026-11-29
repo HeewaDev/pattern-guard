@@ -101,6 +101,9 @@ pub struct GatewayConfig {
     /// WebSocket upgrades passed through to the upstream (off by default).
     #[serde(default)]
     pub websocket: WebSocketConfig,
+    /// TLS termination on `listen`, with HTTP/2 and JA4 fingerprints (off by default).
+    #[serde(default)]
+    pub tls: TlsConfig,
     /// Country-based access control from an IP-to-country CSV.
     #[serde(default)]
     pub geo: GeoConfig,
@@ -1156,6 +1159,40 @@ pub enum LeakAction {
     Log,
 }
 
+/// `[tls]`: HTTPS on `listen` (see `tls/mod.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// PEM certificate chain (leaf first); relative: next to the config file.
+    #[serde(default)]
+    pub cert: Option<PathBuf>,
+    /// PEM private key (PKCS#8, PKCS#1 or SEC1).
+    #[serde(default)]
+    pub key: Option<PathBuf>,
+    /// Offer HTTP/2 (ALPN `h2`) besides HTTP/1.1.
+    #[serde(default = "d_true")]
+    pub http2: bool,
+    /// `1.2` (default) or `1.3`.
+    #[serde(default = "d_tls_min")]
+    pub min_version: String,
+    /// Use the connection's JA4 TLS fingerprint as the client fingerprint (the behavioural
+    /// engine groups clients by it), unless `client_ip.fingerprint_header` is set.
+    #[serde(default = "d_true")]
+    pub ja4: bool,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_tls_min() -> String {
+    "1.2".into()
+}
+
 /// `[websocket]`: `Upgrade: websocket` requests, judged like any request, then tunnelled
 /// to the upstream (see `proxy/tunnel.rs`). Frames are not inspected.
 #[derive(Debug, Clone, Deserialize)]
@@ -1653,6 +1690,13 @@ impl GatewayConfig {
         if let (Some(id), Some(dir)) = (&mut c.identity, path.parent()) {
             crate::identity::resolve_paths(id, dir);
         }
+        if let Some(dir) = path.parent() {
+            for p in [&mut c.tls.cert, &mut c.tls.key].into_iter().flatten() {
+                if p.is_relative() {
+                    *p = dir.join(&*p);
+                }
+            }
+        }
         Ok(c)
     }
 
@@ -1695,6 +1739,13 @@ impl GatewayConfig {
         }
         if !(1..=4).contains(&self.waf.paranoia) {
             return Err("waf.paranoia must be 1–4".into());
+        }
+        let t = &self.tls;
+        if t.enabled && (t.cert.is_none() || t.key.is_none()) {
+            return Err("tls: set cert and key (PEM files)".into());
+        }
+        if !matches!(t.min_version.as_str(), "1.2" | "1.3") {
+            return Err("tls.min_version must be \"1.2\" or \"1.3\"".into());
         }
         let ws = &self.websocket;
         if !(1..=1_000_000).contains(&ws.max_tunnels)
@@ -2089,6 +2140,30 @@ mod tests {
                 .origin_auth
                 .enabled
         );
+    }
+
+    #[test]
+    fn tls_keys() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        assert!(!c.tls.enabled && c.tls.http2 && c.tls.ja4 && c.tls.min_version == "1.2");
+        let bad = |t: &str| {
+            GatewayConfig::from_toml_str(&format!("upstream = \"http://x\"\n[tls]\n{t}\n")).is_err()
+        };
+        assert!(bad("enabled = true"), "needs cert and key");
+        assert!(bad("min_version = \"1.1\""));
+        assert!(bad("ciphers = []"), "unknown key");
+        assert!(!bad(
+            "enabled = true\ncert = \"c.pem\"\nkey = \"k.pem\"\nmin_version = \"1.3\""
+        ));
+        // paths are resolved next to the config file
+        let dir = std::env::temp_dir().join(format!("pg-tlscfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("gw.toml");
+        std::fs::write(&file, "upstream = \"http://x\"\n[tls]\nenabled = true\ncert = \"c.pem\"\nkey = \"/abs/k.pem\"\n").unwrap();
+        let c = GatewayConfig::load(&file).unwrap();
+        assert_eq!(c.tls.cert.unwrap(), dir.join("c.pem"));
+        assert_eq!(c.tls.key.unwrap(), PathBuf::from("/abs/k.pem"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

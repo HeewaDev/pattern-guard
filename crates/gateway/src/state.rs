@@ -113,6 +113,9 @@ pub struct Compiled {
     /// The secret header for the upstream (`[origin_auth]`); `secret_env` is read when
     /// the snapshot is compiled.
     pub origin_auth: Option<OriginAuth>,
+    /// `[tls]`: the rustls configuration (certificate and key read when compiled, so a
+    /// reload picks up renewed files); `None` serves plain HTTP.
+    pub tls: Option<Arc<rustls::ServerConfig>>,
     pub geo_db: Option<GeoDb>,
     pub geo_policy: GeoPolicy,
     /// `[deception]`; `None` when off.
@@ -169,6 +172,11 @@ impl Compiled {
             leaks: LeakInspector::new(&cfg.response_inspection),
             exploit: ExploitDetector::new(&cfg.exploit_detection),
             origin_auth: OriginAuth::new(&cfg.origin_auth)?,
+            tls: if cfg.tls.enabled {
+                Some(crate::tls::server_config(&cfg.tls)?)
+            } else {
+                None
+            },
             geo_db,
             geo_policy: GeoPolicy::new(&cfg.geo),
             deception: Deception::compile(&cfg.deception),

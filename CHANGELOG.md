@@ -57,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **TLS termination, HTTP/2 and JA4 fingerprints** (`[tls]`, off by default): `listen`
+  serves HTTPS (rustls with the ring provider; TLS 1.2 and 1.3, `min_version`), HTTP/2 to
+  clients through ALPN (`http2`), certificate chain and key reloaded with the config. The
+  ClientHello is read before the handshake and fingerprinted as JA4 (FoxIO's JA4, BSD
+  3-Clause): with `ja4` (default) it is the behavioural engine's client fingerprint
+  (unless `client_ip.fingerprint_header` is set) and decision-log lines carry it as
+  `tls.ja4`. An HTTP/2 request's `:authority` becomes its `Host`. New metric
+  `pattern_guard_tls_handshake_failures_total`. New dependencies: rustls, tokio-rustls,
+  rustls-pki-types (Apache-2.0 / ISC / MIT; `cargo deny` passes).
+
 - **WAF paranoia levels** (`[waf] paranoia`, default 1; `InspectLimits::with_paranoia`,
   `Inspector::inspect_value_with`). At 2 the strict indicators count: what OWASP CRS flags
   at its default level but real users also send (PHP variable calls and ini directives,

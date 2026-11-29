@@ -344,6 +344,16 @@ slow_secs = 2.0
 max_routes = 10000
 exclude_paths = []
 
+# ---- TLS termination with HTTP/2 and JA4 fingerprints (off by default). With it,
+# `listen` serves HTTPS; certificates are read again on a reload.
+[tls]
+enabled = false
+# cert = "/etc/letsencrypt/live/shop.example/fullchain.pem"
+# key = "/etc/letsencrypt/live/shop.example/privkey.pem"
+http2 = true                           # ALPN h2 besides http/1.1
+min_version = "1.2"                    # or "1.3"
+ja4 = true                             # the connection's JA4 is the client fingerprint
+
 # ---- WebSocket passthrough (off by default). The handshake is judged like any request;
 # allowed and answered 101 by the app, the connection is tunnelled (frames not inspected).
 [websocket]

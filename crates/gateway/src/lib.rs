@@ -23,6 +23,7 @@ mod reload;
 mod server;
 mod shutdown;
 pub mod state;
+pub mod tls;
 pub mod util;
 
 #[cfg(unix)]

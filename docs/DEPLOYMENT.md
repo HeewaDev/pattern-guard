@@ -12,8 +12,10 @@ internet ─► TLS terminator (Caddy / nginx / HAProxy / cloud LB / CDN)
             your app              :3000
 ```
 
-The gateway speaks HTTP/1.1. Put TLS, HTTP/2/3 and certificates in the terminator in front
-of it, and list that hop in `client_ip.trusted_proxies`. Your app should only accept
+The gateway speaks HTTP/1.1, or terminates TLS itself with HTTP/2 (`[tls]`, see
+[GATEWAY.md](GATEWAY.md#tls-http2-and-ja4)), which also gives it each client's JA4 TLS
+fingerprint. Otherwise put TLS, HTTP/2/3 and certificates in the terminator in front of it,
+and list that hop in `client_ip.trusted_proxies`. Your app should only accept
 traffic from the gateway (bind it to localhost, or firewall it), otherwise attackers can
 go around the gateway. Where the app has to stay reachable some other way, turn on
 `[origin_auth]` and have the app refuse requests without the gateway's secret header
@@ -83,6 +85,11 @@ pattern-guard-gateway --config /etc/pattern-guard/gateway.toml --check
 ```
 
 ## 2. TLS terminator in front
+
+Or none: `[tls]` with your certificate (Let's Encrypt's `fullchain.pem` and `privkey.pem`
+work as they are; renew them and `systemctl reload pattern-guard-gateway`), `listen =
+"0.0.0.0:443"`, and no `trusted_proxies`. A terminator in front stays the choice for HTTP/3
+or a CDN.
 
 **Caddy** (adds `X-Forwarded-For` automatically):
 

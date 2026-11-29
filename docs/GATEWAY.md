@@ -34,8 +34,9 @@ Start with `mode = "detect"`: everything is inspected and logged (`decisions.jso
 `/metrics`), nothing is blocked. Review what *would* have been stopped, add exclusions,
 then switch to `mode = "prevent"`.
 
-The gateway speaks plain HTTP/1.1. Terminate TLS (and HTTP/2/3) in front of it — nginx,
-Caddy, HAProxy, a cloud load balancer or a CDN — and list that hop in
+The gateway speaks plain HTTP/1.1, or HTTPS with HTTP/2 itself with `[tls]` (see
+[TLS, HTTP/2 and JA4](#tls-http2-and-ja4)). Otherwise terminate TLS (and HTTP/2/3) in
+front of it — nginx, Caddy, HAProxy, a cloud load balancer or a CDN — and list that hop in
 `client_ip.trusted_proxies`.
 
 ## What each decision does (`mode = "prevent"`)
@@ -1492,6 +1493,45 @@ Per-client and not per payload: a client that rotates its address with every req
 (residential proxies) is not caught by this; the rate of WAF blocks across clients is
 what shows that.
 
+## TLS, HTTP/2 and JA4
+
+`[tls]` (off by default) makes `listen` an HTTPS listener: the gateway terminates TLS
+itself (rustls with the ring provider; TLS 1.2 and 1.3, or 1.3 only with `min_version =
+"1.3"`) and speaks HTTP/2 to clients that offer it (ALPN `h2`; `http2 = false` keeps
+HTTP/1.1). The upstream is still spoken to in HTTP/1.1; an HTTP/2 request's `:authority`
+becomes its `Host` header.
+
+On every connection the gateway reads the client's ClientHello before the handshake and
+computes its **JA4** fingerprint (FoxIO's JA4, BSD 3-Clause; not the JA4+ family):
+`t13d1516h2_8daaf6152771_e5627efa2ab1` (TLS version, SNI or not, numbers of cipher
+suites and extensions, ALPN; then hashes of the sorted cipher suites and of the
+extensions with the signature algorithms). Browsers of one family and version share a
+fingerprint; a script or a headless tool with another TLS stack has its own, whatever
+User-Agent it sends. With `ja4 = true` (default) it is the client fingerprint the
+behavioural engine groups clients by, unless `client_ip.fingerprint_header` names one a
+trusted proxy sets, and every decision-log line of the connection carries it
+(`tls.ja4`).
+
+The certificate chain and key are read when the config is compiled, so `SIGHUP` (or
+`systemctl reload`) picks up renewed files; a file that doesn't load refuses the reload
+and keeps the running certificate. A handshake that fails or doesn't finish within
+`limits.header_read_timeout_secs` drops the connection
+(`pattern_guard_tls_handshake_failures_total`).
+
+```toml
+[tls]
+enabled = true
+cert = "/etc/letsencrypt/live/shop.example/fullchain.pem"   # leaf first
+key = "/etc/letsencrypt/live/shop.example/privkey.pem"      # PKCS#8, PKCS#1 or SEC1
+http2 = true
+min_version = "1.2"
+ja4 = true
+```
+
+Clients then talk to the gateway directly: leave `client_ip.trusted_proxies` empty (or
+list only a load balancer that passes TCP through), and the client address is the
+connection's.
+
 ## WebSockets
 
 `[websocket]` (off by default) passes WebSocket upgrades through. The handshake (`GET`
@@ -1824,7 +1864,8 @@ linear scan; keep CrowdSec range decisions to a few thousand.
 
 ## Limits of this version
 
-* HTTP/1.1 only towards clients and upstream; WebSocket upgrades only with `[websocket]`,
+* HTTP/1.1 towards the upstream; HTTP/1.1, and HTTP/2 with `[tls]`, towards clients (no
+  HTTP/3); WebSocket upgrades only with `[websocket]`,
   frames not inspected.
 * Request bodies are buffered (up to `max_body_bytes` each, `limits.max_buffered_body_bytes`
   in total) for inspection; responses are streamed.

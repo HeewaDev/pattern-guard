@@ -193,6 +193,10 @@ fn line(parts: &hyper::http::request::Parts, c: &LogCtx, status: u16) -> String 
     if let Some(b) = c.bola {
         line["pattern_guard"]["bola"] = b.log_json();
     }
+    // `[tls]`: the connection's JA4 TLS fingerprint
+    if let Some(f) = parts.extensions.get::<crate::tls::Fingerprint>() {
+        line["tls"] = serde_json::json!({ "ja4": &*f.0 });
+    }
     line.to_string()
 }
 

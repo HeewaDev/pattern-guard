@@ -5239,3 +5239,100 @@ async fn waf_paranoia_2_blocks_the_strict_patterns() {
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 }
+
+// ---- [tls] ----
+
+const TLS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testdata/tls");
+
+/// A TLS connection to the gateway for `localhost`, offering `alpn`.
+async fn tls_connect(
+    addr: SocketAddr,
+    alpn: &[&[u8]],
+) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+    use rustls_pki_types::CertificateDer;
+    use rustls_pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_file_iter(format!("{TLS_DIR}/ca.pem")).unwrap() {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(name, tcp)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn tls_with_http2_and_ja4_fingerprints() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let log = std::env::temp_dir().join(format!("pg-tls-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let gw = start_gateway(&format!(
+        "[tls]\nenabled = true\ncert = \"{TLS_DIR}/cert.pem\"\nkey = \"{TLS_DIR}/key.pem\"\n\
+         [log]\ndecisions = \"{}\"\ninclude_allowed = true\n",
+        log.display()
+    ))
+    .await;
+    // HTTP/1.1 over TLS
+    let mut s = tls_connect(gw.addr, &[b"http/1.1"]).await;
+    s.write_all(b"GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    assert!(out.contains("upstream GET /hello"), "{out}");
+    // HTTP/2 over TLS (ALPN h2)
+    let s = tls_connect(gw.addr, &[b"h2", b"http/1.1"]).await;
+    assert_eq!(s.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+    let (mut send_req, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(s))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .uri("https://localhost/h2-path")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp = send_req.send_request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.version(), hyper::Version::HTTP_2);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("/h2-path"));
+    // the JA4 of each connection is logged: TLS 1.3, SNI, ALPN h1 then h2
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let lines = std::fs::read_to_string(&log).unwrap_or_default();
+    let ja4: Vec<String> = lines
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter_map(|v| v["tls"]["ja4"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(ja4.len(), 2, "{lines}");
+    assert!(
+        ja4[0].starts_with("t13d") && ja4[0][8..10] == *"h1",
+        "{ja4:?}"
+    );
+    assert!(
+        ja4[1].starts_with("t13d") && ja4[1][8..10] == *"h2",
+        "{ja4:?}"
+    );
+    assert_eq!(ja4[0].len(), 36, "{ja4:?}");
+    // plain HTTP on the TLS listener: no answer, the connection is closed
+    let mut plain = tokio::net::TcpStream::connect(gw.addr).await.unwrap();
+    plain
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), plain.read_to_end(&mut buf)).await;
+    assert!(!String::from_utf8_lossy(&buf).contains("200"), "{buf:?}");
+    let _ = std::fs::remove_file(&log);
+}

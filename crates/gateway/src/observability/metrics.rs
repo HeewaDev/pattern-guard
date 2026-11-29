@@ -71,6 +71,8 @@ pub struct Metrics {
     pub websocket_open: AtomicU64,
     pub websocket_upgrades: AtomicU64,
     pub websocket_refused: AtomicU64,
+    /// `[tls]`: handshakes that failed or timed out.
+    pub tls_handshake_failures: AtomicU64,
     pub duration_us_sum: AtomicU64,
     pub requests: AtomicU64,
     /// HTML pages and robots.txt files that got the `[deception]` decoys.
@@ -438,6 +440,16 @@ impl Metrics {
                 v.load(Relaxed)
             );
         }
+        c(
+            &mut s,
+            "pattern_guard_tls_handshake_failures_total",
+            "TLS handshakes ([tls]) that failed or did not finish within the header timeout.",
+        );
+        let _ = writeln!(
+            s,
+            "pattern_guard_tls_handshake_failures_total {}",
+            self.tls_handshake_failures.load(Relaxed)
+        );
         c(
             &mut s,
             "pattern_guard_sessions_decided_total",
