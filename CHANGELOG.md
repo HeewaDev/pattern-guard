@@ -57,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Push the gateway's bans to CrowdSec** (`[crowdsec] push`, `machine_id`, `password_env`
+  / `password`; off by default): in prevent mode every ban of the gateway's own goes to
+  the local API as an alert with a ban decision (scenario `pattern-guard/ban`, origin
+  `pattern-guard`, the ban's start and remaining time), so CrowdSec's other bouncers
+  enforce it and gateways sharing a local API share their bans. Machine login with
+  re-login on a refused token; batches of 500 every `poll_secs`; failed pushes retried from
+  a bounded queue (10 000). Metrics `pattern_guard_crowdsec_bans_pushed_total` and
+  `pattern_guard_crowdsec_push_failures_total`; alert rule `PatternGuardCrowdSecPushFailing`.
+  Tested against CrowdSec v1.6.4.
+
 - **Grafana dashboard and Prometheus alert rules** (`deploy/grafana/`, `deploy/prometheus/`):
   a dashboard of 17 panels over the gateway's metrics (requests and blocks by action and
   layer, WAF classes, challenges, the agent defence, API security, health, plumbing) with a

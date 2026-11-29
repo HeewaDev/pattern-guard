@@ -94,14 +94,14 @@ pub fn start_background(state: &Arc<State>, admin: Option<TcpListener>) -> Resul
     Ok(())
 }
 
-/// Binds listeners from the config and runs until SIGTERM or SIGINT, then shuts down
-/// gracefully (see [`run_until`]). With `config_path` (the file `cfg` was loaded from),
 /// The `[authz]` decision endpoint on a bound listener (runs forever): for tests and
 /// embedding; [`run`] starts it from the config.
 pub async fn serve_authz(state: Arc<State>, listener: TcpListener) {
     server::serve_authz_until(state, listener, shutdown::Token::never()).await
 }
 
+/// Binds listeners from the config and runs until SIGTERM or SIGINT, then shuts down
+/// gracefully (see [`run_until`]). With `config_path` (the file `cfg` was loaded from),
 /// a `SIGHUP` reloads the config from it (Unix).
 pub async fn run(cfg: GatewayConfig, config_path: Option<PathBuf>) -> Result<(), String> {
     let listener = TcpListener::bind(cfg.listen)

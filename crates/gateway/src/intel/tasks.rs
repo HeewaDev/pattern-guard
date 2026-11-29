@@ -30,10 +30,19 @@ struct Running {
 /// The CrowdSec API key `cfg` needs, if CrowdSec is enabled. Read before anything
 /// starts or changes, so a missing key fails the startup or the reload.
 pub fn crowdsec_key(cfg: &GatewayConfig) -> Result<Option<String>, String> {
+    if cfg.crowdsec.enabled {
+        crowdsec::push_password(&cfg.crowdsec)?; // missing: refuse now, not in the task
+    }
     cfg.crowdsec
         .enabled
         .then(|| crowdsec::api_key(&cfg.crowdsec))
         .transpose()
+}
+
+/// Whether the gateway's bans are queued for `[crowdsec] push`: never in detect mode,
+/// where bans are recorded but not enforced (CrowdSec's bouncers would enforce them).
+fn pushes(cfg: &GatewayConfig) -> bool {
+    cfg.crowdsec.enabled && cfg.crowdsec.push && cfg.mode == crate::config::Mode::Prevent
 }
 
 impl IntelTasks {
@@ -58,6 +67,7 @@ impl IntelTasks {
             crowdsec_cleanup: None,
             feeds: Vec::new(),
         };
+        intel.set_push(key.is_some() && pushes(cfg));
         running.crowdsec = key.map(|k| {
             let task = running.spawn_crowdsec(cfg, k, None);
             (cfg.crowdsec.clone(), task)
@@ -87,6 +97,7 @@ impl IntelTasks {
             return Vec::new();
         };
         let mut changed = Vec::new();
+        r.intel.set_push(key.is_some() && pushes(cfg));
         let unchanged = match (&r.crowdsec, &key) {
             (Some((old, _)), Some(_)) => *old == cfg.crowdsec,
             (None, None) => true,
@@ -159,6 +170,7 @@ impl Running {
         let bouncer = crowdsec::run(
             cfg.crowdsec.clone(),
             key,
+            crowdsec::push_password(&cfg.crowdsec).ok().flatten(),
             self.intel.clone(),
             self.metrics.clone(),
         );

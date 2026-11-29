@@ -45,6 +45,9 @@ pub struct Metrics {
     pub state_save_bytes: AtomicU64,
     pub state_saved_at: AtomicU64,
     pub crowdsec_ok: AtomicU64,
+    /// `[crowdsec] push`: bans pushed, and pushes that failed (their bans are retried).
+    pub crowdsec_pushed: AtomicU64,
+    pub crowdsec_push_failures: AtomicU64,
     /// Config reloads that were applied.
     pub reloads_ok: AtomicU64,
     /// Config reloads that were refused (the running config was kept).
@@ -560,6 +563,12 @@ impl Metrics {
             s,
             "# HELP pattern_guard_crowdsec_up Last CrowdSec poll succeeded.\n# TYPE pattern_guard_crowdsec_up gauge\npattern_guard_crowdsec_up {}",
             self.crowdsec_ok.load(Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_crowdsec_bans_pushed_total The gateway's bans pushed to CrowdSec.\n# TYPE pattern_guard_crowdsec_bans_pushed_total counter\npattern_guard_crowdsec_bans_pushed_total {}\n# HELP pattern_guard_crowdsec_push_failures_total Pushes to CrowdSec that failed (retried).\n# TYPE pattern_guard_crowdsec_push_failures_total counter\npattern_guard_crowdsec_push_failures_total {}",
+            self.crowdsec_pushed.load(Relaxed),
+            self.crowdsec_push_failures.load(Relaxed)
         );
         let _ = writeln!(
             s,

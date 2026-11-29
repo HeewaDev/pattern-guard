@@ -1335,6 +1335,34 @@ api_key_env = "CROWDSEC_BOUNCER_KEY"
 
 `ban` decisions block, `captcha` decisions challenge; IPs and ranges are supported.
 
+**Pushing the gateway's bans to CrowdSec.** With `push = true` the gateway is also a
+CrowdSec *machine*: every ban of its own (trap hits, repeat offenders, near-duplicate
+floods, decoy touches) goes to the local API as an alert with a ban decision (scenario
+`pattern-guard/ban`, origin `pattern-guard`, the ban's remaining time). CrowdSec's other
+bouncers (the host firewall, other proxies) then enforce it too, and the ban comes back
+through the decision stream to every gateway that pulls from the same local API: that is
+how several gateways share their bans.
+
+```bash
+cscli machines add pattern-guard --password "$(openssl rand -hex 24)" -f /dev/null
+export CROWDSEC_MACHINE_PASSWORD=...      # the password just set
+```
+```toml
+[crowdsec]
+enabled = true                      # push needs the bouncer too
+push = true
+machine_id = "pattern-guard"
+password_env = "CROWDSEC_MACHINE_PASSWORD"
+```
+
+Bans are pushed every `poll_secs`, at most 500 at a time; a failed push is retried (the
+queue holds 10 000, then the oldest go), a refused token makes the gateway log in again.
+Detect mode never pushes: its bans are recorded but not enforced, and CrowdSec's bouncers
+would enforce them. `POST /bans/unban` lifts the gateway's ban only; lift CrowdSec's with
+`cscli decisions delete --ip …`, which the stream then removes here too. Metrics:
+`pattern_guard_crowdsec_bans_pushed_total`, `pattern_guard_crowdsec_push_failures_total`.
+Tested against CrowdSec v1.6.4.
+
 **Suricata (network layer).** Point a feed at `eve.json`. Alerts with severity ≤
 `min_severity` block the attacking IP for `block_secs` (direction-aware: for `to_client`
 alerts the attacker is `dest_ip`).
@@ -1853,7 +1881,7 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
 
 | Path | |
 |---|---|
-| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), verified tokens (`[identity]`), BOLA signals (`[bola]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
+| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status and pushed bans, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), verified tokens (`[identity]`), BOLA signals (`[bola]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
 | `/healthz` | `ok` |
 | `/inventory` | [API discovery](#api-discovery): every route seen (`GET /api/items/{n}`), confirmed ones first, each tier most requested first, with `confirmed`, `stats` (requests, blocked, served, status codes, first/last seen), `auth` (requests with and without credentials, the kinds), `params` (name, `in`, main `type`, counts per type, seen, first/last seen) and, with a spec, `spec.status` (`documented` with its `path`; for a confirmed route `shadow`; on probation `unconfirmed`, or `unserved`: never answered by the application). Top level: `count`, `confirmed`, `probation`, and with a spec, `spec` with its version, operations, how many were used, and the zombies. At most 10 000 confirmed and 10 000 probation routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |
 | `/inventory/openapi.json` | A draft OpenAPI 3.0.3 document of the confirmed routes the application served (see [API discovery](#api-discovery)) |

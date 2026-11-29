@@ -165,7 +165,7 @@ and the generated schema covers ≥ 95 % of observed routes in the simulator.
 simulator and detected at ≥ 90 % with no KPI regression; stealth stuffing ≥ 75 %.
 
 ### M6 — Ecosystem and visibility · M
-- [ ] Push decisions to CrowdSec (`POST /v1/alerts`) so CrowdSec bouncers enforce them network-wide.
+- [x] Push decisions to CrowdSec (`POST /v1/alerts`) so CrowdSec bouncers enforce them network-wide (`[crowdsec] push`).
 - [x] Grafana dashboard JSON and Prometheus alert rules in `deploy/` (`deploy/grafana/`, `deploy/prometheus/`).
 - [ ] Wazuh decoder + rules package, tested against a live manager.
 - [ ] Local web UI on the admin port: live decisions, top offenders, inventory, one-click exclusions.

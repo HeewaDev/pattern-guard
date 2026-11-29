@@ -6,4 +6,4 @@ pub mod feeds;
 mod store;
 pub mod tasks;
 
-pub use store::{IntelAction, IntelEntry, IntelStore};
+pub use store::{IntelAction, IntelEntry, IntelStore, PushedBan};

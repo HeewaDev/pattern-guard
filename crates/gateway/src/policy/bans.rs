@@ -165,6 +165,13 @@ impl Bans {
 /// bans of one `/64` are merged into a single `/64` ban (see `IntelStore::add_aggregated`),
 /// so a client rotating addresses can't grow the store one entry per request.
 fn add_ban(intel: &IntelStore, ip: IpAddr, secs: u64, reason: String, now: Instant) {
+    // `[crowdsec] push`: shared, so CrowdSec's bouncers enforce it too
+    intel.queue_push(crate::intel::PushedBan {
+        ip,
+        secs,
+        reason: reason.clone(),
+        at: std::time::SystemTime::now(),
+    });
     intel.add_aggregated(
         ip,
         IntelEntry {

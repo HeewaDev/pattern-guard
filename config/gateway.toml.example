@@ -135,6 +135,11 @@ enabled = false
 url = "http://127.0.0.1:8080"
 api_key_env = "CROWDSEC_BOUNCER_KEY"
 poll_secs = 10
+# Push the gateway's own bans (prevent mode) to CrowdSec as alerts, so its other bouncers
+# enforce them too: `cscli machines add pattern-guard --password … -f /dev/null`.
+push = false
+machine_id = "pattern-guard"
+password_env = "CROWDSEC_MACHINE_PASSWORD"
 
 # Network-layer (Suricata) and host-layer (Wazuh) detections enforced at the gateway.
 # [[feeds]]

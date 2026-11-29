@@ -767,6 +767,23 @@ pub struct CrowdSecConfig {
     pub api_key_env: Option<String>,
     #[serde(default = "d_poll")]
     pub poll_secs: u64,
+    /// Push the gateway's own bans (prevent mode) to the Local API as alerts with a ban
+    /// decision, every `poll_secs`, so CrowdSec's other bouncers enforce them too. Needs
+    /// a machine (`cscli machines add pattern-guard --password …`).
+    #[serde(default)]
+    pub push: bool,
+    #[serde(default = "d_crowdsec_machine")]
+    pub machine_id: String,
+    /// The machine's password. Prefer `password_env`.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Environment variable holding the machine's password.
+    #[serde(default)]
+    pub password_env: Option<String>,
+}
+
+fn d_crowdsec_machine() -> String {
+    "pattern-guard".into()
 }
 
 impl Default for CrowdSecConfig {
@@ -2012,12 +2029,24 @@ impl GatewayConfig {
         if b.enabled && !b.endpoints.is_empty() && self.identity.is_none() {
             return Err("bola: needs [identity]: only a verified user can be judged".into());
         }
+        if self.crowdsec.push && !self.crowdsec.enabled {
+            return Err("crowdsec.push needs crowdsec.enabled".into());
+        }
         if self.crowdsec.enabled {
             if !self.crowdsec.url.starts_with("http://") {
                 return Err("crowdsec.url must be http:// (local API)".into());
             }
             if self.crowdsec.api_key.is_none() && self.crowdsec.api_key_env.is_none() {
                 return Err("crowdsec: set api_key_env (or api_key)".into());
+            }
+            if self.crowdsec.push
+                && self.crowdsec.password.is_none()
+                && self.crowdsec.password_env.is_none()
+            {
+                return Err("crowdsec.push: set password_env (or password) of the machine".into());
+            }
+            if self.crowdsec.push && self.crowdsec.machine_id.trim().is_empty() {
+                return Err("crowdsec.machine_id must not be empty".into());
             }
         }
         Ok(())

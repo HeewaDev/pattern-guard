@@ -212,6 +212,15 @@ api_key_env = "CROWDSEC_BOUNCER_KEY"
 CrowdSec's LAPI defaults to `127.0.0.1:8080`. Either run the gateway on another port, or
 change the LAPI's `listen_uri`.
 
+To push the gateway's own bans to CrowdSec (so the host firewall bouncer drops those
+clients too), add a machine and `push = true`
+([GATEWAY.md](GATEWAY.md#threat-intelligence)):
+
+```bash
+sudo cscli machines add pattern-guard --password "$(openssl rand -hex 24)" -f /dev/null
+echo 'CROWDSEC_MACHINE_PASSWORD=<the password>' | sudo tee -a /etc/pattern-guard/env
+```
+
 **Suricata** (network IDS): enable the `eve-log` output with `alert` events, then:
 ```toml
 [[feeds]]
@@ -245,7 +254,8 @@ decision-log lines, failing state saves and reloads, CrowdSec, TLS handshakes). 
   the others.
 - Behavioural state is per instance. Use client-IP affinity (sticky by source IP) on the
   load balancer, so each client's behaviour is seen by one instance.
-- Each instance pulls CrowdSec decisions itself.
+- Each instance pulls CrowdSec decisions itself. With `[crowdsec] push = true` on all of
+  them, a ban by one instance reaches the others through CrowdSec within two `poll_secs`.
 - Give each instance its own `persistence.path`. Instances don't share or merge state
   files.
 

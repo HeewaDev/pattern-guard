@@ -231,7 +231,23 @@ impl Inner {
     }
 }
 
+/// A ban of the gateway's own, waiting to be pushed to CrowdSec (`[crowdsec] push`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushedBan {
+    pub ip: std::net::IpAddr,
+    pub secs: u64,
+    pub reason: String,
+    /// When the ban began (a late push states the start and what is left of it).
+    pub at: std::time::SystemTime,
+}
+
+/// Bans waiting for the push (at most `MAX_PUSH_QUEUE`; the oldest are dropped).
+const MAX_PUSH_QUEUE: usize = 10_000;
+
 pub struct IntelStore {
+    /// `[crowdsec] push`: the gateway's bans to push, when a push task runs.
+    push_queue: std::sync::Mutex<std::collections::VecDeque<PushedBan>>,
+    push_enabled: std::sync::atomic::AtomicBool,
     inner: RwLock<Inner>,
     /// Entries in the store (kept equal to `Inner::len`), read without the lock.
     len: AtomicUsize,
@@ -250,11 +266,58 @@ impl IntelStore {
     /// A store that keeps at most `max_per_source` entries for every source.
     pub fn new(max_per_source: usize) -> Self {
         Self {
+            push_queue: std::sync::Mutex::default(),
+            push_enabled: std::sync::atomic::AtomicBool::new(false),
             inner: RwLock::default(),
             len: AtomicUsize::new(0),
             evicted: Arc::default(),
             max_per_source: max_per_source.max(1),
             caps: HashMap::new(),
+        }
+    }
+
+    /// Whether a CrowdSec push task takes the gateway's bans (`[crowdsec] push`).
+    pub fn set_push(&self, on: bool) {
+        self.push_enabled
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        if !on {
+            self.lock_push().clear();
+        }
+    }
+
+    fn lock_push(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<PushedBan>> {
+        self.push_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Queues a ban of the gateway's own for the push (when one runs).
+    pub fn queue_push(&self, ban: PushedBan) {
+        if !self.push_enabled.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let mut q = self.lock_push();
+        if q.len() >= MAX_PUSH_QUEUE {
+            q.pop_front();
+        }
+        q.push_back(ban);
+    }
+
+    /// Up to `max` queued bans, oldest first.
+    pub fn take_push(&self, max: usize) -> Vec<PushedBan> {
+        let mut q = self.lock_push();
+        let n = q.len().min(max);
+        q.drain(..n).collect()
+    }
+
+    /// Puts bans a failed push took back at the front (within the cap).
+    pub fn requeue_push(&self, bans: Vec<PushedBan>) {
+        let mut q = self.lock_push();
+        for b in bans.into_iter().rev() {
+            if q.len() >= MAX_PUSH_QUEUE {
+                break;
+            }
+            q.push_front(b);
         }
     }
 
