@@ -1,11 +1,22 @@
-//! `pattern-guard replay`: run an access log through the guard and report.
+//! `pattern-guard replay`: run an access log through the guard and the WAF and report,
+//! per layer, what they would stop: the false positives to fix before a site enforces.
+//!
+//! An access log holds the method, the target (path and query) and the User-Agent, not
+//! the headers or the body: the WAF sees what it can of a request, so it reports fewer
+//! findings than the gateway would (bodies, cookies) and none of the gateway's other
+//! layers (rate limits, bans, protocol). `--no-waf` replays the behavioural engine only.
 
 use std::collections::HashMap;
 
+use pattern_guard::waf::{HttpRequest, Inspector};
 use pattern_guard::{Decision, Guard, Model};
 
 use crate::BoxErr;
 use crate::args::{for_each_record, format_flag, load_config, parse_flags, pct};
+
+/// The gateway's default scores (`[waf] block_score`, `log_score`).
+const WAF_BLOCK: f64 = 7.0;
+const WAF_LOG: f64 = 4.0;
 
 #[derive(Default)]
 struct Bucket {
@@ -13,7 +24,30 @@ struct Bucket {
     total: usize,
     stopped: usize,
     blocked: usize,
+    /// Blocked by the WAF.
+    waf: usize,
     actors: HashMap<String, bool>,
+}
+
+/// One layer's count, overall and on labelled records.
+#[derive(Default)]
+struct Layer {
+    stopped: usize,
+    legit: usize,
+    attack: usize,
+}
+
+impl Layer {
+    fn add(&mut self, stopped: bool, label: Option<bool>) {
+        if stopped {
+            self.stopped += 1;
+            match label {
+                Some(false) => self.legit += 1,
+                Some(true) => self.attack += 1,
+                None => {}
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -24,7 +58,12 @@ struct ActorAgg {
 }
 
 pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
-    let f = parse_flags(args, &["--config", "--model", "--format", "--top"], &[])?;
+    let f = parse_flags(
+        args,
+        &["--config", "--model", "--format", "--top"],
+        &["--no-waf"],
+    )?;
+    let waf = (!f.switches.iter().any(|s| s == "--no-waf")).then(Inspector::new);
     let [log] = f.positional.as_slice() else {
         return Err("replay: expected exactly one LOG argument (use '-' for stdin)".into());
     };
@@ -44,6 +83,12 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
     let mut actors: HashMap<String, ActorAgg> = HashMap::new();
     let (mut total, mut first, mut last) = (0usize, f64::INFINITY, f64::NEG_INFINITY);
     let mut labelled = false;
+    let (mut ml_layer, mut waf_layer, mut either) =
+        (Layer::default(), Layer::default(), Layer::default());
+    let (mut legit_total, mut attack_total) = (0usize, 0usize);
+    // WAF findings that would block, by class and location (legitimate records first,
+    // when labelled: those are the false positives to fix)
+    let mut waf_hits: HashMap<(bool, String), usize> = HashMap::new();
 
     for_each_record(log, format_flag(&f)?, |r| {
         let a = guard.assess(&r.event);
@@ -55,8 +100,40 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
         first = first.min(ts);
         last = last.max(ts);
         *decisions.entry(a.decision.label()).or_default() += 1;
-        let stopped = a.decision.is_mitigation();
-        let blocked = matches!(a.decision, Decision::Block);
+        let ml_stopped = a.decision.is_mitigation();
+        // the WAF on what a log line holds: method, path and query, User-Agent
+        let waf_block = waf.as_ref().and_then(|w| {
+            let headers: Vec<(String, String)> = (r.event.user_agent.iter())
+                .map(|ua| ("user-agent".to_string(), ua.clone()))
+                .collect();
+            let req = HttpRequest {
+                path_and_query: &r.event.target,
+                headers: &headers,
+                content_type: None,
+                body: b"",
+            };
+            let found = w.inspect(&req).findings;
+            let top = found
+                .iter()
+                .filter(|f| f.score >= WAF_LOG)
+                .max_by(|a, b| a.score.total_cmp(&b.score))?;
+            (top.score >= WAF_BLOCK).then(|| format!("{} at {}", top.class.as_str(), top.location))
+        });
+        if let Some(hit) = &waf_block {
+            *waf_hits
+                .entry((r.label != Some(false), hit.clone()))
+                .or_default() += 1;
+        }
+        let stopped = ml_stopped || waf_block.is_some();
+        let blocked = matches!(a.decision, Decision::Block) || waf_block.is_some();
+        ml_layer.add(ml_stopped, r.label);
+        waf_layer.add(waf_block.is_some(), r.label);
+        either.add(stopped, r.label);
+        match r.label {
+            Some(false) => legit_total += 1,
+            Some(true) => attack_total += 1,
+            None => {}
+        }
 
         let agg = actors.entry(r.event.actor.clone()).or_default();
         agg.total += 1;
@@ -64,6 +141,9 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
             agg.stopped += 1;
             for reason in a.reasons.iter().take(2) {
                 *agg.reasons.entry(reason.to_string()).or_default() += 1;
+            }
+            if let Some(hit) = &waf_block {
+                *agg.reasons.entry(format!("waf:{hit}")).or_default() += 1;
             }
         }
 
@@ -79,6 +159,7 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
             b.total += 1;
             b.stopped += stopped as usize;
             b.blocked += blocked as usize;
+            b.waf += waf_block.is_some() as usize;
             let e = b.actors.entry(r.event.actor.clone()).or_default();
             *e |= stopped;
         }
@@ -103,14 +184,84 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
     }
     println!("\n");
 
+    // per layer: what each would stop on its own (a request may be stopped by both)
+    println!(
+        "{:<12} {:>9} {:>9}{}",
+        "layer",
+        "stopped",
+        "of all",
+        if labelled {
+            "   legitimate stopped (false positives)   attacks stopped"
+        } else {
+            ""
+        }
+    );
+    let rows = [
+        ("behaviour", &ml_layer),
+        ("waf", &waf_layer),
+        ("either", &either),
+    ];
+    for (name, l) in rows {
+        if name == "waf" && waf.is_none() {
+            continue;
+        }
+        print!(
+            "{:<12} {:>9} {:>8.2}%",
+            name,
+            l.stopped,
+            pct(l.stopped, total)
+        );
+        if labelled {
+            print!(
+                "   {:>7} of {:<7} ({:>6.3}%)          {:>7} of {:<7} ({:.1}%)",
+                l.legit,
+                legit_total,
+                pct(l.legit, legit_total),
+                l.attack,
+                attack_total,
+                pct(l.attack, attack_total)
+            );
+        }
+        println!();
+    }
+    if waf.is_some() {
+        println!(
+            "(the WAF sees what a log line holds: method, path and query, User-Agent; block score {WAF_BLOCK})"
+        );
+    }
+    if !waf_hits.is_empty() && top > 0 {
+        let mut hits: Vec<_> = waf_hits.iter().collect();
+        // legitimate records first (false positives), then by count
+        hits.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(b.1.cmp(a.1)));
+        println!(
+            "\nWAF blocks by class and location{}:",
+            if labelled {
+                " (legitimate records first: the false positives to fix)"
+            } else {
+                " (review them: real users here are false positives)"
+            }
+        );
+        for ((attack, hit), n) in hits.into_iter().take(top) {
+            let tag = if !labelled {
+                ""
+            } else if *attack {
+                "attack"
+            } else {
+                "LEGIT "
+            };
+            println!("  {tag:<6} {n:>7}  {hit}");
+        }
+    }
+    println!();
+
     if !buckets.is_empty() {
         let mut rows: Vec<_> = buckets.iter().collect();
         rows.sort_by(|a, b| a.1.label.cmp(&b.1.label).then(a.0.cmp(b.0)));
         println!(
-            "{:<44} {:>6} {:>9} {:>9} {:>9} {:>16}",
-            "scenario", "label", "requests", "stopped%", "blocked%", "actors stopped"
+            "{:<44} {:>6} {:>9} {:>9} {:>9} {:>7} {:>16}",
+            "scenario", "label", "requests", "stopped%", "blocked%", "waf%", "actors stopped"
         );
-        println!("{}", "-".repeat(98));
+        println!("{}", "-".repeat(106));
         let (mut lt, mut ls, mut at, mut ast) = (0, 0, 0, 0);
         for (name, b) in &rows {
             let label = match b.label {
@@ -119,12 +270,13 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
                 None => "?",
             };
             println!(
-                "{:<44} {:>6} {:>9} {:>9.1} {:>9.1} {:>9}/{:<6}",
+                "{:<44} {:>6} {:>9} {:>9.1} {:>9.1} {:>7.1} {:>9}/{:<6}",
                 truncate(name, 44),
                 label,
                 b.total,
                 pct(b.stopped, b.total),
                 pct(b.blocked, b.total),
+                pct(b.waf, b.total),
                 b.actors.values().filter(|s| **s).count(),
                 b.actors.len()
             );

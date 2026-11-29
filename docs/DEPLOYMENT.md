@@ -265,6 +265,11 @@ This is how a real false-block rate gets measured before anything is enforced.
 
 **Before you start**
 
+- **Estimate first, from the logs you have.** `pattern-guard replay access.log` (nginx /
+  Apache combined, or JSONL) runs your site's traffic through the behavioural engine and
+  the WAF and reports what each layer would stop, and the WAF's blocks by class and
+  location: every one a real user made is a false positive to fix before going live. A
+  log line holds no body or cookies, so the gateway will see more than replay does.
 - **Hosting.** The gateway has to sit in the request path: a VPS, a container host or
   Kubernetes works. A serverless platform (Vercel, Netlify, …) doesn't let you put a
   proxy in front of the app; put it behind a CDN with the gateway on a server instead,

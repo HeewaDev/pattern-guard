@@ -170,6 +170,52 @@ fn cli_replay_combined_log() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("Replayed 50 requests from 1 actors"));
 }
 
+/// Replay reports per layer: the WAF's blocks on what a log line holds (an injection in
+/// the query, a traversal in the path), by class and location, and none with `--no-waf`.
+#[test]
+fn cli_replay_reports_waf_blocks_per_layer() {
+    let dir = temp_dir("layers");
+    let log = dir.join("access.log");
+    let mut s = String::new();
+    for i in 0..40 {
+        let target = match i {
+            7 => "/search?q=1%27%20UNION%20SELECT%20password%20FROM%20users--".to_string(),
+            21 => "/download/..%2f..%2f..%2fetc%2fpasswd".to_string(),
+            _ => format!("/product/{i}?ref=home"),
+        };
+        s.push_str(&format!(
+            "198.51.100.{} - - [10/Oct/2024:13:00:{:02} +0000] \"GET {target} HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0\"\n",
+            i % 8,
+            i
+        ));
+    }
+    std::fs::write(&log, s).unwrap();
+    let run = |extra: &[&str]| {
+        let out = Command::new(pattern_guard_exe())
+            .arg("replay")
+            .args(extra)
+            .arg(log.to_str().unwrap())
+            .output()
+            .expect("spawn replay");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let out = run(&[]);
+    let waf_row = out
+        .lines()
+        .find(|l| l.starts_with("waf "))
+        .unwrap_or_default();
+    assert!(waf_row.split_whitespace().nth(1) == Some("2"), "{out}");
+    assert!(out.contains("sql_injection at query:q"), "{out}");
+    assert!(out.contains("path_traversal at path"), "{out}");
+    let out = run(&["--no-waf"]);
+    assert!(!out.lines().any(|l| l.starts_with("waf ")), "{out}");
+}
+
 /// A far-future timestamp (bad clock or forged line) must not freeze the replay clock,
 /// and a Basic-auth user name must not be read as the time.
 #[test]

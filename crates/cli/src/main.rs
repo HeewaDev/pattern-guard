@@ -1,7 +1,7 @@
 //! CLI.
 //!
 //! ```text
-//! pattern-guard replay [--config F] [--model M] [--format auto|jsonl|combined] [--top N] LOG
+//! pattern-guard replay [--config F] [--model M] [--format auto|jsonl|combined] [--top N] [--no-waf] LOG
 //! pattern-guard train  [--config F] [--epochs N] [--l2 X] [--lr X] [--no-balance] [--no-augment] [--augment-weight W] -o OUT LOG
 //! pattern-guard --config F [--repeat N] [--] cmd [args]      (wrap a command)
 //! ```
@@ -34,10 +34,12 @@ pub(crate) const USAGE: &str = "\
 pattern-guard — adaptive request-abuse detection
 
 USAGE:
-  pattern-guard replay [--config F] [--model M] [--format auto|jsonl|combined] [--top N] LOG
+  pattern-guard replay [--config F] [--model M] [--format auto|jsonl|combined] [--top N] [--no-waf] LOG
       Replay an access log (JSONL or nginx/Apache combined, '-' for stdin) through the
-      guard and report decisions. With labelled JSONL, also reports false positives and
-      detection per scenario.
+      behavioural engine and the WAF (method, path, query, User-Agent; --no-waf: the
+      engine only) and report what each layer would stop, and the WAF's blocks by class
+      and location. With labelled JSONL, also false positives and detection per layer and
+      per scenario.
 
   pattern-guard train [--config F] [--epochs N] [--l2 X] [--lr X] [--no-balance] [--no-augment] [--augment-weight W] -o OUT LOG
       Train a model on labelled JSONL (`label`: 1 = abusive, 0 = legitimate) and write

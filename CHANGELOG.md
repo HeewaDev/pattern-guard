@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`pattern-guard replay` reports per layer**: the WAF now runs on each log line too
+  (method, path and query, User-Agent; `--no-waf` replays the engine alone), and the
+  report says what the behavioural engine, the WAF and either would stop, false positives
+  and detection per layer for labelled logs, and the WAF's blocks by class and location
+  (legitimate records first): an early false-positive estimate from a site's access logs.
+
 - **BOLA thresholds follow the data a route returns**: a `[bola]` endpoint whose route the
   API inventory labelled with phone numbers, IBANs, secrets, national ids or card numbers
   (`[api] classify_one_in`) uses the stricter thresholds of `sensitivity = "high"`; an
