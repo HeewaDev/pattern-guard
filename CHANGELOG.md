@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **BOLA thresholds follow the data a route returns**: a `[bola]` endpoint whose route the
+  API inventory labelled with phone numbers, IBANs, secrets, national ids or card numbers
+  (`[api] classify_one_in`) uses the stricter thresholds of `sensitivity = "high"`; an
+  e-mail address alone doesn't change them, and a configured `sensitivity` wins
+  (`policy::bola::classification_label`, `Bola::check_labelled`).
+
 - **Session-sequence scoring** (`[sessions]`, off by default, `action = "log"` when on):
   per client IP and per account (the verified user, else a keyed hash of the
   `Authorization` or `X-Api-Key` value), the stages of an attack: recon (`robots.txt`, API

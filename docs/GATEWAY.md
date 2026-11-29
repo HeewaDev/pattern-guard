@@ -526,9 +526,12 @@ Path values made of lower-case letters, `-` and `_` only (`/api/orders/recent`,
 without a verified token.
 
 **Sensitive endpoints.** `sensitivity = "high"` halves an endpoint's count thresholds
-(rounded up, at least 2); thresholds set on the endpoint win over both. Per-route
-data-classification labels will set the sensitivity automatically once the API inventory
-classifies routes; a configured `sensitivity` keeps winning.
+(rounded up, at least 2); thresholds set on the endpoint win over both. The route's
+data-classification label sets it automatically: once the API inventory found phone
+numbers, IBANs, secrets, national ids or card numbers in the route's sampled answers
+(`[api] classify_one_in`, see [Sensitive data](#sensitive-data-endpoint-labels-and-log-masking)),
+the endpoint counts as `high`; e-mail addresses alone, which nearly every account answer
+holds, don't. A configured `sensitivity` keeps winning.
 
 **What happens.** `action` belongs to the section (or to an endpoint) and is independent
 of `mode`; in detect mode nothing is enforced anyway. With `log` (the default) a flagged

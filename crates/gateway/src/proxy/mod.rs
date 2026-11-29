@@ -156,13 +156,22 @@ pub async fn handle(
         .operations
         .check(&state.learned.operations, ip, &parts, &body);
     // BOLA: a verified user on an object endpoint (settled with the response below)
-    let (bola_hit, mut bola_ticket) = (c.bola).check(
+    // with the route's data label: personal data makes its thresholds stricter
+    let label = || {
+        (state.learned.inventory).sensitivity_of(
+            parts.method.as_str(),
+            parts.uri.path(),
+            c.api_spec.as_deref(),
+        )
+    };
+    let (bola_hit, mut bola_ticket) = (c.bola).check_labelled(
         &state.learned.bola,
         &state.runtime.metrics,
         user,
         &parts,
         &body,
         now,
+        &label,
     );
     let violation = c.protocol.check(&parts);
     let trap = c.bans.trap(parts.uri.path()).map(str::to_string);

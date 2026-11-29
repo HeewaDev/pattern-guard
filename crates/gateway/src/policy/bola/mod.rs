@@ -37,8 +37,9 @@
 //! * **Response**: the section's own `action` (`log` by default; `challenge`, `block`),
 //!   per endpoint if set, enforced like any layer only in prevent mode, and never
 //!   counted towards IP bans (verdict.rs: a user's signal says nothing about the others
-//!   behind the IP). `sensitivity = "high"` halves an endpoint's thresholds; so will a
-//!   data-classification label once there are any ([`classification_label`], the hook).
+//!   behind the IP). `sensitivity = "high"` halves an endpoint's thresholds; so does a
+//!   data-classification label of the route more sensitive than an e-mail address
+//!   ([`classification_label`]).
 //!
 //! Users and objects are 64-bit SHA-256 hashes; every table is a capped LRU
 //! (`store.rs`).
@@ -56,6 +57,7 @@ use hyper::{Method, Response};
 
 use super::fields;
 use crate::config::{BolaAction, BolaConfig, BolaEndpointConfig, Sensitivity};
+use crate::hardening::classify::Class;
 use crate::identity::{Claim, User};
 use crate::observability::metrics::Metrics;
 use crate::policy::path::PathView;
@@ -109,8 +111,6 @@ struct Endpoint {
     /// Which learned state is this endpoint's (stable across reloads, by name).
     id: u64,
     name: String,
-    /// The configured route template (`/api/orders/{id}`).
-    path: String,
     segs: Vec<Seg>,
     /// Index in `segs` of the object parameter.
     param: usize,
@@ -206,7 +206,6 @@ impl Endpoint {
         Ok(Self {
             id,
             name: c.name.clone().unwrap_or_else(|| c.path.clone()),
-            path: c.path.clone(),
             segs,
             param,
             param_name,
@@ -301,15 +300,19 @@ impl Endpoint {
     }
 }
 
-/// **Hook for per-endpoint data-classification labels.** The label the API inventory
-/// gives the route `template` (an endpoint's configured `path`, such as
-/// `/api/orders/{id}`), once it classifies the data routes return. `High` makes
-/// [`Bola::check`] use stricter thresholds (half, as `sensitivity = "high"` does) unless
-/// the endpoint sets `sensitivity` or the thresholds itself. There are no labels yet, so
-/// this is always `None`; plugging them in means answering here (and passing what it
-/// needs in).
-pub fn classification_label(_template: &str) -> Option<Sensitivity> {
-    None
+/// The sensitivity a route's data-classification label gives a `[bola]` endpoint: the
+/// most sensitive data the API inventory found in the route's sampled answers (`[api]
+/// classify_one_in`, `Inventory::sensitivity_of`). Phone numbers, IBANs, secrets,
+/// national ids and card numbers make it `High` (half the thresholds, as `sensitivity
+/// = "high"` does) unless the endpoint sets `sensitivity` or the thresholds itself; an
+/// e-mail address alone, which nearly every account answer holds, doesn't.
+pub fn classification_label(label: Option<Class>) -> Option<Sensitivity> {
+    match label? {
+        Class::Email => None,
+        Class::Phone | Class::Iban | Class::Secret | Class::NationalId | Class::Card => {
+            Some(Sensitivity::High)
+        }
+    }
 }
 
 /// `%XX` decoding of a path segment (`+` is not a space in a path).
@@ -452,8 +455,9 @@ impl Bola {
         self.endpoints.iter().map(|e| e.id).collect()
     }
 
-    /// Judges a request of `user` at `now` (Unix seconds). The ticket must be settled
-    /// with the upstream's answer ([`Ticket::settle`]).
+    /// Judges a request of `user` at `now` (Unix seconds), without a data-classification
+    /// label (see [`Bola::check_labelled`]). The ticket must be settled with the
+    /// upstream's answer ([`Ticket::settle`]).
     pub fn check(
         &self,
         state: &BolaState,
@@ -462,6 +466,22 @@ impl Bola {
         parts: &Parts,
         body: &[u8],
         now: u64,
+    ) -> (Option<BolaHit>, Ticket<'_>) {
+        self.check_labelled(state, metrics, user, parts, body, now, &|| None)
+    }
+
+    /// [`Bola::check`], with `label`: the data-classification label of the request's
+    /// route (asked only for a request on an endpoint; see [`classification_label`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_labelled(
+        &self,
+        state: &BolaState,
+        metrics: &Metrics,
+        user: Option<User>,
+        parts: &Parts,
+        body: &[u8],
+        now: u64,
+        label: &dyn Fn() -> Option<Class>,
     ) -> (Option<BolaHit>, Ticket<'_>) {
         let mut ticket = Ticket {
             bola: self,
@@ -513,7 +533,7 @@ impl Bola {
             .flatten();
         let blocks = numeric.map(blocks);
         let polluted = self.pollution && polluted(ep, parts, body, &value);
-        let t = ep.thresholds(classification_label(&ep.path));
+        let t = ep.thresholds(classification_label(label()));
 
         let mut g = state.lock();
         g.fit(self.limits);

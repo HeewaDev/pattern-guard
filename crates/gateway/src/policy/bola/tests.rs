@@ -327,6 +327,23 @@ fn sensitivity_and_overrides() {
         25,
         "the configured sensitivity wins over a label"
     );
+    // the inventory's data labels: personal data rarer than an e-mail address is High
+    use crate::hardening::classify::Class;
+    assert_eq!(classification_label(None), None);
+    assert_eq!(classification_label(Some(Class::Email)), None);
+    for c in [
+        Class::Phone,
+        Class::Iban,
+        Class::Secret,
+        Class::NationalId,
+        Class::Card,
+    ] {
+        assert_eq!(
+            classification_label(Some(c)),
+            Some(Sensitivity::High),
+            "{c:?}"
+        );
+    }
 }
 
 #[test]
