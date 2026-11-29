@@ -104,6 +104,9 @@ pub struct GatewayConfig {
     /// TLS termination on `listen`, with HTTP/2 and JA4 fingerprints (off by default).
     #[serde(default)]
     pub tls: TlsConfig,
+    /// A decision endpoint for nginx `auth_request` and Envoy `ext_authz` (off by default).
+    #[serde(default)]
+    pub authz: AuthzConfig,
     /// Country-based access control from an IP-to-country CSV.
     #[serde(default)]
     pub geo: GeoConfig,
@@ -1159,6 +1162,44 @@ pub enum LeakAction {
     Log,
 }
 
+/// `[authz]`: decisions without forwarding, for a proxy in front that asks (see
+/// `proxy/authz.rs`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthzConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Its own listener (keep it private: the proxy that asks is its only client).
+    #[serde(default = "d_authz_listen")]
+    pub listen: SocketAddr,
+    /// Without `X-Original-URI`, the request's own path is the original one, without
+    /// this prefix (Envoy's `ext_authz` `path_prefix`).
+    #[serde(default)]
+    pub path_prefix: String,
+    /// The status of a challenge (nginx: `error_page 401 = @challenge`).
+    #[serde(default = "d_authz_challenge")]
+    pub challenge_status: u16,
+    /// The status of a block.
+    #[serde(default = "d_authz_block")]
+    pub block_status: u16,
+}
+
+impl Default for AuthzConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_authz_listen() -> SocketAddr {
+    "127.0.0.1:9100".parse().unwrap()
+}
+fn d_authz_challenge() -> u16 {
+    401
+}
+fn d_authz_block() -> u16 {
+    403
+}
+
 /// `[tls]`: HTTPS on `listen` (see `tls/mod.rs`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1739,6 +1780,14 @@ impl GatewayConfig {
         }
         if !(1..=4).contains(&self.waf.paranoia) {
             return Err("waf.paranoia must be 1–4".into());
+        }
+        let a = &self.authz;
+        let deny = |s: u16| (400..=599).contains(&s);
+        if !deny(a.challenge_status) || !deny(a.block_status) {
+            return Err("authz: challenge_status and block_status must be 4xx or 5xx".into());
+        }
+        if !a.path_prefix.is_empty() && !a.path_prefix.starts_with('/') {
+            return Err("authz.path_prefix must start with /".into());
         }
         let t = &self.tls;
         if t.enabled && (t.cert.is_none() || t.key.is_none()) {

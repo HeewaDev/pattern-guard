@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Decision endpoint for nginx `auth_request` and Envoy `ext_authz`** (`[authz]`, off by
+  default): on its own listener (`listen`, 127.0.0.1:9100), a check names the original
+  request (`X-Original-URI` / `X-Original-Method`, or its own path minus `path_prefix`);
+  the gateway judges it like any request and answers 200 (with `X-Pattern-Guard-Request-Id`,
+  `-Action`, `-Bot-Score`, `-Risk`), `challenge_status` (401) or `block_status` (403);
+  detect mode always 200. Nothing is forwarded: no body, no response-side checks, no
+  outcomes for the behavioural engine. `pattern_guard_gateway::serve_authz` for embedding.
+
 - **TLS termination, HTTP/2 and JA4 fingerprints** (`[tls]`, off by default): `listen`
   serves HTTPS (rustls with the ring provider; TLS 1.2 and 1.3, `min_version`), HTTP/2 to
   clients through ALPN (`http2`), certificate chain and key reloaded with the config. The

@@ -1,6 +1,7 @@
 //! Request path: access lists → threat intel → WAF → behavioural ML → one decision →
 //! enforce (or log, in detect mode) → forward → feed the response back to the engine.
 
+pub(crate) mod authz;
 mod blocking;
 mod client_ip;
 mod decision_log;
@@ -651,6 +652,20 @@ pub async fn handle(
         user,
         bola: bola_hit.as_ref(),
     };
+
+    // ---- `[authz]`: the decision is the answer; nothing is forwarded ----
+    if parts.extensions.get::<authz::Check>().is_some() {
+        if enforce && action == Action::Delay {
+            let d = match assessment.decision {
+                Decision::Delay(d) => d,
+                _ => Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0)),
+            };
+            tokio::time::sleep(d.min(Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0)))).await;
+        }
+        let status = authz::status(&c.cfg.authz, enforce, action);
+        log_decision(&state, &parts, &ctx, status);
+        return Ok(authz::answer(status, &id, &assessment, action));
+    }
 
     // ---- enforce ----
     if enforce {

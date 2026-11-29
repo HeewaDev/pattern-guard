@@ -58,6 +58,7 @@ client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your app
 | Security headers, data-leak blocking on responses | ✅ `[response_headers]`, `[response_inspection]` |
 | Country access control | ✅ `[geo]` with an IP-to-country CSV |
 | Origin authentication (the app refuses traffic that went around the gateway) | ✅ `[origin_auth]` |
+| Keep your proxy: decisions for nginx `auth_request` / Envoy `ext_authz` | 🧪 `[authz]`: allow 200, challenge 401, block 403, nothing forwarded |
 | Operations: learned state across restarts, config reload, graceful shutdown | ✅ `[persistence]`, SIGHUP reload, connection draining |
 | Red-team harness: an adaptive attacker and AI-agent-like scenarios against a vulnerable shop | ✅ `tools/redteam` (CI, not gating) |
 | Proven on real production traffic | ⬜ **not yet.** Every number below comes from synthetic traffic or public payload lists. A shadow deployment guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#8-shadow-deployment-on-a-live-site-detect-mode-first) |

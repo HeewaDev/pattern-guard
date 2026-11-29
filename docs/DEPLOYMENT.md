@@ -86,6 +86,10 @@ pattern-guard-gateway --config /etc/pattern-guard/gateway.toml --check
 
 ## 2. TLS terminator in front
 
+Or keep your proxy and only ask the gateway: `[authz]` answers nginx's `auth_request` and
+Envoy's `ext_authz` (see [GATEWAY.md](GATEWAY.md#decision-endpoint-nginx-auth_request-envoy-ext_authz));
+it sees no bodies and no answers, so it judges less than a gateway in the request path.
+
 Or none: `[tls]` with your certificate (Let's Encrypt's `fullchain.pem` and `privkey.pem`
 work as they are; renew them and `systemctl reload pattern-guard-gateway`), `listen =
 "0.0.0.0:443"`, and no `trusted_proxies`. A terminator in front stays the choice for HTTP/3

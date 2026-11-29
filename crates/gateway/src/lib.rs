@@ -96,6 +96,12 @@ pub fn start_background(state: &Arc<State>, admin: Option<TcpListener>) -> Resul
 
 /// Binds listeners from the config and runs until SIGTERM or SIGINT, then shuts down
 /// gracefully (see [`run_until`]). With `config_path` (the file `cfg` was loaded from),
+/// The `[authz]` decision endpoint on a bound listener (runs forever): for tests and
+/// embedding; [`run`] starts it from the config.
+pub async fn serve_authz(state: Arc<State>, listener: TcpListener) {
+    server::serve_authz_until(state, listener, shutdown::Token::never()).await
+}
+
 /// a `SIGHUP` reloads the config from it (Unix).
 pub async fn run(cfg: GatewayConfig, config_path: Option<PathBuf>) -> Result<(), String> {
     let listener = TcpListener::bind(cfg.listen)
@@ -153,6 +159,14 @@ pub async fn run_until(
         c.cfg.mode,
         state.learned.guard.model().description
     );
+    if c.cfg.authz.enabled {
+        let a = c.cfg.authz.listen;
+        let l = TcpListener::bind(a)
+            .await
+            .map_err(|e| format!("authz: cannot listen on {a}: {e}"))?;
+        eprintln!("pattern-guard-gateway: authz decisions on {a}");
+        tokio::spawn(server::serve_authz_until(state.clone(), l, drain.token()));
+    }
     let accept = tokio::spawn(server::serve_until(state.clone(), listener, drain.token()));
     stop.await;
     shutdown::finish(&state, &drain, saver).await;

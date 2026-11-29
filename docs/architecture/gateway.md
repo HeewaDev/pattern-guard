@@ -47,6 +47,7 @@ learning layers.
 | `intel/feeds.rs` | Tails Suricata EVE and Wazuh alert files |
 | `intel/tasks.rs` | `IntelTasks`: the running CrowdSec and feed tasks, restarted on reload when their config changes |
 | `hardening/headers.rs` | Security headers added to responses, fingerprinting headers removed |
+| `proxy/authz.rs` | `[authz]`: rewriting a check into the request it asks about (`X-Original-*`, `path_prefix`), the answer's status and headers; `server::serve_authz_until` is its listener |
 | `tls/mod.rs`, `tls/ja4.rs` | `[tls]`: the rustls server config (certificates read on compile), reading the ClientHello before the handshake and replaying it (`Prefixed`), the JA4 fingerprint (`Fingerprint`, in each request's extensions) |
 | `proxy/tunnel.rs` | `[websocket]`: recognising a handshake, the allowed paths, the upgrade headers towards the app, and the tunnel (`copy_bidirectional` between the two upgraded connections) |
 | `policy/sessions.rs` | `[sessions]`: `Sessions` (stage times per IP and account session, learned), `Keys`, `Evidence`, `record` (the ordered chain decides), `blocked` (accounts a decision blocked), `recon_path` |

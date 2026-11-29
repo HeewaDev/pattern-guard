@@ -121,7 +121,7 @@ open-appsec's engine (Apache-2.0) and OWASP CRS. The full list, with source path
 - [x] WebSocket passthrough (`[websocket]`: the handshake judged, then tunnelled). [ ] HTTP/2 to upstream; stream bodies beyond the inspection window.
 - [x] Graceful shutdown and connection draining (`limits.shutdown_grace_secs`). [ ] Configurable fail-open/fail-closed.
 - [x] Dockerfile (Debian slim, non-root), docker-compose demo, hardened systemd unit in `deploy/`. [ ] CrowdSec in the compose demo, Helm chart.
-- [ ] `ext_authz` (Envoy) / `auth_request` (nginx) decision endpoint for users who keep their proxy.
+- [x] `ext_authz` (Envoy) / `auth_request` (nginx) decision endpoint for users who keep their proxy (`[authz]`).
 
 **Done when:** ≥ 100k req/s at p99 ≤ 5 ms on 8 vCPU; restart keeps learned state; config
 reload drops no connections; `docker compose up` protects a demo app in ≤ 10 minutes.

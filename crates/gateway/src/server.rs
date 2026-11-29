@@ -294,6 +294,45 @@ async fn serve_request(
     proxy::handle(st, c, peer, req).await
 }
 
+/// The `[authz]` listener: decisions for a proxy that asks first (nginx `auth_request`,
+/// Envoy `ext_authz`). Plain HTTP/1.1; each check is rewritten into the request it asks
+/// about (`proxy::authz::rewrite`) and judged by `proxy::handle`, which answers instead of
+/// forwarding. Runs until `token` drains.
+pub(crate) async fn serve_authz_until(state: Arc<State>, listener: TcpListener, mut token: Token) {
+    loop {
+        let accepted = tokio::select! {
+            r = listener.accept() => r,
+            _ = token.draining() => return,
+        };
+        let Ok((stream, peer)) = accepted else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let st = state.clone();
+        let c = state.compiled();
+        let header_timeout = Duration::from_secs(c.cfg.limits.header_read_timeout_secs.max(1));
+        let conn_token = token.child();
+        tokio::spawn(async move {
+            let svc = service_fn(move |mut req: hyper::Request<Incoming>| {
+                let st = st.clone();
+                async move {
+                    let c = st.compiled();
+                    if let Err(refused) = proxy::authz::rewrite(&c.cfg.authz, &mut req) {
+                        return Ok(*refused);
+                    }
+                    serve_request(st, peer, req, None).await
+                }
+            });
+            let mut b = http1::Builder::new();
+            b.timer(TokioTimer::new())
+                .header_read_timeout(header_timeout)
+                .keep_alive(true);
+            let conn = b.serve_connection(TokioIo::new(stream), svc);
+            shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown()).await;
+        });
+    }
+}
+
 /// Accept loop for the protected listener. Runs forever (accept errors are retried).
 pub async fn serve(state: Arc<State>, listener: TcpListener) {
     serve_until(state, listener, Token::never()).await

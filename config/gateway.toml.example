@@ -344,6 +344,16 @@ slow_secs = 2.0
 max_routes = 10000
 exclude_paths = []
 
+# ---- Decision endpoint for nginx auth_request / Envoy ext_authz (off by default): judges
+# the request named by X-Original-URI / X-Original-Method (or its own path minus
+# path_prefix) and answers 200 / challenge_status / block_status; nothing is forwarded.
+[authz]
+enabled = false
+listen = "127.0.0.1:9100"              # private: the asking proxy is its only client
+path_prefix = ""                       # Envoy: its ext_authz path_prefix
+challenge_status = 401
+block_status = 403
+
 # ---- TLS termination with HTTP/2 and JA4 fingerprints (off by default). With it,
 # `listen` serves HTTPS; certificates are read again on a reload.
 [tls]
