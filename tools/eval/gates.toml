@@ -14,8 +14,8 @@
 
 # waf_eval: development attacks (PayloadsAllTheThings) and the benign corpus
 [waf_dev]
-attacks_blocked_pct = { min = 82.0 }      # 82.56 % of 4 437
-cmdi_blocked_pct = { min = 55.2 }         # 55.79 % of 432
+attacks_blocked_pct = { min = 82.7 }      # 83.21 % of 4 437
+cmdi_blocked_pct = { min = 62.0 }         # 62.50 % of 432
 lfi_blocked_pct = { min = 65.5 }          # 66.05 % of 751
 nosql_blocked_pct = { min = 61.0 }        # 61.54 % of 26
 sqli_blocked_pct = { min = 94.4 }         # 94.96 % of 1 132
@@ -30,13 +30,13 @@ user-agents_false_blocks = { max = 0 }
 
 # crs_eval: OWASP CRS regression tests, rules of every paranoia level (development data)
 [crs]
-attacks_blocked_pct = { min = 58.8 }      # 59.33 % of 3 730 (categories 930–944)
+attacks_blocked_pct = { min = 59.4 }      # 59.97 % of 3 730 (categories 930–944)
 negatives_blocked_pct = { max = 10.2 }    # 9.67 % of 765
 cat930_blocked_pct = { min = 77.1 }       # 77.61 % of 67, local file inclusion
 cat931_blocked_pct = { min = 24.3 }       # 27.03 % of 37, remote file inclusion
-cat932_blocked_pct = { min = 39.4 }       # 39.97 % of 793, remote code execution
-cat933_blocked_pct = { min = 41.4 }       # 41.90 % of 327, PHP injection
-cat934_blocked_pct = { min = 69.5 }       # 70.00 % of 240, generic (SSRF / SSTI / Node)
+cat932_blocked_pct = { min = 40.8 }       # 41.36 % of 793, remote code execution
+cat933_blocked_pct = { min = 45.0 }       # 45.57 % of 327, PHP injection
+cat934_blocked_pct = { min = 69.9 }       # 70.42 % of 240, generic (SSRF / SSTI / Node)
 cat941_blocked_pct = { min = 62.1 }       # 62.68 % of 209, XSS
 cat942_blocked_pct = { min = 45.3 }       # 45.81 % of 871, SQL injection
 cat943_blocked_pct = { min = 93.0 }       # 95.35 % of 43, session fixation
@@ -44,7 +44,7 @@ cat944_blocked_pct = { min = 83.3 }       # 83.81 % of 1 143, Java
 
 # crs_eval --pl 1: paranoia level 1 rules only (the ROADMAP KPI)
 [crs_pl1]
-attacks_blocked_pct = { min = 70.8 }      # 71.37 % of 2 082
+attacks_blocked_pct = { min = 71.9 }      # 72.43 % of 2 082
 negatives_blocked_pct = { max = 13.8 }    # 13.25 % of 453
 
 # realworld_eval: the adaptive engine with the built-in model on one simulated hour

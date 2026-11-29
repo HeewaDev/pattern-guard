@@ -68,7 +68,16 @@ struct Command {
     globbed: bool,
     /// an argument names a sensitive file through wildcards (`/e*c/pa*wd`)
     glob_file: bool,
+    /// reached through a command that runs another (`time sh -c id`, `nohup bash -i`)
+    wrapped: bool,
 }
+
+/// Commands that run the command after them (with their own flags first).
+const WRAPPERS: &[&str] = &[
+    "time", "watch", "nice", "nohup", "timeout", "sudo", "doas", "xargs", "stdbuf", "ionice",
+    "strace", "ltrace", "exec", "command", "builtin", "busybox", "chroot", "setsid", "taskset",
+    "flock", "unbuffer",
+];
 
 pub(crate) struct Shell {
     commands: HashSet<String>,
@@ -159,6 +168,8 @@ impl Shell {
         let mut dangerous = false;
         // a chained command with a shell's arguments, or on its own (`;ps`, `;perf -v`)
         let mut chained_shellish = false;
+        // a dangerous command run through another (`time sh -c whoami`, `nohup bash -i`)
+        let mut wrapped_dangerous = false;
         let mut globbed = false;
         let mut glob_file = false;
         let mut commands = 0;
@@ -209,6 +220,8 @@ impl Shell {
                         .is_some_and(|f| f.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()))
                 });
                 chained_shellish |= !at_value_start && (c.has_args || c.bare || long_flag);
+                wrapped_dangerous |=
+                    c.wrapped && (c.has_args || c.bare) && self.dangerous.contains(c.name.as_str());
             }
             first = false;
             match next {
@@ -239,6 +252,10 @@ impl Shell {
         if dangerous {
             out.push(("shell_dangerous_command", 2.0));
         }
+        // nobody writes `time sh -c` or `watch -n 1 sh -i` in prose
+        if wrapped_dangerous {
+            out.push(("shell_wrapped_command", 2.0));
+        }
         if commands >= 3 {
             out.push(("shell_command_sequence", 2.0));
         }
@@ -257,6 +274,42 @@ impl Shell {
     /// like a shell's (flags, paths, variables, redirections), whether it has no
     /// arguments at all, and whether wildcards hide the command or a sensitive file.
     fn command(&self, segment: &str) -> Option<Command> {
+        let c = self.command_word(segment)?;
+        if !WRAPPERS.contains(&c.name.as_str()) || c.bare {
+            return Some(c);
+        }
+        // the wrapped command: after the wrapper's flags and their values (`watch -n 1`,
+        // `timeout 5s`, `sudo -u root`)
+        let mut words = segment.split_whitespace().skip_while(|w| {
+            !w.rsplit('/')
+                .next()
+                .unwrap_or(w)
+                .starts_with(c.name.as_str())
+        });
+        words.next(); // the wrapper itself
+        let mut rest: Vec<&str> = words.collect();
+        while let Some(w) = rest.first() {
+            let flag_or_value = w.starts_with('-')
+                || w.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                || (w.len() <= 4
+                    && w.ends_with(['s', 'm'])
+                    && w[..w.len() - 1].bytes().all(|b| b.is_ascii_digit()))
+                || (rest.len() > 1 && matches!(*w, "root" | "www-data"));
+            if !flag_or_value {
+                break;
+            }
+            rest.remove(0);
+        }
+        match self.command_word(&rest.join(" ")) {
+            Some(mut inner) => {
+                inner.wrapped = true;
+                Some(inner)
+            }
+            None => Some(c),
+        }
+    }
+
+    fn command_word(&self, segment: &str) -> Option<Command> {
         let mut words = segment.split_whitespace().peekable();
         // skip `!`, variable assignments (a=b cmd) and redirections before the command
         while let Some(w) = words.peek() {
@@ -316,6 +369,7 @@ impl Shell {
             bare: rest.is_empty(),
             globbed,
             glob_file,
+            wrapped: false,
         })
     }
 

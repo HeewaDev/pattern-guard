@@ -556,6 +556,17 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             7.0,
             r"<\?(php\b|=|\s)\s*(echo\b|print\b|\$\w|[a-z_]\w*\s*\()",
         ),
+        // a high-risk PHP function called with a string, variable or number, or with none,
+        // comments allowed before the parenthesis (`exec/*x*/('id')`); prose puts words
+        // in parentheses (`the system (as designed)`)
+        i(
+            PhpInjection,
+            "php_high_risk_call",
+            7.0,
+            r#"\b(system|exec|passthru|shell_exec|popen|proc_open|pcntl_exec|assert|create_function|call_user_func(_array)?)\s*(/\*.*?\*/\s*)*\(\s*(["'$\d]|\))"#,
+        ),
+        // `<?=` is PHP's echo: any expression after it (`<?= "x"`, `<?=1;echo 1;`) is code
+        i(PhpInjection, "php_short_echo", 2.0, r#"<\?=\s*(["'(\[\d])"#),
         i(
             PhpInjection,
             "php_tag_with_execution",

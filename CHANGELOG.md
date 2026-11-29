@@ -495,6 +495,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **WAF: wrapped commands and PHP calls (CRS PL1 71.4 % → 72.4 %).** A dangerous command run
+  through another (`time sh -c whoami`, `watch -n 1 sh -i`, `nohup bash -i`, `sudo -u root
+  bash -c id`) adds `shell_wrapped_command` (the shell analyser now looks through `time`,
+  `watch`, `nice`, `nohup`, `timeout`, `sudo`, `xargs`, `busybox`, … and their flags); prose
+  with the same words has no shell arguments. `php_high_risk_call` (7): `system`, `exec`,
+  `passthru`, `shell_exec`, `popen`, `proc_open`, `assert`, `create_function`, … called with
+  a string, variable or number or with nothing, comments allowed before the parenthesis
+  (`exec/*x*/('id')`); `php_short_echo`: `<?=` before an expression. PHP function names
+  from the CRS list are also found with a comment before their parenthesis.
+
 - **WAF accuracy (CRS PL1 64.6 % → 71.4 %, all levels 54.6 % → 59.3 %, blocked negatives
   unchanged, benign corpus unchanged).** File names in upload headers (`X-Filename`,
   `X_Filename`, `X.Filename`, `X-File-Name`) get the checks of a multipart file name

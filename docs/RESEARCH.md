@@ -20,24 +20,26 @@ requests in categories 930–944).
 |---|---|---|---|
 | 930 local file inclusion | 67 | 23.9 % | 77.6 % |
 | 931 remote file inclusion | 37 | 10.8 % | 27.0 % |
-| 932 remote code execution | 793 | 9.1 % | 40.0 % |
-| 933 PHP injection | 327 | 1.8 % | 41.9 % |
-| 934 generic (SSRF, SSTI, Node, prototype pollution) | 240 | 7.5 % | 70.0 % |
+| 932 remote code execution | 793 | 9.1 % | 41.4 % |
+| 933 PHP injection | 327 | 1.8 % | 45.6 % |
+| 934 generic (SSRF, SSTI, Node, prototype pollution) | 240 | 7.5 % | 70.4 % |
 | 941 XSS | 209 | 34.9 % | 62.7 % |
 | 942 SQL injection | 871 | 20.0 % | 45.8 % |
 | 943 session fixation | 43 | 4.7 % | 95.3 % |
 | 944 Java (deserialisation, Log4Shell, class names) | 1 143 | 6.6 % | 83.8 % |
-| **All attack categories** | **3 730** | **11.8 %** | **59.3 %** |
+| **All attack categories** | **3 730** | **11.8 %** | **60.0 %** |
 
-Rules at paranoia level 1, the CRS default: 71.4 % of 2 082 attack tests blocked.
+Rules at paranoia level 1, the CRS default: 72.4 % of 2 082 attack tests blocked.
 Multipart attacks (922): 100 % of 27; protocol enforcement (920): 22.5 %.
 
 "Blocked now" was last measured on 2026-11-29 with `scripts/eval_gates.sh` on the data that
 `scripts/fetch_eval_data.sh` pins (CRS commit 2de4afc). The 53.4 % in the WAF 2.0 CHANGELOG
 entry is the figure when WAF 2.0 landed; later SQL, file-inclusion and PHP rules raised it to
 54.3 %, the red-team fixes to 54.6 %, and the 2026-11-29 work (upload file-name headers,
-cookie names, AI-assistant files, commands chained at a value's start) to 59.3 %, the figure
-the README and FEATURES.md give. The blocked negatives didn't move (9.7 %, 13.2 % at PL1).
+cookie names, AI-assistant files, commands chained at a value's start) to 59.3 %, and wrapped
+commands, PHP short echo tags and high-risk PHP calls to 60.0 %, the figure the README and
+FEATURES.md give. Blocked negatives: 9.8 % (13.5 % at PL1), one more than before
+(`<?xphp system('id')`: not a PHP tag, but a high-risk call).
 
 **Since WAF 2.0 these tests are a development set.** The detectors added in WAF 2.0 (CRS
 word lists, base64 / UTF-7 decoding, Java, SQL tokenizer, XSS evasions, shell and URL

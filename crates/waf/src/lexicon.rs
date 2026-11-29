@@ -136,7 +136,8 @@ impl Lexicons {
                     let before_ok = m.start() == 0
                         || !(bytes[m.start() - 1].is_ascii_alphanumeric()
                             || bytes[m.start() - 1] == b'_');
-                    let after = value[m.end()..].trim_start();
+                    // `exec/*x*/()`: PHP reads a comment as a space
+                    let after = skip_space_and_comments(&value[m.end()..]);
                     before_ok && after.starts_with('(')
                 }
                 _ => true,
@@ -146,6 +147,20 @@ impl Lexicons {
             }
         }
         out
+    }
+}
+
+/// `s` after leading whitespace and `/*…*/` comments.
+fn skip_space_and_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        match s
+            .strip_prefix("/*")
+            .and_then(|r| r.find("*/").map(|e| &r[e + 2..]))
+        {
+            Some(rest) => s = rest,
+            None => return s,
+        }
     }
 }
 

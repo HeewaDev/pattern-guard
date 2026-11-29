@@ -1186,3 +1186,54 @@ fn upload_headers_cookie_names_and_leading_commands() {
         assert!(value_score(&w, benign) < BLOCK, "{benign}");
     }
 }
+
+/// CRS 932230 / 932250 (development data): a dangerous command run through another one
+/// (`time sh -c whoami`, `watch -n 1 sh -i`), scored 6; prose with the same words is not.
+#[test]
+fn wrapped_commands() {
+    let w = Inspector::new();
+    for attack in [
+        "time sh -c whoami",
+        "watch -n 1 sh -i",
+        "nohup bash -i",
+        "timeout 5s nc -e /bin/sh 10.0.0.1 4444",
+        "sudo -u root bash -c id",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "time is money",
+        "nice python tutorials for beginners",
+        "watch the sh show",
+        "Please time how long it takes",
+        "sudo make me a sandwich",
+        "exec summary for the board",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
+
+/// CRS 933100 / 933160 (development data): PHP's short echo tag with an expression
+/// (`<?= "test"`, scored 5), and a high-risk call with a comment before its parenthesis
+/// (`exec/*comment*/()`).
+#[test]
+fn php_short_echo_and_commented_calls() {
+    let w = Inspector::new();
+    for attack in [
+        "<?= \"test\"",
+        "<?=1;echo 1;",
+        "<?= system('id') ?>",
+        "exec/*comment*/('id')",
+        "exec /*comment*/ ('ls')",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "<?xml version=\"1.0\"?>",
+        "Is a <?= tag allowed in templates?",
+        "exec summary (draft)",
+        "the system (as designed) works",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
