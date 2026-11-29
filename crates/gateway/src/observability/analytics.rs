@@ -387,11 +387,14 @@ impl Analytics {
         let mut current = Counts::default();
         for s in &self.live {
             let mut live = lock(s);
-            if live.minute < now_minute {
-                self.flush(&mut live);
-                live.minute = now_minute;
-            } else if live.minute == now_minute {
-                current.merge(&live.counts, LIVE_TOP);
+            match live.minute.cmp(&now_minute) {
+                std::cmp::Ordering::Less => {
+                    self.flush(&mut live);
+                    live.minute = now_minute;
+                }
+                std::cmp::Ordering::Equal => current.merge(&live.counts, LIVE_TOP),
+                // a request stamped later than this read's clock: next read
+                std::cmp::Ordering::Greater => {}
             }
         }
         let h = lock(&self.history);
