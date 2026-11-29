@@ -481,6 +481,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **WAF: two red-team bypasses closed.** A column comparison after a number with SQL
+  comments for spaces (`1/**/OR/**/hidden=1` scored 2, `1 OR hidden=1` 7): the
+  column-breakout check reads `/*…*/` as a space (a MySQL versioned comment keeps its
+  content). A bare command in backticks glued to the argument before it
+  (`` 127.0.0.1`id` ``, 4 like Markdown inline code): new indicator
+  `backtick_command_glued` (7), for a letter, a digit or `=` right before the backtick;
+  Markdown's space before inline code and MySQL's `` users.`id` `` stay at 4.
+
 - **WAF panic on a crafted URL host** (medium, found by the 24 h fuzz run): a host with a
   `0x` part holding a non-ASCII character, such as an invalid byte decoded to U+FFFD
   (`ftp://0xet x\xff/`), made the SSRF analysis cut the hex digits through the character

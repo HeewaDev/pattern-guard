@@ -1091,3 +1091,35 @@ fn shell_wildcard_evasions() {
         assert!(form(benign) < BLOCK, "{benign}");
     }
 }
+
+/// Red-team harness (tools/redteam, 2026-11-29): a column comparison after a number with
+/// SQL comments for spaces (`1/**/OR/**/hidden=1` scored 2 where `1 OR hidden=1` scores 7),
+/// and a command in backticks glued to the host it follows (`127.0.0.1`id``, 4, like
+/// Markdown inline code).
+#[test]
+fn comment_spaced_column_breakout_and_glued_backticks() {
+    let w = Inspector::new();
+    for attack in [
+        "1/**/OR/**/hidden=1",
+        "1/**/or/**/role='admin'",
+        "0/*x*/or/*y*/is_admin=true",
+        "1 /*!50000OR*/ hidden=1",
+        "127.0.0.1`id`",
+        "127.0.0.1`whoami`",
+        "example.com` uname `",
+        "x=`id`",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "O'Brien",
+        "Use `id` to print your user id, or `ls` to list files.",
+        "In MySQL quote names with backticks: SELECT users.`id` FROM users",
+        "1/2 or more cups /* serves four */",
+        "see http://example.com/*/index or docs",
+        "price 10 or less",
+        "a /* comment */ in C code, or an rlike b",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}

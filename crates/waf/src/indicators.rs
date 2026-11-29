@@ -79,6 +79,9 @@ pub(crate) fn indicators() -> Vec<Indicator> {
         format!(r"([;&|\n]|\$\()\s*{CMDS}(\s*$|\s*[;&|`)]|\s+[-/]|\s+(https?|ftp)://|\s+\$)");
     let backtick_args = format!(r"`\s*{CMDS}\s+[^`]+`");
     let backtick_bare = format!(r"`\s*{CMDS}\s*`");
+    // glued to the argument before it, as a shell reads it (`127.0.0.1`id``): Markdown
+    // puts a space before inline code, and MySQL a dot before a quoted column
+    let backtick_glued = format!(r"[a-z0-9=]`\s*{CMDS}\s*`");
     let abs_cmd = format!(r"(^|[;&|(\s])/(usr/)?s?bin/{CMDS}\b");
     let mongo_bracket = format!(r#"\[\s*\${MONGO_OPS}\s*\]|"\${MONGO_OPS}"\s*:|^\${MONGO_OPS}$"#);
     vec![
@@ -456,6 +459,12 @@ pub(crate) fn indicators() -> Vec<Indicator> {
         ),
         // `ls` is also how people write code in Markdown: log, don't block, on its own.
         built(CommandInjection, "backtick_command", 4.0, backtick_bare),
+        built(
+            CommandInjection,
+            "backtick_command_glued",
+            7.0,
+            backtick_glued,
+        ),
         built(CommandInjection, "absolute_path_command", 7.0, abs_cmd),
         i(
             CommandInjection,

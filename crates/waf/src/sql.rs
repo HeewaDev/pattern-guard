@@ -351,6 +351,31 @@ pub(crate) struct Sql {
     column_breakout: Regex,
 }
 
+/// `value` with each `/*…*/` comment as one space, as SQL reads it: `1/**/or/**/x=1` is
+/// `1 or x=1`. A MySQL versioned comment (`/*!50000or*/`) keeps its content, which runs.
+fn comments_as_spaces(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.contains("/*") {
+        return value.into();
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(i) = rest.find("/*") {
+        out.push_str(&rest[..i]);
+        out.push(' ');
+        let after = &rest[i + 2..];
+        let end = after.find("*/");
+        if let Some(body) = after.strip_prefix('!') {
+            let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+            let inner_end = end.map_or(after.len(), |e| e.max(1 + digits));
+            out.push_str(&after[1 + digits..inner_end]);
+            out.push(' ');
+        }
+        rest = end.map_or("", |e| &after[e + 2..]);
+    }
+    out.push_str(rest);
+    out.into()
+}
+
 impl Sql {
     pub(crate) fn new() -> Self {
         Self {
@@ -423,7 +448,8 @@ impl Sql {
         // `1) or (1=1`, `1 and sleep(5)`
         if let Some(w) = numeric_breakout(&toks) {
             push("sql_numeric_breakout", w);
-        } else if self.column_breakout.is_match(value) {
+        } else if self.column_breakout.is_match(&comments_as_spaces(value)) {
+            // `1/**/or/**/hidden=1` reads like `1 or hidden=1`
             push("sql_column_breakout", 7.0);
         }
         out
@@ -743,6 +769,15 @@ mod tests {
 
     fn score(s: &Sql, v: &str) -> f64 {
         s.scan(v).iter().map(|(_, w)| w).sum()
+    }
+
+    #[test]
+    fn comments_read_as_spaces() {
+        assert_eq!(comments_as_spaces("1/**/or/**/x=1"), "1 or x=1");
+        assert_eq!(comments_as_spaces("1 /*!50000or*/ x=1"), "1  or  x=1");
+        assert_eq!(comments_as_spaces("a/* open"), "a ");
+        assert_eq!(comments_as_spaces("/*!*/x"), "  x");
+        assert_eq!(comments_as_spaces("no comment"), "no comment");
     }
 
     #[test]
