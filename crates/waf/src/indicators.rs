@@ -313,6 +313,14 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             7.0,
             r"\b(java|vb)script\s*:\s*[\w.\[\]]+\s*[(`]",
         ),
+        // a script URI as a link or form target: the browser runs it on a click
+        // (`<a href="vbscript:MsgBox 1">`: VBScript calls take no parentheses)
+        i(
+            CrossSiteScripting,
+            "script_uri_attribute",
+            7.0,
+            r#"\b(href|src|action|formaction|data|background|lowsrc|dynsrc)\s*=\s*['"]?\s*(java|vb|live)script\s*:"#,
+        ),
         i(
             CrossSiteScripting,
             "tag_event_handler",
@@ -529,6 +537,13 @@ pub(crate) fn indicators() -> Vec<Indicator> {
         ),
         i(Xxe, "doctype_subset", 3.0, r"<!doctype[^>]*\["),
         i(Xxe, "xinclude", 5.0, r"xi:include|xmlns:xi\s*="),
+        // an XInclude element that fetches a document: the parser reads it in
+        i(
+            Xxe,
+            "xinclude_href",
+            3.0,
+            r"<\s*xi:include\b[^>]*\bhref\s*=",
+        ),
         // ---- server-side template injection ----
         i(
             TemplateInjection,

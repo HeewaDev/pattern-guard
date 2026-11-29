@@ -495,6 +495,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **WAF: script URIs in link attributes, XInclude fetches.** `script_uri_attribute` (7): a
+  `javascript:` / `vbscript:` / `livescript:` URI as `href`, `src`, `action`, `formaction`,
+  `data`, `background` (`<a href="vbscript:MsgBox 1">` scored 3: VBScript calls take no
+  parentheses). `xinclude_href` (3): an `xi:include` element with an `href`, with
+  `xinclude` (5).
+
 - **WAF: wrapped commands and PHP calls (CRS PL1 71.4 % → 72.4 %).** A dangerous command run
   through another (`time sh -c whoami`, `watch -n 1 sh -i`, `nohup bash -i`, `sudo -u root
   bash -c id`) adds `shell_wrapped_command` (the shell analyser now looks through `time`,

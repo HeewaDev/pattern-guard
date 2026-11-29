@@ -23,13 +23,13 @@ requests in categories 930–944).
 | 932 remote code execution | 793 | 9.1 % | 41.4 % |
 | 933 PHP injection | 327 | 1.8 % | 46.8 % |
 | 934 generic (SSRF, SSTI, Node, prototype pollution) | 240 | 7.5 % | 70.4 % |
-| 941 XSS | 209 | 34.9 % | 62.7 % |
+| 941 XSS | 209 | 34.9 % | 64.1 % |
 | 942 SQL injection | 871 | 20.0 % | 45.9 % |
 | 943 session fixation | 43 | 4.7 % | 95.3 % |
 | 944 Java (deserialisation, Log4Shell, class names) | 1 143 | 6.6 % | 83.8 % |
-| **All attack categories** | **3 730** | **11.8 %** | **60.1 %** |
+| **All attack categories** | **3 730** | **11.8 %** | **60.2 %** |
 
-Rules at paranoia level 1, the CRS default: 72.6 % of 2 082 attack tests blocked.
+Rules at paranoia level 1, the CRS default: 72.8 % of 2 082 attack tests blocked.
 Multipart attacks (922): 100 % of 27; protocol enforcement (920): 22.5 %.
 
 "Blocked now" was last measured on 2026-11-29 with `scripts/eval_gates.sh` on the data that
@@ -38,7 +38,7 @@ entry is the figure when WAF 2.0 landed; later SQL, file-inclusion and PHP rules
 54.3 %, the red-team fixes to 54.6 %, and the 2026-11-29 work (upload file-name headers,
 cookie names, AI-assistant files, commands chained at a value's start) to 59.3 %, and wrapped
 commands, PHP short echo tags and high-risk PHP calls to 60.0 %, PHP calls with arguments
-to 60.1 %, the figure the README and
+to 60.1 %, script URIs in link attributes and XInclude fetches to 60.2 %, the figure the README and
 FEATURES.md give. Blocked negatives: 9.8 % (13.5 % at PL1), one more than before
 (`<?xphp system('id')`: not a PHP tag, but a high-risk call).
 
