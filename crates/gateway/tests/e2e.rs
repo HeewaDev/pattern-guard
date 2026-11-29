@@ -4684,14 +4684,19 @@ async fn near_duplicates_of_a_blocked_payload_block_and_ban_the_iterating_client
     assert_eq!(r.status, StatusCode::OK);
     let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
     assert!(!bans.contains(person), "{bans}");
-    // the edits were recognised as near-duplicates (the attacker's 5 + the person's 2
-    // distinct ones), and only counted
+    // the attacker's 5 edits were counted; the person's 2 distinct ones are counted
+    // when MinHash estimates them similar enough (its key is random per process, and
+    // these edits sit near `similarity`), but never blocked: still the one block
     let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
-    assert!(
-        m.contains("pattern_guard_near_duplicates_total{result=\"count\"} 7")
-            && m.contains("pattern_guard_near_duplicates_total{result=\"block\"} 1"),
-        "{m}"
-    );
+    let metric = |result: &str| -> u64 {
+        let name = format!("pattern_guard_near_duplicates_total{{result=\"{result}\"}} ");
+        (m.lines())
+            .find_map(|l| l.strip_prefix(name.as_str()))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or_else(|| panic!("{name} missing: {m}"))
+    };
+    assert!((5..=7).contains(&metric("count")), "{m}");
+    assert_eq!((metric("block"), metric("ban")), (1, 1), "{m}");
 }
 
 /// A search box that sends every keystroke: after a false positive, the person's typing
