@@ -64,6 +64,10 @@ pub struct InspectLimits {
     pub max_body_len: usize,
     /// See [`Inspector::flag_oversize`].
     pub flag_oversize: bool,
+    /// Paranoia level, 1 (default) to 4: from 2, the strict indicators count too (what
+    /// CRS flags at its default level but real users also send: `$a(1)`, `~+`, `${x}`,
+    /// `onabc=`, bare SQL function calls, a command line as a whole value).
+    pub paranoia: u8,
 }
 
 impl Default for InspectLimits {
@@ -72,6 +76,7 @@ impl Default for InspectLimits {
             max_value_len: 64 * 1024,
             max_body_len: 64 * 1024,
             flag_oversize: true,
+            paranoia: 1,
         }
     }
 }
@@ -95,6 +100,13 @@ impl InspectLimits {
     #[must_use]
     pub fn with_flag_oversize(mut self, on: bool) -> Self {
         self.flag_oversize = on;
+        self
+    }
+
+    /// These limits at paranoia level `level` (clamped to 1–4).
+    #[must_use]
+    pub fn with_paranoia(mut self, level: u8) -> Self {
+        self.paranoia = level.clamp(1, 4);
         self
     }
 }
@@ -237,6 +249,8 @@ pub struct Inspector {
     /// The same indicators one by one, for random-looking input (see `indicator_matches`).
     each: Vec<Regex>,
     meta: Vec<(AttackClass, &'static str, f64)>,
+    /// The paranoia level from which each indicator counts.
+    paranoia: Vec<u8>,
     jndi_only: Vec<bool>,
     comments: Regex,
     lookups: Regex,
@@ -298,6 +312,7 @@ impl Inspector {
                 .map(|i| Regex::new(&format!("(?s){}", i.pattern)).expect("WAF patterns compile"))
                 .collect(),
             meta: ind.iter().map(|i| (i.class, i.name, i.weight)).collect(),
+            paranoia: ind.iter().map(|i| i.paranoia).collect(),
             jndi_only: ind
                 .iter()
                 .map(|i| matches!(i.class, JndiInjection | JavaInjection))
@@ -327,12 +342,13 @@ impl Inspector {
     }
 
     /// The input caps [`Inspector::inspect`] uses: `max_value_len`, `max_body_len` and
-    /// `flag_oversize`.
+    /// `flag_oversize`, at paranoia level 1.
     pub fn limits(&self) -> InspectLimits {
         InspectLimits {
             max_value_len: self.max_value_len,
             max_body_len: self.max_body_len,
             flag_oversize: self.flag_oversize,
+            paranoia: 1,
         }
     }
 
@@ -341,7 +357,18 @@ impl Inspector {
     /// A value longer than `max_value_len` without a stronger finding gives the
     /// `inspection_limit` finding (when `flag_oversize` is on).
     pub fn inspect_value(&self, location: &str, raw: &str, form: bool) -> Option<Finding> {
-        let scan = Scan::new(self.limits());
+        self.inspect_value_with(location, raw, form, self.limits())
+    }
+
+    /// [`inspect_value`](Self::inspect_value) within `limits` (another paranoia level).
+    pub fn inspect_value_with(
+        &self,
+        location: &str,
+        raw: &str,
+        form: bool,
+        limits: InspectLimits,
+    ) -> Option<Finding> {
+        let scan = Scan::new(limits);
         let found = self.inspect_value_filtered(&scan, location, raw, form, false);
         if !self.flag_oversize || scan.oversize_value.borrow().is_none() {
             return found;
@@ -518,6 +545,9 @@ impl Inspector {
                 if jndi_only && !self.jndi_only[idx] {
                     continue;
                 }
+                if self.paranoia[idx] > scan.limits.paranoia {
+                    continue;
+                }
                 let (class, name, w) = self.meta[idx];
                 // JS property names and `onx=` alone in a URL path are page names
                 // (`/javascript-manual/document.cookie`), not code
@@ -568,13 +598,36 @@ impl Inspector {
         if !jndi_only {
             // SQL structure: string / numeric breakout, whole-value expressions,
             // database functions.
+            let strict = scan.limits.paranoia >= 2;
+            // paranoia 2: any call of a function of the CRS PHP list
+            if strict
+                && self
+                    .lexicons
+                    .scan(location, &decoded)
+                    .iter()
+                    .any(|(_, n, _)| *n == "php_function_call")
+            {
+                add(PhpInjection, "php_function_call_strict", 2.0);
+            }
             for (name, w) in self.sql.scan(&decoded) {
                 add(SqlInjection, name, w);
+                // paranoia 2: any database function call (`coalesce(`, `find_in_set(`)
+                if strict && name == "sql_known_function" {
+                    add(SqlInjection, "sql_function_call_strict", 4.0);
+                }
             }
             // Shell commands: newlines kept, they separate commands.
             if location != "path" {
-                for (name, w) in self.shell.scan(&kept_case.to_lowercase()) {
+                let found = self.shell.scan(&kept_case.to_lowercase());
+                // paranoia 2: a whole value that is a command line (`gunzip -c /var/x`)
+                let line = strict
+                    && found.iter().any(|(n, _)| *n == "shell_command_word")
+                    && found.iter().any(|(n, _)| *n == "shell_command_args");
+                for (name, w) in found {
                     add(CommandInjection, name, w);
+                }
+                if line {
+                    add(CommandInjection, "shell_command_line_strict", 1.0);
                 }
             }
             // URLs and host names: SSRF targets and remote file inclusion.

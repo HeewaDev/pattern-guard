@@ -29,7 +29,10 @@ requests in categories 930–944).
 | 944 Java (deserialisation, Log4Shell, class names) | 1 143 | 6.6 % | 83.8 % |
 | **All attack categories** | **3 730** | **11.8 %** | **60.2 %** |
 
-Rules at paranoia level 1, the CRS default: 72.8 % of 2 082 attack tests blocked.
+Rules at paranoia level 1, the CRS default: 72.8 % of 2 082 attack tests blocked, 80.2 % with
+`[waf] paranoia = 2` (the strict indicators: what CRS flags at level 1 but real users also send;
+blocked negatives 16.8 % against 13.5 %, and 11 of 1 730 code lines from documentation blocked
+against 1).
 Multipart attacks (922): 100 % of 27; protocol enforcement (920): 22.5 %.
 
 "Blocked now" was last measured on 2026-11-29 with `scripts/eval_gates.sh` on the data that

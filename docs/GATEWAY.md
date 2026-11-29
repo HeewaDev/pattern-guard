@@ -1371,6 +1371,19 @@ against a live Wazuh manager:
 ## WAF tuning
 
 * `block_score` (default 7) / `log_score` (4): each attack class is scored 0–10.
+* `paranoia` (default 1, up to 4): the strictness. At 2 the WAF's strict indicators count
+  too: what OWASP CRS flags at its default level but real users also send. A PHP
+  variable call (`$a(1)`), `[php]` tags, PHP ini directives, a shell parameter, brace or
+  tilde expansion (`${cmd}`, `{l,-lh}s`, `~-1`), process substitution and here-strings,
+  a command line as a whole value (`gunzip -c /var/log/x.gz`), any SQL function call
+  (`coalesce(`), any call of a CRS high-risk PHP function, an `onxyz=` handler outside a
+  tag, a DOM property on its own (`window.location`), `<style>@import`, Node.js code
+  (`function() {`, `module.exports=`) and endless loops (`while(true);`). On the CRS
+  regression tests (rules at paranoia level 1) 80.2 % of attacks are blocked at 2, 72.8 %
+  at 1; the cost is code pasted into text fields: 11 of 1 730 code lines from
+  documentation are blocked (shell prompts like `> mkdir hello`, inline code in prose),
+  1 at level 1, and no name, English word or user agent at either. Use 2 for sites whose
+  users don't post code or commands; levels 3 and 4 are reserved and act as 2 for now.
 * `inspect_body_bytes` (default 65 536): body bytes inspected, counted as received (invalid
   UTF-8 or UTF-16 that decodes to longer text doesn't count twice). In a multipart body the
   fields, part names and file names count and the file content doesn't, so large uploads

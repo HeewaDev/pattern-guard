@@ -47,6 +47,16 @@ cat944_blocked_pct = { min = 83.3 }       # 83.81 % of 1 143, Java
 attacks_blocked_pct = { min = 72.2 }      # 72.77 % of 2 082
 negatives_blocked_pct = { max = 13.8 }    # 13.25 % of 453
 
+# The same at `[waf] paranoia = 2` (the strict indicators): their detection, and their
+# cost on the benign corpus (code lines from docs: shell prompts, inline code in prose)
+[waf_dev_p2]
+attacks_blocked_pct = { min = 83.2 }      # 83.73 % of 4 437
+benign_false_blocks = { max = 11 }        # 11 of 17 719 (doc-lines 11, the rest 0)
+
+[crs_pl1_p2]
+attacks_blocked_pct = { min = 79.7 }      # 80.16 % of 2 082
+negatives_blocked_pct = { max = 17.3 }    # 16.78 % of 453
+
 # realworld_eval: the adaptive engine with the built-in model on one simulated hour
 [realworld]
 legit_blocked = { max = 24 }                          # of 73 311 legitimate requests

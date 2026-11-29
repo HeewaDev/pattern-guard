@@ -42,7 +42,7 @@ Rust binary.
 | Legit requests **blocked**, real shadow traffic | unknown | ≤ 0.05 % |
 | Legit requests challenged, real shadow traffic | unknown | ≤ 0.5 % |
 | WAF hold-out detection (SecLists/fuzzdb, never tuned on), per class | 75–99 % | ≥ 85 % every class |
-| WAF on OWASP CRS PL1 attack tests (930–944) | 72.8 % | ≥ 80 % |
+| WAF on OWASP CRS PL1 attack tests (930–944) | 72.8 % (80.2 % at `[waf] paranoia = 2`) | ≥ 80 % |
 | WAF benign false blocks (pinned 17.7k benign corpus + real logs) | 0.006 % (corpus) | ≤ 0.01 % |
 | Behaviour ML detection on unseen simulated attacks (avg per type) | ~93 % | ≥ 95 % |
 | Throughput per 8 vCPU, full inspection | ~28k (4 vCPU shared) | ≥ 100k req/s, p99 ≤ 5 ms |
@@ -96,7 +96,8 @@ open-appsec's engine (Apache-2.0) and OWASP CRS. The full list, with source path
   - [ ] Protocol anomalies.
 - [ ] **Scoring.** One anomaly score per request, with per-class sub-scores.
       Keyword-pair scores with a saturating combiner, learned from labelled data.
-      Paranoia levels 1–4, with separate detection and blocking levels.
+      [x] Paranoia levels (`[waf] paranoia`: 2 adds the strict indicators; CRS PL1 80.2 %).
+      [ ] Separate detection and blocking levels.
 - [ ] **Context, the zero-day part.**
   - Per-parameter learned value types (open-appsec "unsupervised model"): code or URLs in
     a parameter that never carries them raise the score.

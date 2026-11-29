@@ -34,6 +34,8 @@ for f in "$DATA"/benign/*.txt; do
 done
 args+=(--location header:user-agent --benign "$DATA/benign/user-agents.txt")
 "$BIN/waf_eval" "${args[@]}" --metrics "$OUT/waf_dev.json" >"$OUT/waf_dev.txt"
+# the same at `[waf] paranoia = 2`: the strict indicators' detection, and their cost
+"$BIN/waf_eval" --paranoia 2 "${args[@]}" --metrics "$OUT/waf_dev_p2.json" >"$OUT/waf_dev_p2.txt"
 
 args=()
 for f in "$DATA"/holdout/*.txt; do args+=(--attack "$f"); done
@@ -41,17 +43,21 @@ for f in "$DATA"/holdout/*.txt; do args+=(--attack "$f"); done
 
 "$BIN/crs_eval" "$DATA/crs_tests.jsonl" --metrics "$OUT/crs.json" >"$OUT/crs.txt"
 "$BIN/crs_eval" "$DATA/crs_tests.jsonl" --pl 1 --metrics "$OUT/crs_pl1.json" >"$OUT/crs_pl1.txt"
+"$BIN/crs_eval" "$DATA/crs_tests.jsonl" --pl 1 --paranoia 2 --metrics "$OUT/crs_pl1_p2.json" >"$OUT/crs_pl1_p2.txt"
 "$BIN/realworld_eval" --metrics "$OUT/realworld.json" >"$OUT/realworld.txt"
 
 status=0
 "$BIN/check_gates" "$GATES" waf_dev="$OUT/waf_dev.json" crs="$OUT/crs.json" \
-    crs_pl1="$OUT/crs_pl1.json" realworld="$OUT/realworld.json" >"$OUT/gates.md" || status=$?
+    crs_pl1="$OUT/crs_pl1.json" realworld="$OUT/realworld.json" \
+    waf_dev_p2="$OUT/waf_dev_p2.json" crs_pl1_p2="$OUT/crs_pl1_p2.json" >"$OUT/gates.md" || status=$?
 
 sections=(
     "waf_dev.txt|Development attacks (PayloadsAllTheThings) and benign corpus: gated"
     "holdout.txt|Hold-out (SecLists, fuzzdb): measured only, not gated, never tuned on"
     "crs.txt|OWASP CRS regression tests (development data): gated"
     "crs_pl1.txt|OWASP CRS regression tests, paranoia level 1 rules: gated"
+    "crs_pl1_p2.txt|The same at our \`[waf] paranoia = 2\`: gated"
+    "waf_dev_p2.txt|Development attacks and benign corpus at \`[waf] paranoia = 2\`: gated"
     "realworld.txt|Behavioural engine on simulated traffic (realworld_eval): the adaptive engine is gated"
 )
 report() {

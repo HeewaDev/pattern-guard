@@ -28,6 +28,7 @@ fn main() {
     let mut location = "eval".to_string();
     let mut metrics = Metrics::new("waf_eval");
     let mut metrics_path = None;
+    let mut limits = w.limits();
     for pair in args.chunks(2) {
         let (kind, path) = (&pair[0], &pair[1]);
         match kind.as_str() {
@@ -37,6 +38,10 @@ fn main() {
             }
             "--metrics" => {
                 metrics_path = Some(path.clone());
+                continue;
+            }
+            "--paranoia" => {
+                limits = limits.with_paranoia(path.parse().expect("--paranoia 1-4"));
                 continue;
             }
             "--attack" | "--benign" => {}
@@ -54,7 +59,7 @@ fn main() {
         let mut blocked = 0;
         for l in &lines {
             let s = w
-                .inspect_value(&location, l, location == "eval")
+                .inspect_value_with(&location, l, location == "eval", limits)
                 .map(|f| f.score)
                 .unwrap_or(0.0);
             if s >= 7.0 {

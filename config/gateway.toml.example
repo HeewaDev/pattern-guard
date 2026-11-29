@@ -95,6 +95,9 @@ block_score = 7.0                      # 0–10
 log_score = 4.0
 inspect_body_bytes = 65536             # fields and names of a multipart body count, its
                                        # files don't (text files get a budget of the same size)
+paranoia = 1                           # 2: also CRS-style strict patterns ($a(1), ${x},
+                                       # bare SQL function calls, command lines), at the
+                                       # cost of blocking more code pasted into text fields
 flag_oversize = true                   # a longer body of parameters (form, JSON, XML, or
                                        # content that reads as one) or value gets an
                                        # `inspection_limit` finding (7, no ban) instead of

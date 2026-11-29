@@ -540,6 +540,12 @@ pub struct WafConfig {
     /// `inspect_body_bytes` and lets the rest through unseen.
     #[serde(default = "d_true")]
     pub flag_oversize: bool,
+    /// 1 (default) to 4. From 2 the WAF's strict indicators count too: what OWASP CRS
+    /// flags at its default level but real users also send (`$a(1)`, `${x}`, bare SQL
+    /// function calls, a command line as a whole value, `onabc=`): code pasted into a
+    /// text field gets blocked more often. See `Inspector` paranoia.
+    #[serde(default = "d_paranoia")]
+    pub paranoia: u8,
     /// Path prefixes not inspected.
     #[serde(default)]
     pub exclude_paths: Vec<String>,
@@ -641,7 +647,12 @@ impl WafConfig {
             .with_max_value_len(default.max_value_len.max(self.inspect_body_bytes))
             .with_max_body_len(self.inspect_body_bytes)
             .with_flag_oversize(self.flag_oversize)
+            .with_paranoia(self.paranoia)
     }
+}
+
+fn d_paranoia() -> u8 {
+    1
 }
 
 /// `[waf.near_duplicate]`: the retry loop of an attacker who edits a blocked payload
@@ -1682,6 +1693,9 @@ impl GatewayConfig {
                     .into(),
             );
         }
+        if !(1..=4).contains(&self.waf.paranoia) {
+            return Err("waf.paranoia must be 1–4".into());
+        }
         let ws = &self.websocket;
         if !(1..=1_000_000).contains(&ws.max_tunnels)
             || ws.paths.iter().any(|p| !p.starts_with('/'))
@@ -2075,6 +2089,18 @@ mod tests {
                 .origin_auth
                 .enabled
         );
+    }
+
+    #[test]
+    fn waf_paranoia() {
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        assert_eq!(c.waf.inspect_limits().paranoia, 1);
+        let p2 = GatewayConfig::from_toml_str("upstream = \"http://x\"\n[waf]\nparanoia = 2\n");
+        assert_eq!(p2.unwrap().waf.inspect_limits().paranoia, 2);
+        for bad in ["0", "5"] {
+            let t = format!("upstream = \"http://x\"\n[waf]\nparanoia = {bad}\n");
+            assert!(GatewayConfig::from_toml_str(&t).is_err(), "{bad}");
+        }
     }
 
     #[test]

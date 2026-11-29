@@ -5214,3 +5214,28 @@ async fn websocket_is_off_by_default_and_capped() {
     let (second, _) = ws_handshake(gw.addr, "/ws", "198.51.100.42").await;
     assert!(second.contains("503"), "max_tunnels: {second}");
 }
+
+#[tokio::test]
+async fn waf_paranoia_2_blocks_the_strict_patterns() {
+    let path = "/p?x=%24a%281%29"; // `$a(1)`: a PHP variable function call
+    let default = start_gateway("mode = \"prevent\"").await;
+    let r = send(
+        default.addr,
+        "GET",
+        path,
+        &[("x-forwarded-for", "198.51.100.50")],
+        "",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "logged only at paranoia 1");
+    let strict = start_gateway("mode = \"prevent\"\n[waf]\nparanoia = 2").await;
+    let r = send(
+        strict.addr,
+        "GET",
+        path,
+        &[("x-forwarded-for", "198.51.100.50")],
+        "",
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}

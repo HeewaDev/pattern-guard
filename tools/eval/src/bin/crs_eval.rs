@@ -64,12 +64,14 @@ fn main() {
     };
     let max_pl: u64 = flag("--pl").and_then(|v| v.parse().ok()).unwrap_or(4);
     let metrics_path = flag("--metrics");
+    let paranoia: u8 = flag("--paranoia").and_then(|v| v.parse().ok()).unwrap_or(1);
     // SHOW=<category> prints missed attacks; SHOW_NEG=<category> prints blocked negatives;
     let show_misses = std::env::var("SHOW").ok();
     let show_blocked_negatives = std::env::var("SHOW_NEG").ok();
     // DUMP=1 prints `score id` for every test, to diff two builds.
     let dump = std::env::var("DUMP").is_ok();
     let waf = Inspector::new();
+    let limits = waf.limits().with_paranoia(paranoia);
     let text = std::fs::read_to_string(path).expect("read JSONL");
     let mut by_cat: BTreeMap<u64, Row> = BTreeMap::new();
     let mut by_pl: BTreeMap<u64, Row> = BTreeMap::new();
@@ -114,12 +116,15 @@ fn main() {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
             .map(|(_, v)| v.clone());
-        let r = waf.inspect(&HttpRequest {
-            path_and_query: uri,
-            headers: &headers,
-            content_type: ct.as_deref(),
-            body: body.as_bytes(),
-        });
+        let r = waf.inspect_with(
+            &HttpRequest {
+                path_and_query: uri,
+                headers: &headers,
+                content_type: ct.as_deref(),
+                body: body.as_bytes(),
+            },
+            limits,
+        );
         let score = r.max_score();
         if dump {
             println!("dump {score:4.1} {}", v["id"].as_str().unwrap_or(""));
@@ -156,7 +161,7 @@ fn main() {
 
     let mut metrics = Metrics::new("crs_eval");
     println!(
-        "CRS regression tests, rules up to paranoia level {max_pl} (block = score ≥ {BLOCK})\n"
+        "CRS regression tests, rules up to paranoia level {max_pl} (block = score ≥ {BLOCK}; our WAF at paranoia {paranoia})\n"
     );
     println!(
         "{:<32} {:>9} {:>9} {:>9}   {:>9} {:>11}",

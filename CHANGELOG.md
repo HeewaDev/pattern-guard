@@ -57,6 +57,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **WAF paranoia levels** (`[waf] paranoia`, default 1; `InspectLimits::with_paranoia`,
+  `Inspector::inspect_value_with`). At 2 the strict indicators count: what OWASP CRS flags
+  at its default level but real users also send (PHP variable calls and ini directives,
+  `[php]` tags, shell parameter / brace / tilde expansion, process substitution,
+  here-strings, a command line as a whole value, any SQL function call, any call of a CRS
+  high-risk PHP function, `onxyz=` outside a tag, DOM properties, `<style>@import`, Node.js
+  code, endless loops). CRS PL1 attack tests: 72.8 % at 1, 80.2 % at 2; benign corpus: 1
+  and 11 of 17 719 blocked (all 11 code lines from documentation). `waf_eval` and
+  `crs_eval` take `--paranoia N`; the CI gates measure level 2 too (`waf_dev_p2`,
+  `crs_pl1_p2`).
+
 - **WebSocket passthrough** (`[websocket]`, off by default): an `Upgrade: websocket`
   handshake is judged like any request (WAF on its URL, headers and cookies, behaviour,
   bans, sessions); allowed and answered 101 by the app, the client's connection and the
