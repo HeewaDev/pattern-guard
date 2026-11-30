@@ -34,6 +34,7 @@ learning layers.
 | `policy/path.rs` | `PathView`: raw and canonical path; protections match either, exemptions need both |
 | `state.rs::upstream_client`, `tls::client_config` | The upstream's client: `hyper-rustls` over the system's CAs and `upstream_ca_file`, HTTP/1.1 (HTTP/2 offered with `upstream_http2`); plain `http://` through the same connector |
 | `identity/jwks.rs`, `identity/fetch.rs` | `[identity] jwks_url`: the refresh task and the keys it holds (`RemoteKeys`, in the runtime so reloads keep them; `Identity::with_remote`); a small HTTPS GET with the system's CAs |
+| `policy/api_schema.rs` | `[api] enforce`: a request against the spec's operation (`ApiSpec::find`, `Operation::declares`) and the request's parameters (`discovery::request_params`); raised in `proxy::handle` as layer `api` (400) or noted |
 | `policy/verified_bots.rs` | `[verified_bots]`: providers (built-in and custom), the published ranges (`Ranges`, in the runtime) and their refresh task, `check` (verified / fake / unknown) used in `proxy::handle` before the behavioural signal |
 | `fetch.rs` | The small HTTP(S) GET (system CAs, no redirects, size cap, deadline) for `jwks_url` and the crawler lists |
 | `policy/waf_exclusions.rs` | `[[waf.exclusions]]` and `exclusion_packages` (`data/waf-exclusions/*.toml`, built in): compiled rules, `applicable(method, path)` for the WAF call in `proxy::handle` |

@@ -52,6 +52,9 @@ pub struct Metrics {
     pub crawler_lists_failed: AtomicU64,
     pub crawlers_verified: AtomicU64,
     pub crawlers_fake: AtomicU64,
+    /// `[api] enforce`: requests the spec doesn't allow, by kind.
+    pub api_undocumented: AtomicU64,
+    pub api_undeclared: AtomicU64,
     pub crowdsec_push_failures: AtomicU64,
     /// Config reloads that were applied.
     pub reloads_ok: AtomicU64,
@@ -571,7 +574,9 @@ impl Metrics {
         );
         let _ = writeln!(
             s,
-            "# HELP pattern_guard_crawlers_total Requests naming a crawler in [verified_bots], by result.\n# TYPE pattern_guard_crawlers_total counter\npattern_guard_crawlers_total{{result=\"verified\"}} {}\npattern_guard_crawlers_total{{result=\"fake\"}} {}\n# HELP pattern_guard_crawler_lists_total Fetches of crawler range lists, by result.\n# TYPE pattern_guard_crawler_lists_total counter\npattern_guard_crawler_lists_total{{result=\"ok\"}} {}\npattern_guard_crawler_lists_total{{result=\"error\"}} {}",
+            "# HELP pattern_guard_api_violations_total Requests [api] enforce found the spec doesn't allow, by kind.\n# TYPE pattern_guard_api_violations_total counter\npattern_guard_api_violations_total{{kind=\"undocumented\"}} {}\npattern_guard_api_violations_total{{kind=\"undeclared\"}} {}\n# HELP pattern_guard_crawlers_total Requests naming a crawler in [verified_bots], by result.\n# TYPE pattern_guard_crawlers_total counter\npattern_guard_crawlers_total{{result=\"verified\"}} {}\npattern_guard_crawlers_total{{result=\"fake\"}} {}\n# HELP pattern_guard_crawler_lists_total Fetches of crawler range lists, by result.\n# TYPE pattern_guard_crawler_lists_total counter\npattern_guard_crawler_lists_total{{result=\"ok\"}} {}\npattern_guard_crawler_lists_total{{result=\"error\"}} {}",
+            self.api_undocumented.load(Relaxed),
+            self.api_undeclared.load(Relaxed),
             self.crawlers_verified.load(Relaxed),
             self.crawlers_fake.load(Relaxed),
             self.crawler_lists_ok.load(Relaxed),

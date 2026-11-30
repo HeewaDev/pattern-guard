@@ -129,7 +129,7 @@ reload drops no connections; `docker compose up` protects a demo app in ≤ 10 m
 
 ### M4 — API security · M
 **Goal:** Imperva / open-appsec Premium API protection.
-- [ ] OpenAPI schema enforcement per route template: method, params, types, body schema; detect then enforce.
+- [x] OpenAPI schema enforcement (`[api] enforce`: routes, methods, typed path parameters, undeclared query parameters and body fields; log, then block with 400). [ ] Value types and body schemas (required fields, formats, ranges).
       [x] The spec is loaded (`[api] spec`, OpenAPI 3.x / Swagger 2.0, JSON or YAML) and compared
       with traffic: shadow, zombie and changed APIs are logged and counted, never blocked.
 - [x] Schema *learning* from the inventory: generate a draft OpenAPI from observed traffic

@@ -36,7 +36,7 @@ re-verified line by line.
 | 1.6 | IPS engine (Snort 3.0 signatures) | Community | 🔌✅ Suricata alongside; gateway tails `eve.json` and blocks alerting IPs (`crates/gateway/src/intel/feeds.rs`, e2e-tested) | |
 | 1.7 | Automatic IPS signature updates | Premium | 🔌 via Suricata-update / ET Open | Document |
 | 1.8 | Behavioural anti-bot | Premium | 🧪 behaviour ML + bot score 1–99 · ✅ proof-of-work challenge with IP-bound HMAC cookie (verified in real headless Chromium: solved in 142 ms; curl stays blocked) | Verified good bots (2.4) |
-| 1.9 | API schema enforcement (OpenAPI) | Premium | 🚧 the spec is loaded and compared with traffic (`[api] spec`, 2.8) · ⬜ enforcement | Validate method/path/params/body types per route template |
+| 1.9 | API schema enforcement (OpenAPI) | Premium | 🧪 `[api] enforce` (log / block with 400, under `enforce_paths`): undocumented routes and methods, typed path parameters, undeclared query parameters and body fields (mass assignment); e2e-tested · ⬜ value types, required fields and formats from the body schema | |
 | 1.10 | Block malicious IPs (ThreatCloud reputation) | Enterprise | 🔌✅ CrowdSec bouncer: community blocklist + local decisions, ban → block, captcha → challenge (`crates/gateway/src/intel/crowdsec.rs`, tested against a mock LAPI) | Test against a live CrowdSec |
 | 1.11 | Block anonymizers & Tor | Enterprise | ⬜ | Load Tor exit list + VPN/hosting ASN lists as features/blocks |
 | 1.12 | IP-level access control on every request | Community | ✅ allow / deny / challenge CIDR lists, custom rules on IP / not-IP, country policy, trusted-proxy client-IP resolution | |

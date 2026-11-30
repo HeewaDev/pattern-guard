@@ -54,10 +54,12 @@ pub enum Layer {
     Session,
     /// `[verified_bots]`: a crawler's user agent from outside its published ranges.
     Crawler,
+    /// `[api] enforce`: a request the OpenAPI spec doesn't allow.
+    Api,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 16] = [
+    pub const ALL: [Layer; 17] = [
         Layer::DenyList,
         Layer::Protocol,
         Layer::Trap,
@@ -74,6 +76,7 @@ impl Layer {
         Layer::Exploit,
         Layer::Session,
         Layer::Crawler,
+        Layer::Api,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -94,6 +97,7 @@ impl Layer {
             Layer::Exploit => "exploit",
             Layer::Session => "session",
             Layer::Crawler => "crawler",
+            Layer::Api => "api",
         }
     }
 
@@ -107,7 +111,12 @@ impl Layer {
     pub fn counts_towards_bans(self) -> bool {
         !matches!(
             self,
-            Layer::Reputation | Layer::Trap | Layer::Bola | Layer::Session | Layer::Crawler
+            Layer::Reputation
+                | Layer::Trap
+                | Layer::Bola
+                | Layer::Session
+                | Layer::Crawler
+                | Layer::Api
         )
     }
 }
@@ -246,7 +255,8 @@ mod tests {
                 "bola",
                 "exploit",
                 "session",
-                "crawler"
+                "crawler",
+                "api"
             ]
         );
     }

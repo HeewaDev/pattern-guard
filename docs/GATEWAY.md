@@ -168,8 +168,9 @@ severe layer wins (Block > Challenge > Delay > Allow). The deciding layer appear
 [BOLA detection](#bola-detection)), `exploit` (new in this release, with
 [exploit-success detection](#exploit-success-detection)), `session` (new in this release,
 with [session-sequence scoring](#session-sequence-scoring)), `crawler` (new in this release,
-with [verified crawlers](#verified-crawlers)). Enforced blocks from any layer except
-`reputation`, `trap`, `bola`, `session` and `crawler` count towards automatic bans.
+with [verified crawlers](#verified-crawlers)), `api` (new in this release, with
+[enforcing the spec](#enforcing-the-spec)). Enforced blocks from any layer except
+`reputation`, `trap`, `bola`, `session`, `crawler` and `api` count towards automatic bans.
 
 ## Client IP
 
@@ -1308,6 +1309,32 @@ exported halfway through documents 100 % of the routes first seen afterwards.
   collapser their shape again (in the order they were first seen, so the names it kept
   stay kept) and keep their order of recent use.
 
+
+### Enforcing the spec
+
+With `enforce` (off by default) the spec also decides which requests get through under
+`enforce_paths` (the prefixes the spec covers; required, so pages outside the API aren't
+judged by it). A request is a violation when no operation documents its method and path
+(typed path parameters count: `/items/abc` doesn't match `/items/{id}` with an integer
+`id`), or, with `enforce_params` (on by default), when it carries a query parameter or
+body field (JSON or form) that its operation doesn't declare. A free-form object or an
+undocumented body declares nothing, so nothing in it is a violation. An undeclared body
+field is how mass assignment gets in (`"isAdmin": true` on a sign-up).
+
+```toml
+[api]
+spec = "openapi.yaml"
+enforce = "log"                 # off | log | block: start with log, read the reasons
+enforce_paths = ["/api/"]
+enforce_params = true
+```
+
+`log` notes `api:undocumented GET /api/admin/users (not in the OpenAPI spec)` or
+`api:undeclared json:isAdmin on POST /api/users (...)` in the decision log; `block` answers
+400 with that reason (layer `api`; it doesn't count towards bans: a client built against
+an older spec isn't banned). Metric: `pattern_guard_api_violations_total{kind}`
+(`undocumented`, `undeclared`). The spec is read again on reload, so a deploy that adds
+an endpoint ships its spec with it.
 
 ## Sensitive data: endpoint labels and log masking
 

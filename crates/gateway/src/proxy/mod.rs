@@ -28,7 +28,7 @@ pub use client_ip::client_ip;
 pub use responses::full;
 pub use verdict::{Action, Layer, Respond, Signal, Verdict};
 
-use crate::config::CrawlerAction;
+use crate::config::{CrawlerAction, SpecEnforce};
 use crate::policy::verified_bots::Claim;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
@@ -567,6 +567,44 @@ pub async fn handle(
         }
     } else if let Some(name) = verified_crawler {
         verdict.note(format!("verified crawler {name}"));
+    }
+    // `[api] enforce`: what the OpenAPI spec doesn't allow, under `enforce_paths`
+    let acfg = &c.cfg.api;
+    if let (Some(spec), true) = (c.api_spec.as_deref(), acfg.enforce != SpecEnforce::Off) {
+        let view = crate::policy::path::PathView::new(parts.uri.path());
+        if acfg.enforce_paths.iter().any(|p| view.protects_prefix(p)) {
+            let params = if acfg.enforce_params {
+                crate::observability::discovery::request_params(
+                    &parts,
+                    &body,
+                    c.cfg.waf.inspect_body_bytes,
+                )
+            } else {
+                Vec::new()
+            };
+            let (method, path) = (parts.method.as_str(), parts.uri.path());
+            if let Some(v) =
+                crate::policy::api_schema::check(spec, method, path, &params, acfg.enforce_params)
+            {
+                let m = &state.runtime.metrics;
+                match v {
+                    crate::policy::api_schema::Violation::Undocumented => &m.api_undocumented,
+                    crate::policy::api_schema::Violation::Undeclared(_) => &m.api_undeclared,
+                }
+                .fetch_add(1, Relaxed);
+                let why = v.reason(method, path);
+                if acfg.enforce == SpecEnforce::Block {
+                    verdict.raise(Signal::new(Action::Block, Layer::Api, why.clone()).respond(
+                        verdict::Respond::Status {
+                            status: StatusCode::BAD_REQUEST,
+                            reason: why,
+                        },
+                    ));
+                } else {
+                    verdict.note(why);
+                }
+            }
+        }
     }
     if let Some(hit) = &bola_hit {
         let a = match hit.action {

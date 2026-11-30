@@ -360,6 +360,26 @@ pub struct ApiConfig {
     /// national ids, phone numbers, e-mail addresses) and label the route with it. 0: never.
     #[serde(default = "d_classify_one_in")]
     pub classify_one_in: u64,
+    /// Check requests under `enforce_paths` against `spec`: `off` (default), `log`, or
+    /// `block` (400, layer `api`). See `policy/api_schema.rs`.
+    #[serde(default)]
+    pub enforce: SpecEnforce,
+    /// Path prefixes the spec covers (`/api/`): required when `enforce` is on, so pages
+    /// outside the API aren't judged by it.
+    #[serde(default)]
+    pub enforce_paths: Vec<String>,
+    /// Also undeclared query parameters and body fields (where the spec declares them).
+    #[serde(default = "d_true")]
+    pub enforce_params: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecEnforce {
+    #[default]
+    Off,
+    Log,
+    Block,
 }
 
 impl Default for ApiConfig {
@@ -1977,6 +1997,16 @@ impl GatewayConfig {
         }
         if !(1..=4).contains(&self.waf.paranoia) {
             return Err("waf.paranoia must be 1–4".into());
+        }
+        if self.api.enforce != SpecEnforce::Off {
+            if self.api.spec.is_none() {
+                return Err("api.enforce needs api.spec".into());
+            }
+            if self.api.enforce_paths.is_empty()
+                || self.api.enforce_paths.iter().any(|p| !p.starts_with('/'))
+            {
+                return Err("api.enforce needs api.enforce_paths: the path prefixes the spec covers (e.g. [\"/api/\"])".into());
+            }
         }
         let vb = &self.verified_bots;
         if vb.enabled && !(3600..=604_800).contains(&vb.refresh_secs) {

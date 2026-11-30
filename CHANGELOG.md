@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **OpenAPI enforcement** (`[api] enforce = "log" | "block"`, `enforce_paths`,
+  `enforce_params`; off by default): under the paths the spec covers, a request whose
+  method and path no operation documents (typed path parameters included), or that carries
+  a query parameter or body field its operation doesn't declare (mass assignment), is
+  noted or answered 400 under the **new layer value `api`** (no ban). Metric
+  `pattern_guard_api_violations_total{kind}`.
+
 - **Verified crawlers** (`[verified_bots]`, off by default): search engines' and AI
   crawlers recognised by the IP ranges their operators publish (Google, Bing, Apple,
   OpenAI, DuckDuckGo; `[[verified_bots.custom]]` for others, JSON or plain lists), fetched
