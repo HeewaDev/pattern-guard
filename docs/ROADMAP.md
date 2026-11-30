@@ -177,7 +177,7 @@ UI can resolve a false positive without editing TOML by hand.
 
 ### M7 — Release 1.0 · S–M
 - [ ] Publish crates (`pattern-guard`, `pattern-guard-gateway`); semantic versioning; MSRV policy.
-- [ ] `SECURITY.md`, vulnerability disclosure process, signed release binaries.
+- [x] `SECURITY.md` (scope, what a report needs). [ ] Private vulnerability reporting enabled on the repository (a setting); signed release binaries.
 - [ ] Documentation site (mdBook) built from `docs/`.
 - [ ] Independent security review of the gateway.
 

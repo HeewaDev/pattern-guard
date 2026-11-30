@@ -22,7 +22,11 @@ if you want it. Please allow time for a fix before publishing.
 In scope:
 - The gateway (`crates/gateway`): bypassing a configured protection, spoofing the client
   identity, forging challenge clearance, abusing a protection against other users, crashes,
-  unbounded resource use.
+  unbounded resource use. Also: getting past the admin token (`[admin]`) or the admin
+  port's cross-site and DNS-rebinding checks, script injection in the console (`ui/`), an
+  exclusion (`[[waf.exclusions]]`) applying where its paths say it shouldn't, a forwarded
+  request reaching an `https://` upstream whose certificate wasn't verified, a token
+  verified with a key that `[identity]` shouldn't trust (`key_files`, `jwks_url`).
 - The WAF (`crates/waf`): systematic detection bypasses with a root cause (a decoder gap, a
   parser differential), crashes, inputs with disproportionate CPU cost.
 - The behavioural engine (`crates/engine`): unbounded memory, crashes, ways to make
@@ -30,9 +34,10 @@ In scope:
 
 Known and documented limits are not vulnerabilities by themselves. See
 [docs/GATEWAY.md](docs/GATEWAY.md#limits-of-this-version) and
-[docs/architecture/gateway.md](docs/architecture/gateway.md). Examples: the admin port has no
-authentication (bind it to loopback or a private network), and with
-`waf.flag_oversize = false` only the first `waf.inspect_body_bytes` of a body are inspected.
+[docs/architecture/gateway.md](docs/architecture/gateway.md). Examples: without `[admin] token_env` the
+admin port has no authentication (bind it to loopback or a private network), with
+`waf.flag_oversize = false` only the first `waf.inspect_body_bytes` of a body are inspected,
+and the `[authz]` decision endpoint sees no bodies and no answers.
 Individual payloads that score just
 under the threshold are better filed as regular detection issues.
 
