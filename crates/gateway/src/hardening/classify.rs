@@ -1217,6 +1217,9 @@ pub fn mask_url(pq: &str) -> Cow<'_, str> {
     let mut changed = false;
     let mut out = String::with_capacity(pq.len());
     let mut prev = "";
+    // Past `/webhooks/` or `/hooks/` a secret may sit any number of segments further on
+    // (`/webhooks/<provider>/<secret>`): the address is the credential, wherever it is.
+    let mut hook = false;
     for (i, seg) in path.split('/').enumerate() {
         if i > 0 {
             out.push('/');
@@ -1240,13 +1243,18 @@ pub fn mask_url(pq: &str) -> Cow<'_, str> {
         } else {
             Cow::Borrowed(seg)
         };
-        match mask_value(&form_decode(prev), &decoded, Ctx::Segment) {
+        let masked = mask_value(&form_decode(prev), &decoded, Ctx::Segment)
+            .or_else(|| mask_value("webhooks", &decoded, Ctx::Segment).filter(|_| hook));
+        match masked {
             Some(m) => {
                 out.push_str(&encode(&m, false));
                 changed = true;
             }
             None => out.push_str(seg),
         }
+        hook |= ["hooks", "webhooks"]
+            .iter()
+            .any(|h| decoded.eq_ignore_ascii_case(h));
         prev = seg;
     }
     if let Some(q) = query {
@@ -2003,6 +2011,24 @@ mod tests {
             ("/x?db_root_pass=hunter2", "/x?db_root_pass=********"),
             ("/x?wifi_pass=hunter2", "/x?wifi_pass=********"),
             ("/hooks/T1aB2cD3eF4gH5iJ6kL7mN8o", "/hooks/T1aB********"),
+            // a provider's name first, the secret after it (a live deployment's supplier
+            // webhook was logged in clear: LIVE-FINDINGS A-6); under a version prefix too
+            (
+                "/webhooks/supplier/9f86d081884c7d659a2feaa0c55ad015",
+                "/webhooks/supplier/9f86********",
+            ),
+            (
+                "/v2/webhooks/supplier/9f86d081884c7d659a2feaa0c55ad015?x=1",
+                "/v2/webhooks/supplier/9f86********?x=1",
+            ),
+            (
+                "/hooks/a/b/T1aB2cD3eF4gH5iJ6kL7mN8o/events",
+                "/hooks/a/b/T1aB********/events",
+            ),
+            // words after it are not secrets
+            ("/webhooks/wallet/fib", "/webhooks/wallet/fib"),
+            ("/webhooks/esim-go/usage", "/webhooks/esim-go/usage"),
+            ("/webhooks/triposim/events", "/webhooks/triposim/events"),
             (
                 "/index.jsp;jsessionid=A1B2C3D4E5F6A7B8C9D0E1F2?x=1",
                 "/index.jsp;jsessionid=A1B2********?x=1",

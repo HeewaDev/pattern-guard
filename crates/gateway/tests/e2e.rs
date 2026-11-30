@@ -6630,7 +6630,7 @@ async fn a_first_write_on_a_server_route_is_not_held_against_the_caller() {
         let _ = std::fs::remove_dir_all(&dir);
         line
     }
-    let hook = first_post("server_route", "/webhooks/supplier/9f86d081").await;
+    let hook = first_post("server_route", "/webhooks/supplier/events").await;
     assert_eq!(hook["action"], "allow", "{hook}");
     assert!(
         !hook["reasons"].to_string().contains("cold_write"),
@@ -6638,7 +6638,7 @@ async fn a_first_write_on_a_server_route_is_not_held_against_the_caller() {
     );
     assert!(hook["risk"].as_f64().unwrap() < 0.3, "{hook}");
     // the same request on a route nobody declared
-    let other = first_post("undeclared_route", "/orders/callback/9f86d081").await;
+    let other = first_post("undeclared_route", "/orders/callback/events").await;
     assert_eq!(other["action"], "delay", "{other}");
     assert!(
         other["reasons"].to_string().contains("cold_write"),
