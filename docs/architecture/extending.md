@@ -7,7 +7,8 @@ detection measured. General rules for every change:
 - One commit per feature, `area: summary`, with a `Tested:` paragraph. Every commit builds and passes CI.
 - In the same commit: the `docs/FEATURES.md` row, `CHANGELOG.md` `[Unreleased]`, the relevant
   `docs/*.md`, and `config/*.example` for new keys.
-- Detection changes report before and after numbers (`waf_eval`, `crs_eval`, `realworld_eval`).
+- Detection changes report before and after numbers (`waf_eval`, `crs_eval`, `realworld_eval`;
+  `quiet_api_eval` for behavioural changes).
 
 ---
 
@@ -121,8 +122,8 @@ key, so mention the minimum version in the CHANGELOG. A rename is a breaking cha
    cargo run --release -p pattern-guard-eval --bin gen_traffic -- --seed 101 --hours 3 > train.jsonl
    cargo run --release -p pattern-guard-cli -- train -o crates/engine/src/ml/default_model.toml train.jsonl
    ```
-6. `realworld_eval` before and after, including the `[unseen]` rows. Update `docs/ML.md` (the
-   features table and the results).
+6. `realworld_eval` before and after, including the `[unseen]` rows, and `quiet_api_eval`.
+   Update `docs/ML.md` (the features table and the results).
 
 ## 7. Add a threat-intelligence feed
 

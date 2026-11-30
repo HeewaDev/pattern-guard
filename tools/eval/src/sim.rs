@@ -3,7 +3,12 @@
 //! Legitimate background traffic runs for the whole period; attacks start at staggered
 //! times. `unseen: true` adds attack variants (and a legitimate flash-sale surge) that
 //! are never used for training, to measure how the model generalises.
+//!
+//! [`quiet_api`] simulates another kind of site: a quiet API with a mobile app, webhooks and
+//! sparse traffic.
 #![allow(dead_code)]
+
+pub mod quiet_api;
 
 pub struct Rec {
     pub t: f64,

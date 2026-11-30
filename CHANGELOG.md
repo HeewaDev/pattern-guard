@@ -26,6 +26,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   forwarded and logged with the reason `unsure:not-challenged (<kind> route)` (action
   `allow`, layer `behaviour`), counted as `pattern_guard_requests_total{action="warn"}`.
   Without `[clients]` every route is a browser route. Answers live finding A-3.
+- **Quiet-API evaluation** (`cargo run --release -p pattern-guard-eval --bin
+  quiet_api_eval`, simulator `tools/eval/src/sim/quiet_api.rs`): a second simulated site,
+  built from that deployment, so the simulator can show this class of fault. A mobile app
+  whose installs share one user agent, supplier webhooks that only `POST`, staff browsers
+  and a health probe, a request every ~6 s with quiet nights, first alone and then with a
+  secrets scanner, credential stuffing and a slow scraper. Per seed and client class it
+  reports the requests delayed, challenged and blocked, and why legitimate ones were
+  stopped. Tested by us only, current engine, seeds 1–5: 58.7 % of webhooks stopped
+  (every first contact, 40 of 42 challenged with the live reasons, 20 at exactly the live
+  risk 0.937), 0.45 %
+  of app requests (5.07 % between 00:00 and 06:00, 0.08 % between 12:00 and 18:00; 1.18 %
+  with stuffing that uses the app's user agent), no browser or probe request; 99.6 % of
+  attack requests. It stops ~105 legitimate requests a day where the live log had 5 in
+  22 hours, so its rates still need calibrating on live traffic ([ML.md](docs/ML.md)
+  section 5). Not gated. `realworld_eval`'s output and every gate are unchanged.
 
 ### Changed
 

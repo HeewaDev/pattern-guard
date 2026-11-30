@@ -165,3 +165,71 @@ Evaluated on seeds not used for training (7, 8, 9):
   route context; behaviour-based signals need a few requests.
 * There is no shared threat intelligence (IP reputation across sites) — the single largest
   advantage a network like Cloudflare has. See the roadmap in the README.
+
+## 5. A quiet API (`cargo run --release -p pattern-guard-eval --bin quiet_api_eval`)
+
+The site above is busy and its clients are mostly browsers. The first real deployment was
+the opposite (deployment A in [LIVE-FINDINGS.md](LIVE-FINDINGS.md)): a production API with
+a request every ~6 seconds, a native mobile app and server-to-server webhooks. All five of
+the engine's wrong decisions there were on those clients, and the simulator above, at
+0.44–0.54 % of legitimate requests stopped, could not show them: it has neither sparse
+traffic nor clients that are not browsers. Cloudflare reported the same lesson for its bot
+model: its legitimate samples were browsers, and it did worse on native-app traffic.
+
+`tools/eval/src/sim/quiet_api.rs` simulates such a site for whole days, from midnight:
+
+| Client | Modelled as |
+|---|---|
+| mobile app | one user agent for every install (`Dart/3.13 (dart:io)`); 600 users, 45 % of sessions from a carrier-NAT address that others share; ~1 100 sessions a day following the time of day; 2–15 requests to a handful of JSON routes; 59 % start with a 401 and a token refresh, 2 % with a login; 2–4 requests in parallel, a few milliseconds apart, at app start |
+| supplier webhooks | three suppliers, `POST` only, to `/webhooks/<name>/<32 hex>`, generic HTTP-library user agents, each from two addresses that change about once a day; ~100 a day in all, 15 % two within a second |
+| staff browsers | a few portal sessions an hour in working hours, mostly from one office address |
+| health probe | one address, every 60 s |
+| attacks | a secrets scanner (98 `.env`-style paths over ~2.5 h, all 404), credential stuffing on the app's login route (80 addresses, the app's user agent, 25 min), a slow scraper (product ids in order, every 15–30 s for 3 h) |
+
+That is ~12 500 legitimate requests a day (one every 6.2–6.6 s with the attacks, one every
+24–47 s between 02:00 and 05:00). As on deployment A, events carry no fingerprint, so the
+user agent is the client key; the engine config is the default; each status is reported
+when the request is answered, so parallel requests are in flight together. The attacks are
+generated last, so the legitimate traffic is the same with and without them.
+
+**Results for the built-in model** (tested by us only; seeds 1–5, 24 h each, mean of the
+seeds; `chall+block` is what a gateway with the challenge disabled blocks, and what an app
+or a server meets either way):
+
+| Legitimate requests stopped | legitimate traffic only | with the attacks |
+|---|---|---|
+| app (delay / challenge / block) | 0.45 % (0.33 / 0.12 / 0.00); seeds 0.37–0.52 % | 1.18 % (0.72 / 0.45 / 0.01) |
+| webhooks (delay / challenge / block) | 58.7 % (50.6 / 8.2 / 0.0); seeds 51.7–65.4 % | the same |
+| staff browsers, health probe | 0 % | 0 % |
+| all legitimate | 0.83 % (chall+block 0.16 %) | 1.40 % (chall+block 0.42 %) |
+
+| Attack requests stopped | |
+|---|---|
+| secrets scanner | 100 % (97.8 % blocked) |
+| credential stuffing | 99.2 % (70.6 % blocked, 27.9 % challenged) |
+| slow scraper | 99.8 % |
+
+What it shows:
+
+* **Webhooks: LIVE-FINDINGS A-1.** Every supplier address's first webhook is stopped (42 of
+  42): 40 challenged at risk 0.853–0.937 (20 of them exactly 0.937) with
+  `shared_evidence_only`, `client_new_actor_share` and `cold_write`, the live decision's risk
+  and reasons; 2 delayed. More than half of the later webhooks (263 of 474) are delayed or
+  challenged (risk 0.60–0.90, `cold_write`, low `actor_burst`, low `actor_route_diversity`):
+  a client that never reads stays a cold writer.
+* **App: the A-2 mechanism, at night.** 5.07 % of app requests between 00:00 and 06:00 are
+  stopped, 0.08 % between 12:00 and 18:00. Most (150 of 218) are the token refresh after a
+  401, with `actor_fail_ratio` and `client_new_actor_share` (6 with exactly A-2's reasons,
+  `client_fail_ratio` too): one failure out of one answer, and a user agent with little
+  other recent traffic. Live, the parallel requests that followed the failure were stopped;
+  here a refresh comes between them, and it is the one stopped. Sessions that start with a
+  login (56) are cold writes.
+* **Shared user agent.** Stuffing with the app's user agent raises `client_fail_ratio` for
+  every install: app requests stopped go from 0.45 % to 1.18 %, by day too.
+
+**Caveats.** The scenario stops far more than the live log showed: 523 wrong decisions over
+the five simulated days (~105 a day), against 5 in 22 live hours. That log left out allowed
+requests, so the live mix (how many webhooks, how many sessions start with a 401) is
+unknown, and the rates here are our choices. Calibrate them on the allowed requests logged
+since 2026-11-30 (A-4) before reading the absolute numbers; today the scenario shows the
+mechanisms and their reasons. It has no gate yet: the current engine fails it.
