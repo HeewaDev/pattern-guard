@@ -19,6 +19,7 @@ libfuzzer-sys = "0.4"
 pattern-guard = { path = "../crates/engine" }
 pattern-guard-waf = { path = "../crates/waf" }
 pattern-guard-gateway = { path = "../crates/gateway" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util"] }
 
 [workspace]
 members = ["."]
@@ -54,6 +55,13 @@ bench = false
 [[bin]]
 name = "config"
 path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gateway_request"
+path = "fuzz_targets/gateway_request.rs"
 test = false
 doc = false
 bench = false

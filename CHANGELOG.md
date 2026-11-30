@@ -57,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Fuzz target `gateway_request`**: raw requests (hyper's parser included) to a gateway
+  in the same process with most layers on, in front of a stub application; a request that
+  panics inside the gateway fails it. In the nightly and weekly fuzz runs.
+
 - **`[waf] detection_paranoia`**: a higher paranoia level tried on real traffic, log only.
   When `paranoia` finds nothing to block, the WAF inspects again at the higher level and
   notes what it alone would block (`waf at paranoia 2 would block: …`, metric

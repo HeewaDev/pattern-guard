@@ -61,7 +61,7 @@ Effort: S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks, for one experienced de
       `crs_eval` (per category, PL1) and `realworld_eval` must not regress beyond tolerance. The
       hold-out numbers are reported there but deliberately not gated, so a red gate never invites
       tuning on hold-out data.
-- [x] `cargo-fuzz` targets: log parsing, WAF decoding (values, whole requests, multipart), configs (`fuzz/`, nightly CI). [ ] Gateway request path.
+- [x] `cargo-fuzz` targets: log parsing, WAF decoding (values, whole requests, multipart), configs (`fuzz/`, nightly CI). [x] Gateway request path (`gateway_request`).
 
 **Done when:** real-traffic KPIs above are measured and published in FEATURES.md §3, CI
 gates are live, and fuzzers have run 24 h without crashes.

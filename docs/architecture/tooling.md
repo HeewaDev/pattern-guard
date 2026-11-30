@@ -137,6 +137,7 @@ A separate cargo workspace (cargo-fuzz needs nightly). Targets:
 | `waf_value` | one value through the decoder, every variant and every analyser, at eight locations |
 | `engine_log_line` | access-log parsing (combined and JSONL) |
 | `config` | gateway config + compiling rules, rate limits and operations; engine config; model files |
+| `gateway_request` | the whole request path: raw bytes to a gateway in the same process (most layers on, prevent mode, a stub application), hyper's parser included; fails if a request panics inside the gateway (`pattern_guard_internal_errors_total` moves) |
 
 ```bash
 cargo install cargo-fuzz          # needs a nightly toolchain and a C++ compiler

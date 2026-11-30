@@ -1,0 +1,7 @@
+POST /api/items HTTP/1.1
+Host: shop.example
+Content-Type: application/json
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig
+Content-Length: 47
+
+{"name":"lamp","price":20,"tags":["a",{"b":1}]}

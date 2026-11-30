@@ -12,6 +12,8 @@ on:
       - "crates/engine/src/ml/model.rs"
       - "crates/gateway/src/config.rs"
       - "crates/gateway/src/policy/**"
+      - "crates/gateway/src/proxy/**"
+      - "crates/gateway/src/server.rs"
       - "fuzz/**"
       - ".github/workflows/fuzz.yml"
   workflow_dispatch:
@@ -35,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [waf_inspect, waf_multipart, waf_value, engine_log_line, config]
+        target: [waf_inspect, waf_multipart, waf_value, engine_log_line, config, gateway_request]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

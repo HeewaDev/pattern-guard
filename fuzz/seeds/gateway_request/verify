@@ -1,0 +1,3 @@
+GET /.pattern-guard/verify?n=00&e=1&d=1&s=00&c=1&w=0&r=%2F HTTP/1.1
+Host: shop.example
+

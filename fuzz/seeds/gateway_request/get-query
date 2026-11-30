@@ -1,0 +1,6 @@
+GET /search?q=lamp&page=2 HTTP/1.1
+Host: shop.example
+User-Agent: Mozilla/5.0 Chrome/131
+Cookie: sid=abc123
+X-Forwarded-For: 198.51.100.7
+
