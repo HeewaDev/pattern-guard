@@ -196,6 +196,16 @@ To read Suricata or Wazuh alert files, add the service user to the group that ow
 (e.g. `sudo usermod -aG wazuh pattern-guard`) and add their directories to
 `ReadOnlyPaths=`.
 
+### Kubernetes
+
+`deploy/helm/pattern-guard` installs the gateway between your Ingress and the
+application's Service: the Ingress points at the gateway's Service, `upstream` in the
+chart's `config` at the application's Service. See its README for the install command;
+the pod runs as UID 10001 with a read-only root filesystem, a changed `config` restarts
+it, the admin token comes from a Secret, and the console is reached with
+`kubectl port-forward svc/<release>-pattern-guard-admin 9901`. No image is published
+yet: build the Dockerfile and push it to your registry.
+
 ## 4. Integrations
 
 **CrowdSec** (shared IP reputation):

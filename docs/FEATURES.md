@@ -44,7 +44,7 @@ re-verified line by line.
 | 1.14 | Rate limiting | (docs; edition unverified) | ✅ per-route token buckets keyed by IP, IP+route or API-key header (`[[rate_limits]]`, 429 + Retry-After) · adaptive surge detection · per-IP connection cap | |
 | 1.15 | File upload security | Enterprise (third-party listings; unverified) | 🧪 multipart parsed per part; server scripts, double extensions, config / session / restricted files, NUL and traversal in names, PHP hidden in binary files (`crates/waf/src/multipart.rs`) · ⬜ magic-byte vs extension check, per-path size limits, ClamAV hook | |
 | 1.16 | Deploy as NGINX / Kong / APISIX / Envoy / Istio attachment | Community | ✅ standalone reverse proxy (`gateway/`; upstream `http://` or `https://` with system CAs, HTTP/2 offered with `upstream_http2`) · 🧪 nginx `auth_request` / Envoy `ext_authz` decision endpoint (`[authz]`: the decision on its own listener, nothing forwarded; e2e-tested) · 🧪 WebSocket passthrough (`[websocket]`) · ⬜ HTTP/2 | |
-| 1.17 | Kubernetes ingress / Helm | Community | ⬜ | Container image + Helm chart |
+| 1.17 | Kubernetes ingress / Helm | Community | 🧪 Helm chart (`deploy/helm/pattern-guard`: the gateway between your Ingress and the app's Service; hardened pod, config checksum restarts, admin token from a Secret, optional state volume, NetworkPolicy, ServiceMonitor; `helm lint`, kubeconform in CI) · ⬜ published image, ingress-controller plugin | |
 | 1.18 | Docker / Linux installer | Community | ✅ `Dockerfile` (non-root, ~125 MB), `deploy/docker/compose.yml`, hardened `deploy/systemd/` unit | |
 | 1.19 | Gateway VM for AWS / Azure / VMware | Enterprise | ⬜ | Later: image build scripts |
 | 1.20 | Declarative config files | Community | ✅ `guard.toml`, `gateway.toml` (validated, `--check`) | |

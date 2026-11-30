@@ -1,0 +1,99 @@
+# Pattern-Guard gateway. Full config reference: docs/GATEWAY.md and
+# config/gateway.toml.example in the repository.
+
+image:
+  # No image is published yet: build the repository's Dockerfile and push it to your
+  # registry (docker build -t <registry>/pattern-guard-gateway:0.3.0 .).
+  repository: pattern-guard-gateway
+  tag: ""            # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# One replica keeps all of a client's behaviour on one gateway. With more, route each
+# client to one replica (session affinity below) and share challenge.secret.
+replicaCount: 1
+
+# gateway.toml. Keep listen and admin_listen on 0.0.0.0 inside the pod (the probes
+# and the Services reach them). Start in detect mode; switch to prevent after reviewing
+# the decisions. Don't put an [admin] table here when adminToken.existingSecret is set:
+# the chart adds it.
+config: |
+  listen = "0.0.0.0:8080"
+  upstream = "http://my-app.default.svc.cluster.local:80"   # your application's Service
+  mode = "detect"
+  admin_listen = "0.0.0.0:9901"
+
+  [client_ip]
+  # The ingress controller in front of the gateway: narrow this to its pods' range,
+  # every address listed here may set the client IP.
+  trusted_proxies = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+  header = "x-forwarded-for"
+
+  [log]
+  decisions = "/var/log/pattern-guard/decisions.jsonl"
+
+  [persistence]
+  path = "/var/lib/pattern-guard/state.json"
+
+# The admin port's bearer token (console, /bans, /events, ...), from an existing
+# Secret. Strongly recommended: the admin port is reachable inside the cluster.
+adminToken:
+  existingSecret: ""     # e.g. pattern-guard-admin
+  key: token             # at least 24 visible ASCII characters
+  metricsPublic: true    # /metrics without the token, for Prometheus
+
+# More environment (e.g. CROWDSEC_BOUNCER_KEY from a Secret for [crowdsec] api_key_env).
+env: []
+#  - name: CROWDSEC_BOUNCER_KEY
+#    valueFrom: { secretKeyRef: { name: crowdsec, key: bouncer-key } }
+envFrom: []
+
+service:
+  type: ClusterIP
+  port: 80
+  # ClientIP keeps a client on one replica when replicaCount > 1.
+  sessionAffinity: None
+  annotations: {}
+
+adminService:
+  enabled: true
+  port: 9901
+
+# Learned state (baselines, bans, the clearance key) across restarts.
+persistence:
+  enabled: false
+  size: 1Gi
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+
+# Allow the admin port only from these peers (the traffic port stays open). Needs a CNI
+# that enforces NetworkPolicy.
+networkPolicy:
+  enabled: false
+  adminFrom:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+
+# A prometheus-operator ServiceMonitor for /metrics (needs adminService and either
+# adminToken.metricsPublic or no token).
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Longer than the gateway's limits.shutdown_grace_secs (7 by default).
+terminationGracePeriodSeconds: 30
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -224,7 +224,7 @@ tools/
   eval/      pattern-guard-eval     simulator + realworld_eval, gen_traffic, waf_eval, crs_eval
   redteam/   pattern-guard-redteam  adaptive attacker and agents vs a vulnerable demo shop
 config/      example configs (guard.toml, gateway.toml) and demo/ configs
-deploy/      Dockerfile companions (docker/gateway.toml, docker/compose.yml), systemd unit,
+deploy/      Dockerfile companions (docker/gateway.toml, docker/compose.yml), systemd unit, Helm chart (helm/),
              Grafana dashboard (grafana/), Prometheus scrape config and alert rules (prometheus/)
 ui/          the admin console (React; its build is committed in crates/gateway/src/admin/ui/dist)
 scripts/     fetch_eval_data.sh, eval_waf.sh, eval_gates.sh (CI gates), extract_crs_tests.py

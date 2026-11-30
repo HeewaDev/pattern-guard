@@ -1,0 +1,10 @@
+apiVersion: v2
+name: pattern-guard
+description: Pattern-Guard gateway - WAF, behavioural bot detection, challenges and API protection in front of an HTTP application
+type: application
+version: 0.1.0
+appVersion: "0.3.0"
+license: MIT OR Apache-2.0
+keywords: [waf, security, reverse-proxy, bot-detection, api-security]
+sources:
+  - https://github.com/HeewaDev/pattern-guard

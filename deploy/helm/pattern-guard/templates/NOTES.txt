@@ -1,0 +1,19 @@
+Pattern-Guard is running in {{ if contains "mode = \"prevent\"" .Values.config }}prevent{{ else }}detect{{ end }} mode in front of the upstream set in `config`.
+
+Send your traffic to the Service {{ include "pattern-guard.fullname" . }} (port {{ .Values.service.port }}): point your Ingress at it
+instead of at the application.
+
+The console and metrics are on the admin port:
+  kubectl port-forward svc/{{ include "pattern-guard.fullname" . }}-admin 9901:{{ .Values.adminService.port }}
+  then open http://127.0.0.1:9901/
+{{- if not .Values.adminToken.existingSecret }}
+
+WARNING: no admin token (adminToken.existingSecret). Anything in the cluster that reaches
+the admin port can lift bans and read decisions. Create one:
+  kubectl create secret generic pattern-guard-admin --from-literal=token=$(openssl rand -hex 24)
+  and set adminToken.existingSecret=pattern-guard-admin
+{{- end }}
+{{- if gt (int .Values.replicaCount) 1 }}
+
+{{ .Values.replicaCount }} replicas: set service.sessionAffinity=ClientIP and the same challenge.secret on all.
+{{- end }}

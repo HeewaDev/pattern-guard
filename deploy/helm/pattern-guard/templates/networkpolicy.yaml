@@ -1,0 +1,23 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "pattern-guard.fullname" . }}
+  labels:
+    {{- include "pattern-guard.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "pattern-guard.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    # traffic: from anywhere
+    - ports:
+        - port: 8080
+    # the admin port: only from these peers (and the kubelet's probes, which policies
+    # don't apply to)
+    - ports:
+        - port: 9901
+      from:
+        {{- toYaml .Values.networkPolicy.adminFrom | nindent 8 }}
+{{- end }}

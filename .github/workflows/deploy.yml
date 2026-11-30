@@ -1,0 +1,41 @@
+# The deployment files: the Helm chart (lint, render with every option, Kubernetes schema
+# validation) and the Prometheus alert rules (promtool). Pinned tool images.
+name: Deploy files
+
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/**", ".github/workflows/deploy.yml"]
+  pull_request:
+    paths: ["deploy/**", ".github/workflows/deploy.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  helm:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    env:
+      ALL: >-
+        --set adminToken.existingSecret=pg-admin --set persistence.enabled=true
+        --set networkPolicy.enabled=true --set serviceMonitor.enabled=true --set replicaCount=2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint (defaults and every option)
+        run: |
+          docker run --rm -v "$PWD/deploy/helm:/charts:ro" alpine/helm:3.16.2 lint /charts/pattern-guard
+          docker run --rm -v "$PWD/deploy/helm:/charts:ro" alpine/helm:3.16.2 lint /charts/pattern-guard $ALL
+      - name: Render and validate against the Kubernetes schemas
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/deploy/helm:/charts:ro" alpine/helm:3.16.2 template pg /charts/pattern-guard > out/default.yaml
+          docker run --rm -v "$PWD/deploy/helm:/charts:ro" alpine/helm:3.16.2 template pg /charts/pattern-guard $ALL > out/all.yaml
+          docker run --rm -v "$PWD/out:/w:ro" ghcr.io/yannh/kubeconform:v0.6.7 -strict -summary -ignore-missing-schemas /w/default.yaml /w/all.yaml
+
+  prometheus:
+    name: Prometheus rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/r:ro" prom/prometheus:v2.53.0 check rules /r/pattern-guard-alerts.yml

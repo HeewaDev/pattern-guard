@@ -121,7 +121,7 @@ open-appsec's engine (Apache-2.0) and OWASP CRS. The full list, with source path
 - [x] Hot reload of config and model on SIGHUP. [x] Persist baselines, reputation and clearances (snapshot + load, `[persistence]`).
 - [x] WebSocket passthrough (`[websocket]`: the handshake judged, then tunnelled). [x] HTTPS and HTTP/2 to the upstream (`upstream = "https://…"`, `upstream_http2`). [ ] Stream bodies beyond the inspection window.
 - [x] Graceful shutdown and connection draining (`limits.shutdown_grace_secs`). [ ] Configurable fail-open/fail-closed.
-- [x] Dockerfile (Debian slim, non-root), docker-compose demo, hardened systemd unit in `deploy/`. [ ] CrowdSec in the compose demo, Helm chart.
+- [x] Dockerfile (Debian slim, non-root), docker-compose demo, hardened systemd unit in `deploy/`, Helm chart (`deploy/helm/pattern-guard`). [ ] CrowdSec in the compose demo; a published image.
 - [x] `ext_authz` (Envoy) / `auth_request` (nginx) decision endpoint for users who keep their proxy (`[authz]`).
 
 **Done when:** ≥ 100k req/s at p99 ≤ 5 ms on 8 vCPU; restart keeps learned state; config

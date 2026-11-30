@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Helm chart** (`deploy/helm/pattern-guard`): the gateway between an Ingress and the
+  application's Service. Hardened pod (UID 10001, read-only root, no capabilities,
+  seccomp), the config as a ConfigMap whose checksum restarts the pods, probes on the
+  admin `/healthz`, the admin token from a Secret, an admin Service for Prometheus,
+  optional state volume, NetworkPolicy (admin port only from listed peers) and
+  ServiceMonitor. CI (`deploy.yml`): `helm lint`, rendering with every option,
+  kubeconform, and `promtool check rules` for the alert rules.
+
 - **Incidents** in the console: the latest mitigations grouped by client and time (a
   15-minute quiet spell ends one), with severity (high: banned, 5+ blocks or two attack
   kinds; medium: any block), layers, attack kinds, paths and outcome; an incident opens
