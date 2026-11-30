@@ -16,6 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Behavioural engine: thin evidence counts for little** (`[guard.adaptive] evidence_half`,
+  default 10). The contribution of a ratio pooled over a client key (fingerprint or user
+  agent) or a network is multiplied by `n / (n + evidence_half)`, `n` being the pool's
+  recent size. On a quiet site such a pool is often one request, and the engine read a
+  new-address share of 1.0 or a failure ratio of 0.4 as it would on busy traffic: live
+  finding A-2, a mobile-app user challenged at 0.958 after one 401, now 0.417 and
+  forwarded (`crates/engine/tests/live_findings.rs`). The feature vector and the model are
+  unchanged. `realworld_eval` (seed 7), before → after: legitimate requests stopped
+  0.435 % → 0.436 % (24 → 24 blocked), detection 98.64 % → 98.62 %, per attack type
+  93.50 % → 93.40 %. **Behaviour change:** a lone first-contact write on a quiet site (a
+  password manager's login) is delayed, not challenged; among many first contacts with the
+  same client key it is still challenged. `evidence_half = 0` restores the old weighting.
 - **README** rewritten around what the product is for and how far it can be trusted: three
   levels of evidence (live, tested by us, independently verified), the live results and
   their faults, protection listed by threat, and what it does not do.

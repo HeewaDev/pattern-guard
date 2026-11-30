@@ -410,8 +410,10 @@ impl Guard {
         let g = &s.config.guard;
         let now = st.clock.now(req.unix_secs);
         let (features, model_risk, contrib) = if g.mode != Mode::Rules {
-            let f = st.engine.observe_request(&req.p, now);
-            let (risk, contrib) = s.model.predict(&f);
+            let (f, support) = st.engine.observe(&req.p, now);
+            let (risk, contrib) = s
+                .model
+                .predict_supported(&f, &support, g.adaptive.evidence_half);
             (f, risk, contrib)
         } else {
             ([0.0; N_FEATURES], 0.0, [0.0; N_FEATURES])

@@ -55,8 +55,10 @@ Event
  │             id = numeric/uuid id from the path; probe = scanner path (first 2 KiB)?;
  │             actor and client keys = 64-bit hashes
  │ 3. lock state (one Mutex for the whole guard); now = clock.now(event)
- │ 5. mode ≠ rules     → features = FeatureEngine.observe_request(...)   (updates state)
- │                       (model_risk, contributions) = Model.predict(features)
+ │ 5. mode ≠ rules     → (features, support) = FeatureEngine.observe(...)   (updates state)
+ │                       (model_risk, contributions) = Model.predict_supported(features,
+ │                           support, adaptive.evidence_half): a pooled ratio's contribution
+ │                           is weighed by the size of its pool (ML.md, "Thin evidence")
  │ 6. mode ≠ adaptive  → rules_risk = analyzer(Tracker.record(...))     (only if a rule is set)
  │ 7. risk = max(model_risk, rules_risk)
  │ 8. trusted actor    → risk = 0, reason "trusted"

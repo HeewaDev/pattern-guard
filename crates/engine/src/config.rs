@@ -135,6 +135,11 @@ pub struct AdaptiveConfig {
     /// Extra path substrings to treat as scanner probes (case-insensitive).
     #[serde(default)]
     pub probe_paths: Vec<String>,
+    /// A ratio or a share pooled over a client key (fingerprint or user agent) or a
+    /// network counts for half when the pool holds this many recent requests, and for less
+    /// on fewer (`n / (n + evidence_half)`). 0: it counts in full, whatever it rests on.
+    #[serde(default = "default_evidence_half")]
+    pub evidence_half: f64,
 }
 
 impl Default for AdaptiveConfig {
@@ -147,6 +152,7 @@ impl Default for AdaptiveConfig {
             max_fingerprints: default_max_clients(),
             max_subnets: default_max_clients(),
             probe_paths: Vec::new(),
+            evidence_half: default_evidence_half(),
         }
     }
 }
@@ -220,6 +226,9 @@ fn default_max_actors() -> Option<NonZeroUsize> {
 fn default_warmup_secs() -> f64 {
     300.0
 }
+fn default_evidence_half() -> f64 {
+    10.0
+}
 fn default_ipv4_prefix() -> u8 {
     24
 }
@@ -270,6 +279,11 @@ impl Config {
         if a.ipv4_prefix > 32 || a.ipv6_prefix > 128 {
             return Err(Error::ConfigInvalid(
                 "adaptive.ipv4_prefix must be ≤ 32 and ipv6_prefix ≤ 128".into(),
+            ));
+        }
+        if !a.evidence_half.is_finite() || a.evidence_half < 0.0 {
+            return Err(Error::ConfigInvalid(
+                "adaptive.evidence_half must be a number ≥ 0".into(),
             ));
         }
         Ok(())

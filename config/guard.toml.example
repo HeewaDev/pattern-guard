@@ -42,6 +42,8 @@ warmup_secs = 300       # how long a route is observed before its baseline is tr
 ipv4_prefix = 24        # group IPv4 clients into /24 networks
 ipv6_prefix = 56        # group IPv6 clients into /56 networks
 # probe_paths = ["/secret-admin"]   # extra scanner paths specific to your app
+evidence_half = 10      # a ratio pooled over a user agent or network counts for half when its
+                        # pool holds this many recent requests, less on fewer; 0 = always in full
 
 # Monitors, partners, internal jobs: always Allow (still observed for baselines).
 [guard.actors."ip:198.51.100.50"]

@@ -163,6 +163,34 @@ impl Model {
         (sigmoid(z), contrib)
     }
 
+    /// [`predict`](Self::predict) with thin evidence weighed down: the contribution of a
+    /// feature that rests on `support[i]` observations is multiplied by
+    /// `support / (support + half)`, so it counts for half at `half` observations, for
+    /// nothing at none, and in full on busy traffic. `half <= 0` is `predict`.
+    ///
+    /// This is a rule of the decision, not of the features: the vector is unchanged, so
+    /// training and serving still see the same inputs.
+    pub fn predict_supported(
+        &self,
+        x: &Features,
+        support: &Features,
+        half: f64,
+    ) -> (f64, Features) {
+        let mut contrib = [0.0; N_FEATURES];
+        let mut z = self.bias;
+        for i in 0..N_FEATURES {
+            let s = support[i].max(0.0);
+            let w = if half > 0.0 && s.is_finite() {
+                s / (s + half)
+            } else {
+                1.0
+            };
+            contrib[i] = w * self.weights[i] * (x[i] - self.mean[i]) / self.scale[i];
+            z += contrib[i];
+        }
+        (sigmoid(z), contrib)
+    }
+
     /// Weight of feature `i` (in standardised units).
     pub fn weight(&self, i: usize) -> f64 {
         self.weights[i]
@@ -323,6 +351,37 @@ pub fn mimicry_copy(x: &Features, legit_mean: &Features) -> Features {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thin_support_weighs_a_feature_down() {
+        let m = Model::builtin();
+        let i = FEATURE_NAMES
+            .iter()
+            .position(|n| *n == "client_new_actor_share")
+            .unwrap();
+        let mut x = m.mean;
+        x[i] = 1.0; // every recent request of this client key came from a new address
+        let full = [f64::INFINITY; N_FEATURES];
+        let (p_full, c_full) = m.predict(&x);
+        // no rule (half = 0), or a feature that isn't a pooled ratio: `predict`
+        assert_eq!(m.predict_supported(&x, &full, 0.0), (p_full, c_full));
+        assert_eq!(m.predict_supported(&x, &full, 10.0), (p_full, c_full));
+        let mut sup = full;
+        for (n, weight) in [(0.0, 0.0), (1.0, 1.0 / 11.0), (10.0, 0.5), (990.0, 0.99)] {
+            sup[i] = n;
+            let (p, c) = m.predict_supported(&x, &sup, 10.0);
+            assert!((c[i] - weight * c_full[i]).abs() < 1e-12, "support {n}");
+            assert!(p <= p_full);
+            // the other features are untouched
+            assert!((0..N_FEATURES).all(|j| j == i || c[j] == c_full[j]));
+        }
+        // a pool of one request: the risk falls, and by exactly the weight taken away
+        sup[i] = 1.0;
+        let (p, _) = m.predict_supported(&x, &sup, 10.0);
+        assert!(p < p_full);
+        let logit = |p: f64| (p / (1.0 - p)).ln();
+        assert!((logit(p_full) - logit(p) - c_full[i] * 10.0 / 11.0).abs() < 1e-9);
+    }
 
     #[test]
     fn mimicable_names_exist() {

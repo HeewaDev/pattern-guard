@@ -94,6 +94,38 @@ Retraining with cold-write clients in the training data was tried and rejected
 on viral-link crowds (seed 8: 0.54 % → 1.23 % of legitimate requests stopped; more training
 hours made it worse). Telling a flash crowd from distributed stuffing needs a new feature.
 
+## Thin evidence counts for little
+
+A ratio pooled over a client key (a fingerprint, or the user agent when there is none) or
+a network says something only when the pool holds enough requests. On a quiet site the
+pool is often one or two: the user agent's share of new addresses reads 1.0 where the
+model's mean is 0.04, and one failed answer makes its failure ratio 0.4. The first live
+deployment showed exactly that ([LIVE-FINDINGS.md](LIVE-FINDINGS.md), A-2: a mobile-app
+user challenged at 0.958 after a single 401).
+
+So the contribution of each pooled ratio, and of the products built on it, is multiplied
+by `n / (n + evidence_half)`, where `n` is the pool's recent size (decayed like the
+feature) and `adaptive.evidence_half` is 10 by default: half weight at ten requests, a
+tenth at one, practically full on busy traffic. The feature vector itself is unchanged,
+so training and serving see the same inputs; the rule belongs to the decision, like the
+shared-evidence cap above. `evidence_half = 0` turns it off.
+
+Measured (`realworld_eval`, seed 7, tested by us only), off → 10: legitimate requests
+stopped 0.435 % → 0.436 % (blocked: 24 → 24 of 73 311), detection 98.64 % → 98.62 %, per
+attack type 93.50 % → 93.40 %, blocked or challenged 92.44 % → 92.53 %. The simulator's
+traffic is dense, so it barely notices; the live fault is what it fixes (0.958 → 0.417,
+forwarded).
+
+The actor's own ratios keep their full weight. Weighing them down as well ended every
+false block in the simulator (24 → 0) but let slow credential stuffing from many addresses
+through (43 % → 26 % of its requests stopped at `evidence_half = 5`): a few failures per
+address is all such an attack shows. One failed answer still moves a new address's own
+failure ratio to 0.4, and that is open.
+
+A lone first-contact write (a password manager's login on a quiet site) is now delayed
+rather than challenged; among many first contacts with the same client key it is still
+challenged.
+
 ## 4. Results on synthetic traffic (`cargo run --release -p pattern-guard-eval --bin realworld_eval`)
 
 One simulated site, 60 minutes: shoppers, an office NAT, casual visitors, a 2-second

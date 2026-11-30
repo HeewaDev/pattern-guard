@@ -16,13 +16,41 @@ fn ev(ip: &str, method: &str, path: &str, ua: &str, t: f64) -> Event {
 }
 
 #[test]
-fn a_cold_login_is_challenged_not_blocked() {
+fn a_cold_login_is_never_blocked() {
     // a password manager or a native app: the first request is the login itself
     let g = Guard::from_toml_str("").unwrap();
     let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/17.0";
+    // Alone on a quiet site, its user agent's pool is this one request, which says nothing
+    // about it (`adaptive.evidence_half`): what is left is the write before any read, and
+    // that delays.
     let a = g.assess(&ev("203.0.113.50", "POST", "/login", ua, 0.0));
+    assert!(matches!(a.decision, Decision::Delay(_)), "{:?}", a.reasons);
+
+    // Among many first-contact logins with the same user agent (what credential stuffing
+    // from rotating addresses looks like) the pool is evidence: challenged, still not
+    // blocked on evidence it shares with them.
+    let g = Guard::from_toml_str("").unwrap();
+    let mut last = None;
+    for i in 0..40 {
+        let e = ev(
+            &format!("203.0.113.{i}"),
+            "POST",
+            "/login",
+            ua,
+            i as f64 * 0.5,
+        );
+        last = Some(g.assess(&e));
+        g.observe_response(&e, 401);
+    }
+    let a = last.unwrap();
     assert_eq!(a.decision, Decision::Challenge, "{:?}", a.reasons);
     assert!(a.reasons.iter().any(|r| r.signal == "shared_evidence_only"));
+
+    // every pooled ratio at full weight (the engine before `evidence_half`): the lone
+    // login is challenged too
+    let g = Guard::from_toml_str("[guard.adaptive]\nevidence_half = 0\n").unwrap();
+    let a = g.assess(&ev("203.0.113.50", "POST", "/login", ua, 0.0));
+    assert_eq!(a.decision, Decision::Challenge, "{:?}", a.reasons);
 }
 
 #[test]

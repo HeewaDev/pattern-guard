@@ -519,7 +519,24 @@ impl FeatureEngine {
     /// Records the request and returns its feature vector (computed including this request).
     /// Constant time: everything that depends on the request's size is in `p`.
     pub fn observe_request(&mut self, p: &Prepared, now: f64) -> Features {
+        self.observe(p, now).0
+    }
+
+    /// [`observe_request`](Self::observe_request), with each feature's support: how many
+    /// observations (decayed, like the feature) its value rests on. A ratio or a share
+    /// pooled over a client key or a network has the pool's size, a product has its pooled
+    /// factor's, and every other feature has `f64::INFINITY`. On a quiet site a pool of one
+    /// request gives a new-address share of 1.0, which says nothing about that client;
+    /// [`Model::predict_supported`](super::model::Model::predict_supported) weighs it
+    /// accordingly.
+    ///
+    /// The actor's own ratios keep their full weight: weighing them down too stopped every
+    /// false block in `realworld_eval` (24 to 0) but let through slow credential stuffing
+    /// from many addresses (43 % to 26 % of its requests stopped), which has nothing but a
+    /// few failures per address to show.
+    pub fn observe(&mut self, p: &Prepared, now: f64) -> (Features, Features) {
         let mut f = [0.0; N_FEATURES];
+        let mut sup = [f64::INFINITY; N_FEATURES];
         let (is_write, is_read) = (p.write, p.read);
 
         // ---- actor ----
@@ -583,6 +600,7 @@ impl FeatureEngine {
                 0.2,
                 2.0,
             );
+            sup[13] = s.responses.get(now, TAU_OUTCOME);
         }
 
         // ---- client fingerprint / user agent ----
@@ -611,6 +629,9 @@ impl FeatureEngine {
             f[16] = (c.new_actors.get(now, TAU_CLIENT) / cv).min(1.0);
             f[17] = (c.routes.get(p.route, now, TAU_CLIENT) / cv).min(1.0);
             f[18] = c.seq.get(now, TAU_OBJECTS) / (c.id_reqs.get(now, TAU_OBJECTS) + 2.0);
+            sup[15] = c.responses.get(now, TAU_OUTCOME);
+            sup[16] = cv;
+            sup[17] = cv;
         }
 
         // ---- route baseline ----
@@ -662,7 +683,13 @@ impl FeatureEngine {
         f[23] = fail_surge * f[3];
         f[24] = fail_surge * f[15];
         f[25] = f[17] * f[16];
-        f
+        // a product rests on what its pooled factor rests on
+        sup[20] = sup[17];
+        sup[21] = sup[17];
+        sup[22] = sup[16];
+        sup[24] = sup[15];
+        sup[25] = sup[16];
+        (f, sup)
     }
 
     fn actor_route_fail_ratio(a: &ActorState, route: u64, now: f64) -> f64 {
@@ -739,6 +766,56 @@ mod tests {
 
     fn idx(name: &str) -> usize {
         FEATURE_NAMES.iter().position(|n| *n == name).unwrap()
+    }
+
+    #[test]
+    fn support_is_the_size_of_the_pool() {
+        let mut fe = FeatureEngine::new(AdaptiveConfig::default(), None);
+        // the only request of this client key and network: every pooled ratio rests on it
+        let p = ev("ip:192.0.2.1", "POST", "/hook", 0.0);
+        let (f, sup) = fe.observe(&p, 0.0);
+        assert_eq!(f[idx("client_new_actor_share")], 1.0);
+        for name in [
+            "client_new_actor_share",
+            "client_route_share",
+            "client_route_share_x_new_share",
+            "new_actor_surge_x_client_new_share",
+            "surge_x_client_route_share",
+        ] {
+            assert_eq!(sup[idx(name)], 1.0, "{name}");
+        }
+        // no answer yet
+        assert_eq!(sup[idx("client_fail_ratio")], 0.0);
+        assert_eq!(sup[idx("fail_surge_x_client_fail_ratio")], 0.0);
+        // the actor's own evidence and plain counts are not pooled
+        for name in [
+            "actor_fail_ratio",
+            "actor_route_share",
+            "cold_write",
+            "actor_burst",
+        ] {
+            assert_eq!(sup[idx(name)], f64::INFINITY, "{name}");
+        }
+        fe.observe_response(&p, 200, 0.0);
+        // 49 more addresses with the same client key, within a second
+        let mut sup = sup;
+        for i in 1..50 {
+            let p = ev(
+                &format!("ip:198.51.{}.7", i),
+                "POST",
+                "/hook",
+                0.01 * i as f64,
+            );
+            sup = fe.observe(&p, 0.01 * i as f64).1;
+            fe.observe_response(&p, 200, 0.01 * i as f64);
+        }
+        assert!((sup[idx("client_new_actor_share")] - 50.0).abs() < 0.2);
+        assert!((sup[idx("client_fail_ratio")] - 49.0).abs() < 0.2);
+        // `observe_request` is the same vector
+        let p = ev("ip:192.0.2.9", "GET", "/x", 1.0);
+        let mut twin = FeatureEngine::new(AdaptiveConfig::default(), None);
+        let mut other = FeatureEngine::new(AdaptiveConfig::default(), None);
+        assert_eq!(twin.observe_request(&p, 1.0), other.observe(&p, 1.0).0);
     }
 
     #[test]

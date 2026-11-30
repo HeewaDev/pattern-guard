@@ -52,7 +52,9 @@ fn reasons(a: &Assessment) -> String {
     r.join(", ")
 }
 
-/// Prints the decision and every feature's raw value and contribution, largest first.
+/// Prints the decision and every feature's raw value and its contribution at full weight,
+/// largest first. The decision weighs pooled ratios down by what they rest on
+/// (`adaptive.evidence_half`), so its log-odds can be lower than the sum.
 fn explain(g: &Guard, label: &str, a: &Assessment) {
     let (_, contrib) = g.model().predict(&a.features);
     println!(
@@ -64,7 +66,7 @@ fn explain(g: &Guard, label: &str, a: &Assessment) {
     );
     let mut order: Vec<usize> = (0..N_FEATURES).collect();
     order.sort_by(|&x, &y| contrib[y].abs().total_cmp(&contrib[x].abs()));
-    println!("    {:<38} {:>9} {:>13}", "feature", "raw", "contribution");
+    println!("    {:<38} {:>9} {:>13}", "feature", "raw", "full weight");
     for i in order.into_iter().filter(|&i| contrib[i] != 0.0) {
         println!(
             "    {:<38} {:>9.4} {:>+13.3}",
@@ -73,7 +75,7 @@ fn explain(g: &Guard, label: &str, a: &Assessment) {
     }
     let z = (a.model_risk / (1.0 - a.model_risk)).ln();
     println!(
-        "    sum of contributions {:+.3}, log-odds {z:+.3} (the rest is the bias)\n",
+        "    sum at full weight {:+.3}, log-odds as decided {z:+.3} (bias included)\n",
         contrib.iter().sum::<f64>()
     );
 }
@@ -147,12 +149,27 @@ fn a1_supplier_webhook_first_contact() {
 ///   agent's pooled counts are this user's alone;
 /// - the two requests are in flight together: the second is assessed before the first is
 ///   answered. Answered one after the other, the second scores 0.37 (allowed).
+///
+/// Fixed by `adaptive.evidence_half` (default 10): the user agent's pool holds two or three
+/// requests, so its new-address share and failure ratio count for a fifth. The requests
+/// now score 0.417 (`Warn`, forwarded) and 0.158.
 #[test]
-#[ignore = "LIVE-FINDINGS A-2, open"]
 fn a2_mobile_app_new_user() {
-    let g = Guard::from_toml_str("").unwrap();
+    a2(&Guard::from_toml_str("").unwrap(), true);
+}
+
+/// The fault itself, kept so the mechanism stays visible: with every pooled ratio at full
+/// weight (`evidence_half = 0`, the engine before the fix) the first request is challenged
+/// at 0.958 and the second delayed at 0.773, as on the live deployment.
+#[test]
+fn a2_at_full_weight_is_the_live_fault() {
+    let g = Guard::from_toml_str("[guard.adaptive]\nevidence_half = 0\n").unwrap();
+    a2(&g, false);
+}
+
+fn a2(g: &Guard, fixed: bool) {
     let ip = "192.0.2.77";
-    let failed = send(&g, &ev(ip, "GET", "/v2/user/profile", DART, 0.0), 401);
+    let failed = send(g, &ev(ip, "GET", "/v2/user/profile", DART, 0.0), 401);
     let popular = ev(ip, "GET", "/v2/countries/popular", DART, 1.0);
     let messages = ev(ip, "GET", "/v2/content/screen-messages", DART, 1.012);
     let a1 = g.assess(&popular);
@@ -160,15 +177,27 @@ fn a2_mobile_app_new_user() {
     g.observe_response(&popular, 200);
     g.observe_response(&messages, 200);
     explain(
-        &g,
+        g,
         "A-2 the earlier failed request (not in the log)",
         &failed,
     );
-    check(
-        &g,
-        &[
-            ("A-2 GET /v2/countries/popular", &a1),
-            ("A-2 GET /v2/content/screen-messages, 12 ms later", &a2),
-        ],
-    );
+    let decisions = [
+        ("A-2 GET /v2/countries/popular", &a1),
+        ("A-2 GET /v2/content/screen-messages, 12 ms later", &a2),
+    ];
+    if fixed {
+        check(g, &decisions);
+    } else {
+        for (label, a) in decisions {
+            explain(g, label, a);
+        }
+        assert_eq!(a1.decision, Decision::Challenge, "risk {:.3}", a1.risk);
+        assert!((a1.risk - 0.958).abs() < 0.002, "risk {:.3}", a1.risk);
+        assert!(
+            matches!(a2.decision, Decision::Delay(_)),
+            "{:?}",
+            a2.decision
+        );
+        assert!((a2.risk - 0.773).abs() < 0.002, "risk {:.3}", a2.risk);
+    }
 }
