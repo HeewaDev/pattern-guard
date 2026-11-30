@@ -17,6 +17,7 @@ pub mod api_schema;
 pub mod bans;
 pub mod bola;
 pub mod browser;
+pub mod clients;
 pub mod deception;
 mod fields;
 mod logins;

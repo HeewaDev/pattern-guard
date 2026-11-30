@@ -64,6 +64,11 @@ pub struct GatewayConfig {
     pub waf: WafConfig,
     #[serde(default)]
     pub challenge: ChallengeConfig,
+    /// What kind of client each route serves (`browser`, `app`, `server`), so the
+    /// behavioural engine's unsure verdict is never answered with a challenge the client
+    /// can't solve (see docs/GATEWAY.md#client-kinds).
+    #[serde(default)]
+    pub clients: ClientsConfig,
     #[serde(default)]
     pub access: AccessConfig,
     #[serde(default)]
@@ -825,6 +830,62 @@ impl Default for ChallengeConfig {
     fn default() -> Self {
         toml::from_str("").unwrap()
     }
+}
+
+/// What kind of client a route serves. Only a browser can solve the proof-of-work
+/// challenge, so the behavioural engine's unsure verdict (`Challenge`) is never answered
+/// with one on an `app` or `server` route (see `proxy::verdict::Unsure`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientKind {
+    /// People in a web browser: an unsure verdict is challenged (delayed when
+    /// `[challenge]` is off).
+    #[default]
+    Browser,
+    /// A native or mobile app: an unsure verdict is forwarded and logged.
+    App,
+    /// Another server (a webhook, a partner's API client): as `app`.
+    Server,
+}
+
+impl ClientKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClientKind::Browser => "browser",
+            ClientKind::App => "app",
+            ClientKind::Server => "server",
+        }
+    }
+}
+
+/// `[clients]`: the kind of client of each route (see docs/GATEWAY.md#client-kinds).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ClientsConfig {
+    /// The kind of every route that no entry of `routes` matches.
+    #[serde(default)]
+    pub default: ClientKind,
+    /// In file order; the first that matches decides. At most
+    /// `policy::clients::MAX_ROUTES`.
+    #[serde(default)]
+    pub routes: Vec<ClientRouteConfig>,
+}
+
+/// One `[[clients.routes]]` entry. Every condition that is set must match; `path` or
+/// `path_regex` is required.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientRouteConfig {
+    /// Path prefix, e.g. `/webhooks/`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Regex on the path (without the query string).
+    #[serde(default)]
+    pub path_regex: Option<String>,
+    /// HTTP methods (case-insensitive); empty = any.
+    #[serde(default)]
+    pub methods: Vec<String>,
+    pub kind: ClientKind,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

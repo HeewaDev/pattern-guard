@@ -17,9 +17,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detect mode, 22 hours, 14 357 requests) found 5 wrong would-be decisions out of 112, all
   from the behavioural engine on clients that are not browsers (a supplier's webhook, a
   mobile app). They are open.
+- **Client kinds per route** (`[clients]`, gateway): `default` (`browser`, `app` or
+  `server`) and `[[clients.routes]]` with `path` / `path_regex`, `methods` and `kind`, in
+  file order, at most 256, reloaded with the config. An `app` or `server` entry must match
+  the raw and the canonical path, so no encoding moves a request onto it. On an `app` or
+  `server` route the behavioural engine's unsure verdict (`Challenge`) is never served (an
+  app or a server can't solve the proof-of-work) and never blocks: the request is
+  forwarded and logged with the reason `unsure:not-challenged (<kind> route)` (action
+  `allow`, layer `behaviour`), counted as `pattern_guard_requests_total{action="warn"}`.
+  Without `[clients]` every route is a browser route. Answers live finding A-3.
 
 ### Changed
 
+- **The behavioural engine's unsure verdict no longer becomes a block when the challenge
+  is disabled** (`[challenge] enabled = false`). Before, the gateway turned every
+  challenge into a block; the engine's `Challenge` now becomes a delay on a browser route
+  (the engine's `delay_secs`, at most `delay_max_secs`, reason `unsure:delayed (challenge
+  disabled)`) and a logged forward on an app or server route. Deployments with the
+  challenge disabled will see fewer `behaviour` blocks (and would-be blocks in detect mode)
+  and more delays; a bot whose evidence is only shared (fresh rotating addresses) now gets
+  through after the delay instead of being blocked. A challenge an operator configured (a
+  `challenge` rule, `access.challenge`, `[geo]`, a rate limit, an operation, reputation, a
+  fake crawler, `[bola]`) still becomes a block, and every block, the engine's own
+  included, is unchanged. With the challenge enabled, browser routes behave as before. No
+  config change is needed; no log field, layer value or metric was added.
 - **Behavioural engine: routes that other servers call** (`Event::server_to_server()`). A
   webhook's or a payment callback's caller never reads a page first, so on a route marked
   this way a write before any read (`cold_write`) is not counted; everything else is judged

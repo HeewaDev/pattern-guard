@@ -66,7 +66,70 @@ preserve_host = false
 | Challenge | 403 page that solves a SHA-256 proof-of-work in the browser (~0.1–0.5 s at difficulty 16), then sets an HttpOnly, IP-bound clearance cookie for `ttl_secs`. A browser that reports being driven by automation (`navigator.webdriver`, set by Chrome's automation mode: Selenium's and Puppeteer's default) fails it with `[challenge] reject_automation` (on by default; counted in `pattern_guard_challenges_automation_total`); tools that hide the flag (stealth plugins, some Playwright setups) still pass, so this stops default automation, not a determined one. Turn it off, or allow-list them, for your own browser tests. A challenged form `POST` from your own pages (same-origin, URL-encoded) is sent again automatically once solved, so a login isn't lost; other browser POSTs return to the form page. Non-HTML clients get `{"error":"challenge_required"}` | neutral (humans aren't punished for meeting a challenge) |
 | Block | 403 page / JSON with a request id (429 for rate limits, the protocol and operation statuses); see [Block responses](#block-responses) for other answers | the decided status (repeated attempts escalate) |
 
-A valid clearance cookie lifts Challenge and Delay, never Block.
+A valid clearance cookie lifts Challenge and Delay, never Block. With `[challenge] enabled =
+false` a challenge becomes a block, except the behavioural engine's: see
+[Client kinds](#client-kinds).
+
+## Client kinds
+
+The behavioural engine challenges when it is unsure: its evidence is shared with innocent
+clients (the network's or user agent's failures and new arrivals) or comes with every
+first contact, and alone can't block. Only a browser can solve the proof-of-work challenge.
+A native app or another server (a supplier's webhook, a partner's API client) can't, and
+with the challenge disabled the gateway used to turn the challenge into a block. `[clients]`
+says what kind of client each route serves, and the engine's unsure verdict never becomes
+a block:
+
+```toml
+[clients]
+default = "browser"           # browser (default) | app | server: every route not listed
+
+[[clients.routes]]            # in file order; the first match decides
+path = "/webhooks/"           # a prefix; or path_regex = "^/hooks/[a-z]+$"
+methods = ["POST"]            # empty: any
+kind = "server"
+
+[[clients.routes]]
+path_regex = "^/api/v[0-9]+/"
+kind = "app"
+```
+
+| The engine is unsure (`Challenge`) on | `[challenge] enabled = true` | `enabled = false` |
+|---|---|---|
+| a `browser` route | the challenge, as before | a delay (the engine's `delay_secs`, at most `delay_max_secs`), reason `unsure:delayed (challenge disabled)` |
+| an `app` or `server` route | forwarded, reason `unsure:not-challenged (app route)` or `(server route)` | the same |
+
+- **Only the engine's unsure verdict changes.** A challenge an operator configured (a
+  `challenge` rule, `access.challenge`, `[geo]`, a rate limit, an operation, reputation, a
+  fake crawler, `[bola]`) is served as before on every kind of route, and with the
+  challenge disabled it still becomes a block. Blocks from every layer, the engine's own
+  (from the client's own evidence) included, and its delays are unchanged.
+- **Logged and counted.** A forwarded request is logged even without
+  `log.include_allowed`: action `allow`, layer `behaviour`, the engine's reasons and the one
+  above. It counts as `pattern_guard_requests_total{action="warn"}`, like the engine's own
+  warnings; a delayed one as a delay. Detect mode logs the same, so neither is a
+  would-be block any more. No log field, layer or metric is new.
+- **Learning.** The engine still assesses every request and learns the application's answer
+  to a forwarded or delayed one (when it was blocked, it learned the block's 403).
+- **Everywhere the decision is used.** The verdict is changed where the engine's signal is
+  raised, before anything reads it: `[authz]` answers 200 (after the delay), a WebSocket
+  handshake is tunnelled, `[block_response]` never sees it.
+- **Matching** follows `[[rules]]`: `path` (a prefix) or `path_regex` is required, with
+  `methods` optional. An `app` or `server` entry lifts a mitigation, so it is an exemption:
+  the raw and the canonical path must both match, exactly (`/%77ebhooks/pay`,
+  `/webhooks/../account` and `/WEBHOOKS/pay` are not on `/webhooks/`). A `browser` entry
+  under an `app` or `server` default brings the challenge back, so it is a protection:
+  either form, ignoring case. At most 256 entries; they reload with the config.
+
+**What a declaration gives an attacker.** On an `app` or `server` route, a client the
+engine is only unsure of reaches your application: that is the point. Everything else still
+applies there (the WAF, rules, rate limits, bans, reputation, operations, the engine's own
+blocks). Declare such routes narrowly, by path and method, and protect a webhook with what
+identifies its sender: the supplier's addresses in `[[operations]] allowed_ips`, a
+signature your application checks. With the challenge disabled, browser routes now delay
+the unsure requests they used to block, so a bot whose evidence is only shared (rotating
+fresh addresses) gets through after the delay: keep the challenge on where browsers are
+served.
 
 ## Block responses
 

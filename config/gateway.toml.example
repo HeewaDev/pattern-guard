@@ -151,6 +151,16 @@ ttl_secs = 3600
 secret = ""                            # 64 hex chars; set it when running several instances
 reject_automation = true               # a browser reporting navigator.webdriver (automation) fails
 
+# What kind of client each route serves. When the behavioural engine is unsure, a browser
+# route gets the challenge (a delay with the challenge disabled); an app or server route,
+# which can't solve it, is forwarded and logged. Never a block. Other challenges unchanged.
+[clients]
+default = "browser"                    # browser | app | server: every route not listed
+# [[clients.routes]]                   # in order; the first match decides
+# path = "/webhooks/"                  # prefix (raw and decoded path must both match); or path_regex
+# methods = ["POST"]                   # empty: any
+# kind = "server"                      # a supplier's webhook; "app" for a mobile app's API
+
 [access]
 allow = []                             # never inspected
 deny = []                              # always blocked

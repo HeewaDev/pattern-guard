@@ -26,7 +26,7 @@ use pattern_guard::{Decision, Event};
 
 pub use client_ip::client_ip;
 pub use responses::full;
-pub use verdict::{Action, Layer, Respond, Signal, Verdict};
+pub use verdict::{Action, Layer, Respond, Signal, Unsure, Verdict};
 
 use crate::config::{CrawlerAction, SpecEnforce};
 use crate::policy::verified_bots::Claim;
@@ -587,11 +587,13 @@ pub async fn handle(
                 ml.as_str(),
                 why.join(",")
             )),
-            None => verdict.raise(Signal::new(
+            // an unsure engine (`Challenge`) gets what the route's clients can answer
+            None => verdict.raise_behaviour(
                 ml,
-                Layer::Behaviour,
                 format!("ml:{}", why.join(",")),
-            )),
+                || c.clients.kind(&parts.method, parts.uri.path()),
+                c.cfg.challenge.enabled,
+            ),
         }
     } else if let Some(name) = verified_crawler {
         verdict.note(format!("verified crawler {name}"));
@@ -681,8 +683,14 @@ pub async fn handle(
     if !c.cfg.challenge.enabled {
         verdict.challenge_disabled();
     }
-    // what another layer suspected, before a clearance lifts it (an exploit probe)
-    let suspected = (verdict.action() >= Action::Challenge).then(|| verdict.layer());
+    // the engine's challenge, as `raise_behaviour` eased it for this route
+    let unsure = verdict.unsure();
+    let forwarded_unsure = matches!(unsure, Some(Unsure::Forwarded(_)));
+    // what another layer suspected, before a clearance lifts it (an exploit probe); an
+    // unsure engine, delayed or forwarded instead of challenged, suspected it too
+    let suspected = (verdict.action() >= Action::Challenge)
+        .then(|| verdict.layer())
+        .or(unsure.map(|_| Layer::Behaviour));
     if matches!(verdict.action(), Action::Challenge | Action::Delay)
         && c.challenger
             .has_clearance(ip, header_str(&parts.headers, "cookie"))
@@ -710,6 +718,8 @@ pub async fn handle(
         (Action::Challenge, _) => &state.runtime.metrics.challenge,
         (Action::Delay, _) => &state.runtime.metrics.delay,
         (Action::Allow, Decision::Warn) => &state.runtime.metrics.warn,
+        // allowed although the engine was unsure (an app or server route): as a warning
+        (Action::Allow, _) if forwarded_unsure => &state.runtime.metrics.warn,
         _ => &state.runtime.metrics.allow,
     };
     counter.fetch_add(1, Relaxed);
@@ -780,14 +790,25 @@ pub async fn handle(
         decide_us,
     };
 
+    // How long a delay lasts, at most `delay_max_secs`: the engine's own delay for its
+    // `Delay` and for an unsure verdict delayed instead of challenged; the longest for a
+    // delay another layer decided.
+    let max_delay = Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0));
+    let delay = match assessment.decision {
+        Decision::Delay(d) => d,
+        _ if unsure == Some(Unsure::Delayed) => {
+            let engine = state.learned.guard.config();
+            let secs = engine.guard.for_actor(&event.actor).delay_secs;
+            Duration::try_from_secs_f64(secs).unwrap_or(max_delay)
+        }
+        _ => max_delay,
+    }
+    .min(max_delay);
+
     // ---- `[authz]`: the decision is the answer; nothing is forwarded ----
     if parts.extensions.get::<authz::Check>().is_some() {
         if enforce && action == Action::Delay {
-            let d = match assessment.decision {
-                Decision::Delay(d) => d,
-                _ => Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0)),
-            };
-            tokio::time::sleep(d.min(Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0)))).await;
+            tokio::time::sleep(delay).await;
         }
         let status = authz::status(&c.cfg.authz, enforce, action);
         log_decision(&state, &parts, &ctx, status);
@@ -850,14 +871,7 @@ pub async fn handle(
                 };
                 return Ok(resp);
             }
-            Action::Delay => {
-                let d = match assessment.decision {
-                    Decision::Delay(d) => d,
-                    _ => Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0)),
-                };
-                tokio::time::sleep(d.min(Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0))))
-                    .await;
-            }
+            Action::Delay => tokio::time::sleep(delay).await,
             Action::Allow => {}
         }
     }
@@ -969,6 +983,7 @@ pub async fn handle(
         || trap_logged.is_some()
         || bola_hit.is_some()
         || session_logged
+        || forwarded_unsure
         || c.cfg.log.include_allowed
     {
         let ctx = LogCtx {

@@ -102,6 +102,8 @@ pub struct Compiled {
     pub allow: Vec<Cidr>,
     pub deny: Vec<Cidr>,
     pub challenge_list: Vec<Cidr>,
+    /// `[clients]`: the kind of client of each route (what an unsure verdict becomes).
+    pub clients: crate::policy::clients::ClientKinds,
     pub rules: RuleSet,
     pub rate_limits: Limits,
     pub operations: Operations,
@@ -179,6 +181,7 @@ impl Compiled {
             allow: cidrs(&cfg.access.allow),
             deny: cidrs(&cfg.access.deny),
             challenge_list: cidrs(&cfg.access.challenge),
+            clients: crate::policy::clients::ClientKinds::compile(&cfg.clients)?,
             rules: RuleSet::compile(&cfg.rules)?,
             rate_limits: Limits::compile(&cfg.rate_limits)?,
             operations: Operations::compile(&cfg.operations, &cfg.logins)?,

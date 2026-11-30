@@ -79,7 +79,10 @@ buffer body (≤ max_body_bytes, else 413)
    │
    ▼
 fuse: most severe wins (Block > Challenge > Delay > Allow)
-      challenge disabled → Block;  valid clearance cookie lifts Challenge/Delay
+      the ML's Challenge (unsure) by the route's [clients] kind: browser → Challenge
+      (Delay with the challenge disabled), app / server → forwarded and logged; never Block
+      any other Challenge with the challenge disabled → Block
+      valid clearance cookie lifts Challenge/Delay
    │
    ├─ detect mode ──► log "would-mitigate", forward
    ├─ Block ────────► 403, observe_response(403)

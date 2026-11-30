@@ -39,6 +39,7 @@ learning layers.
 | `fetch.rs` | The small HTTP(S) GET (system CAs, no redirects, size cap, deadline) for `jwks_url` and the crawler lists |
 | `policy/waf_exclusions.rs` | `[[waf.exclusions]]` and `exclusion_packages` (`data/waf-exclusions/*.toml`, built in): compiled rules, `applicable(method, path)` for the WAF call in `proxy::handle` |
 | `policy/rules.rs` | `[[rules]]`: ordered custom rules (allow / block / challenge / delay / log / skip_waf) |
+| `policy/clients.rs` | `[clients]`: the client kind of each route (`browser`, `app`, `server`; `ClientKinds::kind`), asked only when the engine challenges; app and server entries are exemptions (both path views), browser entries protections |
 | `policy/rate_limit.rs` | `[[rate_limits]]`: `Limits` (definitions) and `Buckets` (token buckets per IP, IP + route, or header value) |
 | `policy/operations.rs` | `[[operations]]`: per-account budgets, allowed sources, replay protection. `Operations` (definitions of operations and logins, one check and one ticket for both) and `OperationCaches` |
 | `policy/logins.rs` | `[[logins]]`: login failure tracking per account and per IP |
@@ -175,15 +176,15 @@ The stages below are in code order.
 | 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect_with(.., cfg.waf.inspect_limits())` over path, query, headers, cookies and the whole body. The inspector keeps to `inspect_body_bytes` (64 KiB) of parameters (multipart fields and names count, file content doesn't; text files have a budget of the same size) and flags the rest as `inspection_limit` (7) unless `flag_oversize = false`; a file body (binary, plain text, CSV) past it is not flagged. The limits come from the current config, so they change on a reload. Findings below `log_score` (4) or on an `exclude_params` name are dropped. With `[waf.near_duplicate]` (default on) it is `inspect_observed`: every value (with its score, even below `min_score`) goes to a `Matcher` holding the client's remembered fingerprints; the usual client has none, so a clean value costs one branch |
 | 10 | Reputation | `intel.lookup(ip)` (the strongest live entry) and `access.deny` |
 | 11 | Fuse | See [Fusion](#fusion) |
-| 12 | Adjust | Challenge with `challenge.enabled = false` → Block. A valid clearance cookie turns Challenge or Delay (never Block) into Allow |
-| 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`). A Block or Challenge (in either mode) keeps the request's `[bola]` window out of the endpoint's baseline (`bola_ticket.refused`). In prevent mode, a Block not caused by `reputation`, `trap` or `bola`, nor by the WAF for `inspection_limit` alone, counts towards an escalating ban |
+| 12 | Adjust | Challenge with `challenge.enabled = false` → Block. The engine's own Challenge never gets here: `Verdict::raise_behaviour` already raised it as what the route's clients can answer (see [Fusion](#fusion)). A valid clearance cookie turns Challenge or Delay (never Block) into Allow |
+| 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`; an unsure engine forwarded on an app or server route counts as `warn`). A Block or Challenge (in either mode) keeps the request's `[bola]` window out of the endpoint's baseline (`bola_ticket.refused`). In prevent mode, a Block not caused by `reputation`, `trap` or `bola`, nor by the WAF for `inspection_limit` alone, counts towards an escalating ban |
 | 14 | Enforce | Prevent mode only. See [Enforcement](#enforcement) |
 | 15 | Forward | `forward` (see [Forwarding](#forwarding)) |
 | 16 | Settle | `op_ticket.complete(status)`, `bola_ticket.settle(status, response)` (counts 403 / 404, records sharers, learns ids from the `Location` of a 201 and wraps a 2xx JSON body to read its ids as it streams, unless the request was for someone else's object or flagged), `guard.observe_response(status)`, `discovery::record` (inventory; the spec match outside the lock; confirmation, parameters and shadow / change alert lines only from evidence: a clean request that isn't a probe, answered 2xx / 304), decision log. The allow list and `allow` rules forward at step 2 and only mark a documented operation as used (`record_trusted`) |
 
 A request is logged when it was mitigated or would have been, had WAF findings, matched a
-`log` rule, touched a decoy or a trap, raised a `[bola]` signal, leaked data, or when
-`log.include_allowed` is on.
+`log` rule, touched a decoy or a trap, raised a `[bola]` signal, leaked data, was forwarded
+although the engine was unsure (an app or server route), or when `log.include_allowed` is on.
 
 ### Fusion
 
@@ -208,11 +209,21 @@ therefore the tie-break order, is:
 | 10 | `reputation` | Block (ban), Challenge | `<source>: <reason>`; decoy marks after it: `gateway:decoy: account=<hash>` (Block), `gateway:decoy: subnet <net>` / `fingerprint` (Challenge) |
 | 10b | `session` | Block | `session:account blocked after <chain>`: the request's account (`[sessions]`) a decision blocked |
 | 11 | `waf` | Block when top score ≥ `block_score` (7); then, from `near_duplicate::apply`, Block for a near-duplicate of a payload this client had blocked (suspicious, same class) or for the `ban_after`-th other one | `waf:<class> at <location> (score N)`, `waf:near_duplicate at <location> (…)` |
-| 12 | `behaviour` | Block, Challenge, Delay | `ml:<reason>,<reason>,…` |
+| 12 | `behaviour` | Block, Challenge (a browser route with the challenge enabled), Delay, Allow (log) | `ml:<reason>,<reason>,…`; after an eased challenge `unsure:delayed (challenge disabled)` or `unsure:not-challenged (<kind> route)` |
 | 13 | `bola` | Block, Challenge, Allow (log, the default) | `bola:<endpoint>:<signal>+<signal> user=<hash> object=<hash>` |
 | 14 | `session` | Block (`action = "block"`, prevent mode), Allow (logged) | `session:<stage>><stage>><stage> (<why>, …)`: this request completed the session's chain (`[sessions]`); also recorded after the answer (404, exploit, another user's object), banning for the requests that follow |
 
 The engine's `Warn` maps to Allow. The `data_leak` and `exploit` layers are raised later, on the response (`forward::ResponseFlag`).
+
+The engine's `Challenge` means it is unsure (evidence it can't block on). It is raised by
+`Verdict::raise_behaviour`, the only place it is changed, with the route's client kind
+(`[clients]`, `policy/clients.rs`, asked only then): on a `browser` route it stays a
+Challenge, or becomes a Delay with the challenge disabled; on an `app` or `server` route it
+becomes an Allow that is logged (`Unsure::Forwarded`). So it never becomes a Block, and
+detect mode, `[authz]`, WebSocket handshakes and the enforcement all read the same action.
+Every other layer's Challenge is untouched and still becomes a Block with the challenge
+disabled. An eased challenge still counts as the engine's suspicion for
+`[exploit_detection]`, as a challenge lifted by a clearance does.
 
 ### Enforcement
 
@@ -220,7 +231,7 @@ The engine's `Warn` maps to Allow. The `data_leak` and `exploit` layers are rais
 |---|---|---|
 | **Block** | `blocking::answer`. Standard: status from the winning layer: `rate_limit` → **429** + `Retry-After`; `protocol` → 405 / 414 / 431 / 400 / 403; `operation` → its status (429 + `Retry-After`, 409 replay, 403 source / account); anything else → **403** block page (HTML or JSON by `Accept`). Other `[block_response]` modes (unless the layer is in `standard_layers`): uniform 403, tarpit, fake 200, shadow sandbox | `observe_response(status)` with the decided status, whatever was sent |
 | **Challenge** | **403** with the proof-of-work page for browsers (`Accept: text/html`). After a `GET` it redirects back; a same-origin URL-encoded form `POST` (≤ 16 KiB, ≤ 200 fields) is sent again once solved; any other browser `POST` returns to its form page (same-origin `Referer`) or `/`. Other clients get JSON `{"error":"challenge_required"}` | *none*: deliberately neutral |
-| **Delay** | Sleep `min(engine delay or delay_max_secs, delay_max_secs)`, then forward | the upstream status |
+| **Delay** | Sleep `min(engine delay, delay_max_secs)` for the engine's Delay and an unsure verdict delayed instead of challenged, `delay_max_secs` for another layer's, then forward | the upstream status |
 | **Allow** | Forward | the upstream status |
 
 **Detect mode** computes everything, logs `would-mitigate`, and forwards every request.

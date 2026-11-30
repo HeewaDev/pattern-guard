@@ -347,6 +347,7 @@ mod tests {
             "[geo]\ndeny_countries = [\"ZZ\"]\n",
             "[crowdsec]\nenabled = true\napi_key_env = \"PG_RELOAD_TEST_UNSET\"\n",
             "guard_config = \"/nonexistent/guard.toml\"\n",
+            "[[clients.routes]]\npath_regex = \"(\"\nkind = \"server\"\n",
         ];
         for (i, b) in bad.iter().enumerate() {
             let e = reload(&st, cfg(b)).unwrap_err();
@@ -421,6 +422,31 @@ mod tests {
             (c.cfg.upstream.as_str(), c.cfg.upstream_http2),
             ("https://127.0.0.1:1", false)
         );
+    }
+
+    #[test]
+    fn client_kinds_reload() {
+        use crate::config::ClientKind;
+        let st = state("");
+        let post = hyper::Method::POST;
+        let kind = || st.compiled().clients.kind(&post, "/webhooks/pay");
+        assert_eq!(kind(), ClientKind::Browser);
+        let hooks =
+            "[[clients.routes]]\npath = \"/webhooks/\"\nmethods = [\"POST\"]\nkind = \"server\"\n";
+        reload(&st, cfg(hooks)).unwrap();
+        assert_eq!(kind(), ClientKind::Server);
+        // a bad route is refused with everything else, naming its entry
+        let e = reload(
+            &st,
+            cfg(&format!("{hooks}[[clients.routes]]\nkind = \"app\"\n")),
+        )
+        .unwrap_err();
+        assert!(e.contains("clients.routes[1]"), "{e}");
+        assert_eq!(kind(), ClientKind::Server);
+        reload(&st, cfg("[clients]\ndefault = \"app\"\n")).unwrap();
+        assert_eq!(kind(), ClientKind::App);
+        reload(&st, cfg("")).unwrap();
+        assert_eq!(kind(), ClientKind::Browser);
     }
 
     #[test]
