@@ -353,8 +353,10 @@ This is how a real false-block rate gets measured before anything is enforced.
 - **Estimate first, from the logs you have.** `pattern-guard replay access.log` (nginx /
   Apache combined, or JSONL) runs your site's traffic through the behavioural engine and
   the WAF and reports what each layer would stop, and the WAF's blocks by class and
-  location: every one a real user made is a false positive to fix before going live. A
-  log line holds no body or cookies, so the gateway will see more than replay does.
+  location: every one a real user made is a false positive to fix before going live.
+  `--export stopped.jsonl` lists them one per line, each WAF finding with the
+  `[[waf.exclusions]]` entry that leaves it out. A log line holds no body or cookies, so
+  the gateway will see more than replay does.
 - **Hosting.** The gateway has to sit in the request path: it runs on a VPS, a container
   host or Kubernetes, and your domain points at it. The application can stay where it
   is, also on a hosting or serverless platform (Vercel, Netlify, Render, …): give its

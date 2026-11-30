@@ -14,4 +14,5 @@ path = "src/main.rs"
 
 [dependencies]
 pattern-guard.workspace = true
+serde_json.workspace = true
 log.workspace = true

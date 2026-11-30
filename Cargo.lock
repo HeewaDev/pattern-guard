@@ -658,6 +658,7 @@ version = "0.3.0"
 dependencies = [
  "log",
  "pattern-guard",
+ "serde_json",
 ]
 
 [[package]]

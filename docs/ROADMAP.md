@@ -56,7 +56,7 @@ Effort: S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks, for one experienced de
 **Goal:** replace synthetic evidence with real evidence.
 - [ ] Shadow deployment on at least one real site for 2+ weeks (`mode = "detect"`); weekly false-positive review.
 - [ ] Labelled real dataset: CSIC-2010-style HTTP dataset for the WAF; public nginx logs (e.g. Zaker 2019, check licence) for behaviour.
-- [x] `pattern-guard replay` report includes a per-layer breakdown (legitimate records first). [ ] Exportable false-positive list.
+- [x] `pattern-guard replay` report includes a per-layer breakdown (legitimate records first) and an exportable list of what it would stop (`--export`, with exclusion entries).
 - [x] CI gates (`eval.yml`, `tools/eval/gates.toml`): `waf_eval` development sets and benign corpus,
       `crs_eval` (per category, PL1) and `realworld_eval` must not regress beyond tolerance. The
       hold-out numbers are reported there but deliberately not gated, so a red gate never invites

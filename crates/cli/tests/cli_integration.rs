@@ -281,3 +281,65 @@ fn cli_train_requires_labels() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+/// `--export` writes each stopped request (not labelled abusive) as a JSON line: the
+/// request, the layer, the reasons, and for a WAF finding the exclusion that leaves it out.
+#[test]
+fn cli_replay_exports_what_it_would_stop() {
+    let dir = temp_dir("export");
+    let log = dir.join("access.log");
+    let out_file = dir.join("stopped.jsonl");
+    let mut s = String::new();
+    for i in 0..40 {
+        let target = match i {
+            7 => "/search?q=1%27%20UNION%20SELECT%20password%20FROM%20users--".to_string(),
+            _ => format!("/product/{i}?ref=home"),
+        };
+        s.push_str(&format!(
+            "198.51.100.{} - - [10/Oct/2024:13:00:{:02} +0000] \"GET {target} HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0\"\n",
+            i % 8,
+            i
+        ));
+    }
+    std::fs::write(&log, s).unwrap();
+    let out = Command::new(pattern_guard_exe())
+        .args([
+            "replay",
+            "--export",
+            out_file.to_str().unwrap(),
+            log.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn replay");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exported"));
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&out_file)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let waf: Vec<&serde_json::Value> = lines.iter().filter(|l| l["waf"].is_object()).collect();
+    assert_eq!(waf.len(), 1, "{lines:?}");
+    let w = waf[0];
+    assert_eq!(w["method"], "GET");
+    assert!(w["target"].as_str().unwrap().starts_with("/search?q="));
+    assert!(matches!(w["layer"].as_str(), Some("waf" | "both")));
+    assert_eq!(w["waf"]["class"], "sql_injection");
+    assert_eq!(w["waf"]["location"], "query:q");
+    let exclusion = w["waf"]["exclusion"].as_str().unwrap();
+    assert!(exclusion.starts_with("[[waf.exclusions]]\n"), "{exclusion}");
+    assert!(
+        exclusion.contains("paths = [\"/search\"]")
+            && exclusion.contains("locations = [\"query:q\"]")
+    );
+    // every exported line is a stopped request
+    assert!(
+        lines
+            .iter()
+            .all(|l| l["decision"].is_string() && l["layer"].is_string())
+    );
+}

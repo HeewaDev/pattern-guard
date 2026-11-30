@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`pattern-guard replay --export FILE`**: every request it would stop that isn't
+  labelled abusive (on a site's own access log: every one) as a JSON line, with the layer,
+  the decision, the bot score and reasons, and for a WAF finding its class, location,
+  indicators, sample and the `[[waf.exclusions]]` entry that leaves it out.
+
 - **Internal errors fail closed, visibly**: a request whose handling panics (a bug) now
   gets 503 instead of a dropped connection, counted in
   `pattern_guard_internal_errors_total` (alert rule `PatternGuardInternalErrors`).

@@ -6,7 +6,7 @@ A thin binary over the engine. Arguments are parsed by hand (no clap), in `args.
 
 | Command | Module | What it does |
 |---|---|---|
-| `pattern-guard replay [--config F] [--model M] [--format auto\|jsonl\|combined] [--top N] LOG` | `replay.rs` | Streams an access log (`-` for stdin) through a `Guard` using **event time**, and reports decisions per bucket and the top actors. With labelled JSONL it also reports false positives and detection per scenario |
+| `pattern-guard replay [--config F] [--model M] [--format auto\|jsonl\|combined] [--top N] [--export FILE] LOG` | `replay.rs` | Streams an access log (`-` for stdin) through a `Guard` using **event time**, and reports decisions per bucket and the top actors. `--export` writes each stopped request not labelled abusive as a JSON line (layer, reasons, the WAF finding and its exclusion entry). With labelled JSONL it also reports false positives and detection per scenario |
 | `pattern-guard train [--config F] [--epochs N] [--l2 X] [--lr X] [--no-balance] [--no-augment] [--augment-weight W] -o OUT LOG` | `train.rs` | Computes features with the same `FeatureEngine` as production, balances classes and scenarios, adds mimicry copies, trains, writes model TOML |
 | `pattern-guard --config F [--repeat N] [--] CMD [ARGS…]` | `wrap.rs` | Runs a command under the guard, one event per run (rate-limit cron jobs or scripts) |
 

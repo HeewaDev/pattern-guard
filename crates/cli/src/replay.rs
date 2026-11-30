@@ -5,10 +5,16 @@
 //! the headers or the body: the WAF sees what it can of a request, so it reports fewer
 //! findings than the gateway would (bodies, cookies) and none of the gateway's other
 //! layers (rate limits, bans, protocol). `--no-waf` replays the behavioural engine only.
+//!
+//! `--export FILE` writes every stopped request not labelled abusive (on an unlabelled
+//! log: every stopped request) as a JSON line to review before enforcing: when, who,
+//! the request, which layer stopped it and why, and for a WAF finding the
+//! `[[waf.exclusions]]` entry that would leave it out.
 
 use std::collections::HashMap;
+use std::io::Write;
 
-use pattern_guard::waf::{HttpRequest, Inspector};
+use pattern_guard::waf::{Finding, HttpRequest, Inspector};
 use pattern_guard::{Decision, Guard, Model};
 
 use crate::BoxErr;
@@ -60,7 +66,7 @@ struct ActorAgg {
 pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
     let f = parse_flags(
         args,
-        &["--config", "--model", "--format", "--top"],
+        &["--config", "--model", "--format", "--top", "--export"],
         &["--no-waf"],
     )?;
     let waf = (!f.switches.iter().any(|s| s == "--no-waf")).then(Inspector::new);
@@ -77,6 +83,17 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
         .map(|s| s.parse())
         .transpose()?
         .unwrap_or(10);
+
+    let mut export = match f.values.get("--export") {
+        Some(p) => Some((
+            p.clone(),
+            std::io::BufWriter::new(
+                std::fs::File::create(p).map_err(|e| format!("--export {p}: {e}"))?,
+            ),
+        )),
+        None => None,
+    };
+    let (mut exported, mut export_err) = (0usize, None::<std::io::Error>);
 
     let mut decisions: HashMap<&'static str, usize> = HashMap::new();
     let mut buckets: HashMap<String, Bucket> = HashMap::new();
@@ -113,18 +130,28 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
                 body: b"",
             };
             let found = w.inspect(&req).findings;
-            let top = found
-                .iter()
+            found
+                .into_iter()
                 .filter(|f| f.score >= WAF_LOG)
-                .max_by(|a, b| a.score.total_cmp(&b.score))?;
-            (top.score >= WAF_BLOCK).then(|| format!("{} at {}", top.class.as_str(), top.location))
+                .max_by(|a, b| a.score.total_cmp(&b.score))
+                .filter(|top| top.score >= WAF_BLOCK)
         });
+        let waf_top: Option<Finding> = waf_block;
+        let waf_block =
+            (waf_top.as_ref()).map(|t| format!("{} at {}", t.class.as_str(), t.location));
         if let Some(hit) = &waf_block {
             *waf_hits
                 .entry((r.label != Some(false), hit.clone()))
                 .or_default() += 1;
         }
         let stopped = ml_stopped || waf_block.is_some();
+        if let (Some((_, out)), true, true) = (export.as_mut(), stopped, r.label != Some(true)) {
+            let line = export_line(&r, &a, ml_stopped, waf_top.as_ref());
+            if let Err(e) = writeln!(out, "{line}") {
+                export_err.get_or_insert(e);
+            }
+            exported += 1;
+        }
         let blocked = matches!(a.decision, Decision::Block) || waf_block.is_some();
         ml_layer.add(ml_stopped, r.label);
         waf_layer.add(waf_block.is_some(), r.label);
@@ -165,6 +192,13 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
         }
     })?;
 
+    if let Some((path, mut out)) = export {
+        if let Some(e) = export_err {
+            return Err(format!("--export {path}: {e}").into());
+        }
+        out.flush().map_err(|e| format!("--export {path}: {e}"))?;
+        eprintln!("exported {exported} stopped requests (not labelled abusive) to {path}");
+    }
     if total == 0 {
         return Err("no records".into());
     }
@@ -330,6 +364,54 @@ pub(crate) fn replay(args: &[String]) -> Result<(), BoxErr> {
         }
     }
     Ok(())
+}
+
+/// One stopped request for `--export`.
+fn export_line(
+    r: &pattern_guard::logs::LogRecord,
+    a: &pattern_guard::Assessment,
+    ml_stopped: bool,
+    waf: Option<&Finding>,
+) -> serde_json::Value {
+    let e = &r.event;
+    let layer = match (ml_stopped, waf.is_some()) {
+        (true, true) => "both",
+        (true, false) => "behaviour",
+        _ => "waf",
+    };
+    let path = e.target.split('?').next().unwrap_or("");
+    let mut line = serde_json::json!({
+        "ts": e.unix_secs(),
+        "actor": e.actor,
+        "method": e.action,
+        "target": e.target,
+        "user_agent": e.user_agent,
+        "status": r.status,
+        "label": r.label.map(|l| if l { "abusive" } else { "legitimate" }),
+        "layer": layer,
+        "decision": a.decision.label(),
+        "bot_score": a.bot_score,
+        "reasons": a.reasons.iter().map(|x| x.to_string()).collect::<Vec<_>>(),
+    });
+    if let Some(f) = waf {
+        let q = |s: &str| serde_json::Value::from(s).to_string();
+        line["waf"] = serde_json::json!({
+            "class": f.class.as_str(),
+            "score": f.score,
+            "location": f.location,
+            "indicators": f.indicators,
+            "sample": f.sample,
+            // what leaves this finding out on this path, if the request was legitimate
+            "exclusion": format!(
+                "[[waf.exclusions]]\nname = {}\npaths = [{}]\nlocations = [{}]\nindicators = [{}]",
+                q(&format!("{} at {} on {}", f.class.as_str(), f.location, path)),
+                q(path),
+                q(&f.location),
+                f.indicators.iter().map(|i| q(i)).collect::<Vec<_>>().join(", ")
+            ),
+        });
+    }
+    line
 }
 
 fn truncate(s: &str, n: usize) -> String {

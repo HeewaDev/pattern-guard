@@ -4,7 +4,7 @@
 
 | Week | Mode | What to do |
 |---|---|---|
-| 0 | — | Replay last week's access log: `pattern-guard replay access.log`. Look at the top flagged clients and their reasons. |
+| 0 | — | Replay last week's access log: `pattern-guard replay --export stopped.jsonl access.log`. Look at the top flagged clients and their reasons; `stopped.jsonl` lists every request it would stop, with the reasons and, for a WAF finding, the `[[waf.exclusions]]` entry that leaves it out. |
 | 1–2 | `mode = "detect"` | Gateway live and logging only. Review the decision log daily (queries below). Add exclusions and trusted actors. |
 | 3 | `mode = "prevent"` with ML challenges | In `guard.toml` set `challenge_below = 0.95`, so most behavioural detections become challenges rather than blocks. WAF, deny-list and reputation blocks still block. |
 | 4+ | `mode = "prevent"` | Watch `pattern_guard_requests_total` and support tickets. Tighten once false positives are rare. |
