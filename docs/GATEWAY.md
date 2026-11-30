@@ -39,6 +39,24 @@ The gateway speaks plain HTTP/1.1, or HTTPS with HTTP/2 itself with `[tls]` (see
 front of it — nginx, Caddy, HAProxy, a cloud load balancer or a CDN — and list that hop in
 `client_ip.trusted_proxies`.
 
+**The upstream** is `http://` or `https://`. HTTPS verifies the upstream's certificate
+against the system's trusted CAs (the Docker image installs `ca-certificates`) and those of
+`upstream_ca_file` (a PEM bundle, for a private CA); there is no switch to skip
+verification. `upstream_http2 = true` offers HTTP/2 in the TLS handshake (the upstream may
+still answer in HTTP/1.1); it can't be combined with `[websocket]`, whose upgrades need
+HTTP/1.1. An application on a hosting platform that routes by Host (Render, Railway, Fly,
+Heroku, a serverless platform's own domain) needs `preserve_host = false`, so it receives
+its own host name. The gateway then sends the host the client asked for in
+`X-Forwarded-Host` (replacing any the client sent), for the links and redirects the
+application builds. Both TLS keys are read at start (a reload keeps them).
+
+```toml
+upstream = "https://my-app.onrender.com"
+preserve_host = false
+# upstream_ca_file = "internal-ca.pem"
+# upstream_http2 = true
+```
+
 ## What each decision does (`mode = "prevent"`)
 
 | Decision | Response | Fed back to the ML |

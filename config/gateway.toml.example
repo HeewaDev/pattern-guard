@@ -3,7 +3,11 @@
 #   pattern-guard-gateway --config gateway.toml
 
 listen = "0.0.0.0:8080"
-upstream = "http://127.0.0.1:3000"     # your application
+upstream = "http://127.0.0.1:3000"     # your application: http:// or https://
+# preserve_host = false                # an https:// app on a hosting platform: send its own
+#                                      # Host (the client's goes in X-Forwarded-Host)
+# upstream_ca_file = "internal-ca.pem" # trust a private CA too (restart to change)
+# upstream_http2 = true                # offer HTTP/2 over TLS (not with [websocket])
 
 # "detect": log what would happen, never interfere (start here).
 # "prevent": block, challenge and delay.

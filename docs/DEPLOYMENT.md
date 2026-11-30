@@ -302,10 +302,13 @@ This is how a real false-block rate gets measured before anything is enforced.
   the WAF and reports what each layer would stop, and the WAF's blocks by class and
   location: every one a real user made is a false positive to fix before going live. A
   log line holds no body or cookies, so the gateway will see more than replay does.
-- **Hosting.** The gateway has to sit in the request path: a VPS, a container host or
-  Kubernetes works. A serverless platform (Vercel, Netlify, …) doesn't let you put a
-  proxy in front of the app; put it behind a CDN with the gateway on a server instead,
-  or don't use it there.
+- **Hosting.** The gateway has to sit in the request path: it runs on a VPS, a container
+  host or Kubernetes, and your domain points at it. The application can stay where it
+  is, also on a hosting or serverless platform (Vercel, Netlify, Render, …): give its
+  platform URL as `upstream = "https://my-app.example-platform.app"` with
+  `preserve_host = false` ([GATEWAY.md](GATEWAY.md#quick-start)). Then make the platform
+  URL reachable only through the gateway if the platform allows it (`[origin_auth]` sends
+  a secret header the app can require), or attackers can go around the gateway.
 - **WebSockets** are passed through with `[websocket] enabled = true` (their paths in
   `paths`, e.g. `["/socket.io/", "/ws"]`): the handshake is judged like any request, the
   frames are not inspected. Without it, a handshake reaches the app as a plain request.

@@ -57,6 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **HTTPS and HTTP/2 to the upstream**: `upstream = "https://…"`, verified against the
+  system's trusted CAs and `upstream_ca_file` (a PEM bundle; no switch to skip
+  verification); `upstream_http2 = true` offers HTTP/2 through ALPN (not with
+  `[websocket]`). Both read at start. An application on a hosting or serverless platform
+  can now sit behind the gateway (`preserve_host = false`). New dependency
+  `hyper-rustls`.
+- **`X-Forwarded-Host`**: with `preserve_host = false` the gateway sends the host the
+  client asked for (replacing a client-sent one).
+
 - **JWT keys from the identity provider** (`[identity] jwks_url`, `jwks_refresh_secs`):
   the gateway fetches the provider's JWKS at start and keeps it fresh (every
   `jwks_refresh_secs`, a minute after a failure, after a reload that changes the URL, and

@@ -21,6 +21,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::http::uri::{Authority, Scheme};
+use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
@@ -261,7 +262,9 @@ pub struct Runtime {
     pub waf: Inspector,
     pub metrics: Arc<Metrics>,
     pub log: Option<EventLog>,
-    pub client: Client<HttpConnector, Full<Bytes>>,
+    /// The upstream's client: `http://` or `https://` (the system's CAs and
+    /// `upstream_ca_file`; HTTP/2 offered with `upstream_http2`).
+    pub client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     /// Open connections per peer address (`limits.max_connections_per_ip`).
     pub conns: Mutex<HashMap<IpAddr, u32>>,
     /// Requests being handled per resolved client address
@@ -285,17 +288,17 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Starts the decision-log writer when `log.decisions` is set.
-    pub fn new(cfg: &GatewayConfig, metrics: Arc<Metrics>) -> Self {
-        let mut client = Client::builder(TokioExecutor::new());
-        client.pool_idle_timeout(Duration::from_secs(60));
-        Self {
+    /// Starts the decision-log writer when `log.decisions` is set. Fails when the
+    /// upstream's TLS can't be set up (`upstream_ca_file`).
+    pub fn new(cfg: &GatewayConfig, metrics: Arc<Metrics>) -> Result<Self, String> {
+        let client = upstream_client(cfg)?;
+        Ok(Self {
             waf: Inspector::new(),
             log: cfg.log.decisions.clone().map(|path| {
                 EventLog::start(path, cfg.limits.decision_log_queue_bytes, metrics.clone())
             }),
             metrics,
-            client: client.build_http(),
+            client,
             conns: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             req_counter: AtomicU64::new(0),
@@ -307,6 +310,40 @@ impl Runtime {
             started: std::time::Instant::now(),
             analytics: Default::default(),
             jwks: Arc::default(),
-        }
+        })
     }
+}
+
+/// The upstream's HTTP client: `http://` as before, `https://` with certificate
+/// verification against the system's CAs and `upstream_ca_file`.
+fn upstream_client(
+    cfg: &GatewayConfig,
+) -> Result<Client<HttpsConnector<HttpConnector>, Full<Bytes>>, String> {
+    let https = cfg.upstream.starts_with("https://");
+    let tls = match crate::tls::client_config(cfg.upstream_ca_file.as_deref()) {
+        Ok(t) => t,
+        // a plain upstream doesn't need trusted CAs
+        Err(e) if https || cfg.upstream_ca_file.is_some() => return Err(e),
+        Err(_) => rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("tls: {e}"))?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth(),
+    };
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    let builder = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_or_http()
+        .enable_http1();
+    let connector = if cfg.upstream_http2 {
+        builder.enable_http2().wrap_connector(http)
+    } else {
+        builder.wrap_connector(http)
+    };
+    let mut client = Client::builder(TokioExecutor::new());
+    client.pool_idle_timeout(Duration::from_secs(60));
+    Ok(client.build(connector))
 }

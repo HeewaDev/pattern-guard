@@ -188,7 +188,13 @@ pub(super) async fn forward_to(
     }
     if !c.cfg.preserve_host {
         if let Ok(v) = HeaderValue::from_str(authority.as_str()) {
-            headers.insert(header::HOST, v);
+            // the host the client asked for, for links and redirects (replacing any the
+            // client sent)
+            if let Some(original) = headers.insert(header::HOST, v) {
+                headers.insert("x-forwarded-host", original);
+            } else {
+                headers.remove("x-forwarded-host");
+            }
         }
     }
     if c.cfg.forward_scores {

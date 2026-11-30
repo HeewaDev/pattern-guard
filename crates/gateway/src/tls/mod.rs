@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use rustls::ServerConfig;
+use rustls::{ClientConfig, ServerConfig};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
@@ -54,6 +54,32 @@ pub fn server_config(cfg: &TlsConfig) -> Result<Arc<ServerConfig>, String> {
         vec![b"http/1.1".to_vec()]
     };
     Ok(Arc::new(sc))
+}
+
+/// A TLS client configuration for connections the gateway makes (the upstream, a JWKS):
+/// the system's trusted CAs, and those of `extra_ca` (a PEM bundle) if given. Verifies
+/// certificates always; there is no way to turn that off.
+pub fn client_config(extra_ca: Option<&Path>) -> Result<rustls::ClientConfig, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    if let Some(p) = extra_ca {
+        for cert in load_certs(p).map_err(|e| e.replace("tls.cert", "upstream_ca_file"))? {
+            roots
+                .add(cert)
+                .map_err(|e| format!("upstream_ca_file {}: {e}", p.display()))?;
+        }
+    }
+    if roots.is_empty() {
+        return Err("no trusted certificate authorities on this system (install ca-certificates, or set upstream_ca_file)".into());
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("tls: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
 }
 
 fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {

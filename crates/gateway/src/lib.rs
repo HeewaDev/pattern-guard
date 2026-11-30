@@ -57,7 +57,7 @@ pub fn build_state(cfg: GatewayConfig) -> Result<Arc<State>, String> {
     persistence::check_path(&compiled.cfg)?; // also for --check
     let metrics = Arc::new(Metrics::default());
     let learned = Learned::new(&compiled.cfg, guard, &metrics);
-    let mut runtime = Runtime::new(&compiled.cfg, metrics);
+    let mut runtime = Runtime::new(&compiled.cfg, metrics)?;
     runtime.jwks = jwks;
     Ok(Arc::new(State::new(compiled, learned, runtime)))
 }

@@ -5992,3 +5992,103 @@ async fn identity_keys_come_from_the_providers_jwks_url() {
         1
     );
 }
+
+// ---- https:// upstreams ----
+
+/// An HTTPS upstream (the test CA's certificate for localhost / 127.0.0.1) that answers
+/// with the HTTP version it was spoken to in.
+async fn start_https_upstream() -> SocketAddr {
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_file_iter(format!("{TLS_DIR}/cert.pem"))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    let key = PrivateKeyDer::from_pem_file(format!("{TLS_DIR}/key.pem")).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(s).await else {
+                    return;
+                };
+                let svc = service_fn(|req: Request<hyper::body::Incoming>| async move {
+                    let h = |n: &str| {
+                        req.headers()
+                            .get(n)
+                            .map_or(String::new(), |v| v.to_str().unwrap_or("").to_string())
+                    };
+                    let body = format!(
+                        "{:?} host={} xfh={}",
+                        req.version(),
+                        h("host"),
+                        h("x-forwarded-host")
+                    );
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
+                });
+                let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tls), svc)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn https_upstreams_are_verified_and_may_speak_http2() {
+    let up = start_https_upstream().await;
+    let base = |extra: &str| {
+        format!(
+            "upstream = \"https://localhost:{}\"\nmode = \"detect\"\npreserve_host = false\n{extra}",
+            up.port()
+        )
+    };
+    let ca = format!("upstream_ca_file = \"{TLS_DIR}/ca.pem\"\n");
+    // trusted through upstream_ca_file: HTTP/1.1 by default, the upstream's own Host
+    let gw = start_gateway_toml(&base(&ca)).await;
+    let r = send(gw.addr, "GET", "/hello", &[], "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // the upstream's own Host; the client's in X-Forwarded-Host (a client-sent one replaced)
+    assert_eq!(
+        r.body,
+        format!("HTTP/1.1 host=localhost:{} xfh={}", up.port(), gw.addr)
+    );
+    let r = send(
+        gw.addr,
+        "GET",
+        "/hello",
+        &[("x-forwarded-host", "evil.example")],
+        "",
+    )
+    .await;
+    assert!(r.body.ends_with(&format!("xfh={}", gw.addr)), "{}", r.body);
+    // upstream_http2: negotiated in TLS
+    let gw = start_gateway_toml(&base(&format!("{ca}upstream_http2 = true\n"))).await;
+    let r = send(gw.addr, "GET", "/hello", &[], "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.starts_with("HTTP/2.0"), "{}", r.body);
+    // without the CA the certificate isn't trusted: no answer from the upstream
+    let gw = start_gateway_toml(&base("")).await;
+    let r = send(gw.addr, "GET", "/hello", &[], "").await;
+    assert_eq!(r.status, StatusCode::BAD_GATEWAY, "{}", r.body);
+    // a CA file that isn't one: the gateway doesn't start
+    let bad = GatewayConfig::from_toml_str(&base(&format!(
+        "upstream_ca_file = \"{TLS_DIR}/README.md\"\n"
+    )))
+    .unwrap();
+    assert!(pattern_guard_gateway::build_state(bad).is_err());
+}

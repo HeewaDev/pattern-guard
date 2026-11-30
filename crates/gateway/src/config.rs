@@ -41,9 +41,18 @@ pub struct GatewayConfig {
     /// Upper bound for `Delay` decisions.
     #[serde(default = "d_delay_max")]
     pub delay_max_secs: f64,
-    /// Forward the client's Host header (true) or the upstream's authority (false).
+    /// Forward the client's Host header (true) or the upstream's authority (false; what a
+    /// hosting platform that routes by Host needs for an `https://` upstream).
     #[serde(default = "d_true")]
     pub preserve_host: bool,
+    /// A PEM bundle of certificate authorities to trust for an `https://` upstream, in
+    /// addition to the system's (a private CA). Relative to this file. Restart to change.
+    #[serde(default)]
+    pub upstream_ca_file: Option<PathBuf>,
+    /// Offer HTTP/2 to an `https://` upstream (ALPN; it may still answer in HTTP/1.1).
+    /// Not with `[websocket]`: upgrades need HTTP/1.1. Restart to change.
+    #[serde(default)]
+    pub upstream_http2: bool,
     /// Add `x-pattern-guard-*` headers (risk, bot score, decision) to upstream requests.
     #[serde(default = "d_true")]
     pub forward_scores: bool,
@@ -1847,7 +1856,10 @@ impl GatewayConfig {
             crate::identity::resolve_paths(id, dir);
         }
         if let Some(dir) = path.parent() {
-            for p in [&mut c.tls.cert, &mut c.tls.key].into_iter().flatten() {
+            for p in [&mut c.tls.cert, &mut c.tls.key, &mut c.upstream_ca_file]
+                .into_iter()
+                .flatten()
+            {
                 if p.is_relative() {
                     *p = dir.join(&*p);
                 }
@@ -1865,8 +1877,17 @@ impl GatewayConfig {
     /// Checks the values serde can't (ranges, URLs, CIDRs). `load` and `from_toml_str`
     /// call it; so does `Compiled::compile`, for configs built or changed in code.
     pub fn validate(&self) -> Result<(), String> {
-        if !self.upstream.starts_with("http://") {
-            return Err("upstream must be an http:// URL (terminate TLS in front of the gateway or use a local upstream)".into());
+        let https = self.upstream.starts_with("https://");
+        if !https && !self.upstream.starts_with("http://") {
+            return Err("upstream must be an http:// or https:// URL".into());
+        }
+        if self.upstream_http2 && !https {
+            return Err(
+                "upstream_http2 needs an https:// upstream (HTTP/2 is negotiated in TLS)".into(),
+            );
+        }
+        if self.upstream_http2 && self.websocket.enabled {
+            return Err("upstream_http2 and [websocket] don't go together: WebSocket upgrades need HTTP/1.1 to the upstream".into());
         }
         self.upstream
             .parse::<hyper::Uri>()
@@ -2168,7 +2189,25 @@ mod tests {
 
     #[test]
     fn rejects_bad_values() {
-        assert!(GatewayConfig::from_toml_str("upstream = \"https://x\"\n").is_err());
+        // https:// upstreams are fine; other schemes aren't; HTTP/2 needs TLS and no WebSocket
+        assert!(GatewayConfig::from_toml_str("upstream = \"https://x\"\n").is_ok());
+        assert!(GatewayConfig::from_toml_str("upstream = \"ftp://x\"\n").is_err());
+        assert!(
+            GatewayConfig::from_toml_str("upstream = \"http://x\"\nupstream_http2 = true\n")
+                .unwrap_err()
+                .contains("https")
+        );
+        assert!(
+            GatewayConfig::from_toml_str(
+                "upstream = \"https://x\"\nupstream_http2 = true\n[websocket]\nenabled = true\n"
+            )
+            .unwrap_err()
+            .contains("websocket")
+        );
+        assert!(
+            GatewayConfig::from_toml_str("upstream = \"https://x\"\nupstream_http2 = true\n")
+                .is_ok()
+        );
         assert!(
             GatewayConfig::from_toml_str("upstream = \"http://x\"\nmode = \"magic\"\n").is_err()
         );

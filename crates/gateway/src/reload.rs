@@ -39,6 +39,8 @@ pub const RESTART_ONLY: &[&str] = &[
     "limits.max_bans",
     "limits.max_intel_entries_per_source",
     "persistence.path",
+    "upstream_ca_file",
+    "upstream_http2",
 ];
 
 /// What an applied reload did.
@@ -168,6 +170,18 @@ fn keep_restart_only(old: &GatewayConfig, new: &mut GatewayConfig) -> Vec<&'stat
         RESTART_ONLY[6],
         &old.persistence.path,
         &mut new.persistence.path,
+    );
+    keep(
+        k,
+        RESTART_ONLY[7],
+        &old.upstream_ca_file,
+        &mut new.upstream_ca_file,
+    );
+    keep(
+        k,
+        RESTART_ONLY[8],
+        &old.upstream_http2,
+        &mut new.upstream_http2,
     );
     kept
 }
@@ -383,7 +397,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(r.kept, RESTART_ONLY);
+        assert_eq!(r.kept, RESTART_ONLY[..7]);
         let c = st.compiled();
         assert_eq!(c.cfg.listen.port(), 8080);
         assert_eq!(c.cfg.admin_listen.unwrap().port(), 9901);
@@ -395,6 +409,18 @@ mod tests {
         assert_eq!(c.cfg.limits.max_connections_per_ip, 3);
         assert_eq!(c.cfg.limits.shutdown_grace_secs, 2);
         assert_eq!(c.cfg.persistence.interval_secs, 60);
+        // the upstream's TLS settings: the client is built once
+        let mut tls = cfg("listen = \"127.0.0.1:8080\"\n");
+        tls.upstream = "https://127.0.0.1:1".into();
+        tls.upstream_ca_file = Some("/nonexistent/ca.pem".into());
+        tls.upstream_http2 = true;
+        let r = reload(&st, tls).unwrap();
+        assert_eq!(r.kept, RESTART_ONLY[7..]);
+        let c = st.compiled();
+        assert_eq!(
+            (c.cfg.upstream.as_str(), c.cfg.upstream_http2),
+            ("https://127.0.0.1:1", false)
+        );
     }
 
     #[test]
@@ -543,7 +569,7 @@ mod tests {
         let mut difficulty = cfg("");
         difficulty.challenge.difficulty = 40;
         let mut https = cfg("");
-        https.upstream = "https://127.0.0.1:1".into();
+        https.upstream = "ftp://127.0.0.1:1".into();
         for (bad, says) in [
             (threshold, "bans"),
             (difficulty, "challenge.difficulty"),
