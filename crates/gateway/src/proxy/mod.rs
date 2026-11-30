@@ -28,7 +28,7 @@ pub use client_ip::client_ip;
 pub use responses::full;
 pub use verdict::{Action, Layer, Respond, Signal, Unsure, Verdict};
 
-use crate::config::{CrawlerAction, SpecEnforce};
+use crate::config::{ClientKind, CrawlerAction, SpecEnforce};
 use crate::policy::verified_bots::Claim;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
@@ -248,6 +248,12 @@ pub async fn handle(
         SystemTime::now(),
     )
     .with_ip(ip);
+    // `[clients]`: what calls this route. The engine doesn't count a first write on a
+    // route other servers call, and its unsure verdict is eased by the same kind below.
+    let client_kind = c.clients.kind(&parts.method, parts.uri.path());
+    if client_kind == ClientKind::Server {
+        event = event.server_to_server();
+    }
     if let Some(ua) = header_str(&parts.headers, "user-agent") {
         event = event.with_user_agent(ua);
     }
@@ -591,7 +597,7 @@ pub async fn handle(
             None => verdict.raise_behaviour(
                 ml,
                 format!("ml:{}", why.join(",")),
-                || c.clients.kind(&parts.method, parts.uri.path()),
+                || client_kind,
                 c.cfg.challenge.enabled,
             ),
         }

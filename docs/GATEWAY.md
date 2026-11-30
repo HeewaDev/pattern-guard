@@ -94,6 +94,12 @@ path_regex = "^/api/v[0-9]+/"
 kind = "app"
 ```
 
+On a `server` route the behavioural engine also stops counting a write before any read
+(`cold_write`): a webhook's caller never reads first, so there the signal is true of every
+legitimate request. Live finding A-1: a supplier's first webhook scored 0.83 and was
+delayed; declared, it scores 0.10. Nothing else changes on the route: the WAF, rules, rate
+limits, bans and the engine's other signals apply as everywhere.
+
 | The engine is unsure (`Challenge`) on | `[challenge] enabled = true` | `enabled = false` |
 |---|---|---|
 | a `browser` route | the challenge, as before | a delay (the engine's `delay_secs`, at most `delay_max_secs`), reason `unsure:delayed (challenge disabled)` |

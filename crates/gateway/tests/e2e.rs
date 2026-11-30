@@ -6597,3 +6597,51 @@ async fn an_unsure_engine_delays_a_browser_route_with_the_challenge_off_and_chal
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Live finding A-1, with the built-in model: a supplier's webhook is a write from a
+/// client that never reads first. On a route declared `server` the engine doesn't count
+/// that; on any other route the same first request is delayed for it.
+#[tokio::test]
+async fn a_first_write_on_a_server_route_is_not_held_against_the_caller() {
+    // one fresh gateway per request: each is its caller's first contact
+    async fn first_post(name: &str, path: &str) -> serde_json::Value {
+        let dir = std::env::temp_dir().join(format!("pg_gw_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("decisions.jsonl");
+        let _ = std::fs::remove_file(&log);
+        let up = start_upstream().await;
+        let toml = format!(
+            "upstream = \"http://{up}\"\nmode = \"prevent\"\ndelay_max_secs = 0.2\n\
+             [challenge]\nenabled = false\n\
+             [clients]\n\
+             [[clients.routes]]\npath = \"/webhooks/\"\nmethods = [\"POST\"]\nkind = \"server\"\n\
+             [log]\ndecisions = {:?}\ninclude_allowed = true\n",
+            log.display().to_string(),
+        );
+        let gw = start_gateway_toml(&toml).await;
+        let h = [
+            ("content-type", "application/json"),
+            ("user-agent", "okhttp/4.9.1"),
+        ];
+        let r = send(gw.addr, "POST", path, &h, "{}").await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        let lines = log_lines(&log, 1).await;
+        let line = line_of(&lines, path)["pattern_guard"].clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        line
+    }
+    let hook = first_post("server_route", "/webhooks/supplier/9f86d081").await;
+    assert_eq!(hook["action"], "allow", "{hook}");
+    assert!(
+        !hook["reasons"].to_string().contains("cold_write"),
+        "{hook}"
+    );
+    assert!(hook["risk"].as_f64().unwrap() < 0.3, "{hook}");
+    // the same request on a route nobody declared
+    let other = first_post("undeclared_route", "/orders/callback/9f86d081").await;
+    assert_eq!(other["action"], "delay", "{other}");
+    assert!(
+        other["reasons"].to_string().contains("cold_write"),
+        "{other}"
+    );
+}
