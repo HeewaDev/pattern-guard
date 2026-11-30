@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Automated browsers fail the challenge** (`[challenge] reject_automation`, on by
+  default): the challenge page reports `navigator.webdriver`, and a solution from a browser
+  that sets it (Chrome's automation mode, the default of Selenium and Puppeteer) is
+  refused (`pattern_guard_challenges_automation_total`). Tools that hide the flag still
+  pass: a speed bump for default automation, not a guarantee. Turn it off, or allow-list
+  them, for your own browser tests behind the gateway.
+
 - **OpenAPI enforcement** (`[api] enforce = "log" | "block"`, `enforce_paths`,
   `enforce_params`; off by default): under the paths the spec covers, a request whose
   method and path no operation documents (typed path parameters included), or that carries

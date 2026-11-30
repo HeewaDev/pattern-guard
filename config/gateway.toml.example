@@ -148,6 +148,7 @@ enabled = true
 difficulty = 16                        # leading zero bits; ~0.1–0.5 s in a browser
 ttl_secs = 3600
 secret = ""                            # 64 hex chars; set it when running several instances
+reject_automation = true               # a browser reporting navigator.webdriver (automation) fails
 
 [access]
 allow = []                             # never inspected

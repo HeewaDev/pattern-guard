@@ -153,7 +153,7 @@ and the generated schema covers ≥ 95 % of observed routes in the simulator.
 **Goal:** Cloudflare-style bot management depth.
 - [x] Verified good bots by the IP ranges their operators publish (`[verified_bots]`: Google, Bing, Apple, OpenAI, DuckDuckGo, custom lists); a crawler's name from elsewhere is challenged. [ ] Reverse-DNS + forward-confirm for crawlers without published ranges.
 - [x] JA4 as a first-class signal: computed natively when the gateway terminates TLS (`[tls]`), or from the terminator's header. [ ] Per-fingerprint signals (UA diversity, path diversity, unique IPs, browser ratio).
-- [ ] Challenge page collects passive client signals (`navigator.webdriver`, timing). A passed challenge becomes a strong "human" feature for the ML.
+- [x] The challenge page reports `navigator.webdriver`; an automated browser fails it (`[challenge] reject_automation`). [ ] More passive signals; a passed challenge as a strong "human" feature for the ML.
 - [ ] Tor exit, anonymiser and hosting-ASN lists as model features (not hard blocks).
 - [x] Account-takeover: per-account failure tracking across IPs and credential stuffing per IP (`[[logins]]`). [ ] Breached-password check via k-anonymity range queries.
 - [x] Block answers as a policy (`[block_response]`): uniform, tarpit, fake success, shadow sandbox, so an agent can't tell why, or whether, it was blocked.

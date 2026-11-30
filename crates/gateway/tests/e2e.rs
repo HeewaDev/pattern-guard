@@ -6318,3 +6318,72 @@ async fn api_enforce_answers_what_the_spec_does_not_allow_with_400() {
         .is_err()
     );
 }
+
+// ---- [challenge] reject_automation ----
+
+#[tokio::test]
+async fn automated_browsers_fail_the_challenge() {
+    for (extra, accepted_with_webdriver) in [
+        ("", false),
+        ("[challenge]\nreject_automation = false\n", true),
+    ] {
+        // start_gateway_for sets [challenge] difficulty; a second [challenge] table would
+        // clash, so the key goes through the state's config instead
+        let gw = if extra.is_empty() {
+            start_gateway("").await
+        } else {
+            let up = start_upstream().await;
+            let toml = format!(
+                "upstream = \"http://{up}\"\n[client_ip]\ntrusted_proxies = [\"127.0.0.1\"]\n{extra}difficulty = 8\n"
+            );
+            start_gateway_toml(&toml).await
+        };
+        gw.state.learned.intel.add(
+            Cidr::parse("192.0.2.61").unwrap(),
+            IntelEntry {
+                action: IntelAction::Challenge,
+                source: "test".into(),
+                reason: "suspicious".into(),
+                expires: None,
+            },
+        );
+        let xff = ("x-forwarded-for", "192.0.2.61");
+        let page = send(gw.addr, "GET", "/shop", &[xff, ("accept", "text/html")], "").await;
+        assert!(
+            page.body.contains("navigator.webdriver"),
+            "the page reports it"
+        );
+        let vars = &page.body[page.body.find("var N=").unwrap()..];
+        let nonce = between(vars, "var N=\"", "\"");
+        let e = between(vars, ",E=", ",");
+        let d: u32 = between(vars, ",D=", ",").parse().unwrap();
+        let s = between(vars, ",S=\"", "\"");
+        let counter = (0u64..)
+            .find(|c| {
+                let h = Sha256::digest(format!("{nonce}:{c}").as_bytes());
+                pattern_guard_gateway::challenge::leading_zero_bits(&h) >= d
+            })
+            .unwrap();
+        let verify = |w: &str| {
+            format!(
+                "/.pattern-guard/verify?n={nonce}&e={e}&d={d}&s={s}&c={counter}&w={w}&r=%2Fshop"
+            )
+        };
+        // a valid solution from a browser that says it is automated
+        let r = send(gw.addr, "GET", &verify("1"), &[xff], "").await;
+        if accepted_with_webdriver {
+            assert_eq!(r.status, StatusCode::FOUND, "reject_automation = false");
+        } else {
+            assert_eq!(r.status, StatusCode::FORBIDDEN);
+            assert!(r.headers.get("set-cookie").is_none());
+            let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+            assert!(
+                m.contains("pattern_guard_challenges_automation_total 1"),
+                "{m}"
+            );
+            // the same solution without it passes
+            let r = send(gw.addr, "GET", &verify("0"), &[xff], "").await;
+            assert_eq!(r.status, StatusCode::FOUND);
+        }
+    }
+}

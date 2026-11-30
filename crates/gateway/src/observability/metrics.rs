@@ -19,6 +19,8 @@ pub struct Metrics {
     pub would_mitigate: AtomicU64,
     pub challenges_passed: AtomicU64,
     pub challenges_failed: AtomicU64,
+    /// Solutions refused because the browser reported automation (`navigator.webdriver`).
+    pub challenges_automation: AtomicU64,
     pub upstream_errors: AtomicU64,
     pub body_too_large: AtomicU64,
     pub connections_rejected: AtomicU64,
@@ -262,6 +264,11 @@ impl Metrics {
                 "pattern_guard_challenges_failed_total",
                 "Invalid challenge solutions.",
                 &self.challenges_failed,
+            ),
+            (
+                "pattern_guard_challenges_automation_total",
+                "Challenge solutions refused because the browser reported automation (navigator.webdriver; also in challenges_failed).",
+                &self.challenges_automation,
             ),
             (
                 "pattern_guard_upstream_errors_total",

@@ -21,15 +21,26 @@ pub(super) fn verify(state: &State, c: &Compiled, ip: IpAddr, query: &str) -> Re
     }
     let get = |k: &str| q.get(k).copied().unwrap_or("");
     let ret = form_decode(get("r"));
-    let ok = c.challenger.verify(
-        ip,
-        get("n"),
-        get("e").parse().unwrap_or(0),
-        get("d").parse().unwrap_or(0),
-        get("s"),
-        get("c"),
-    );
-    match ok {
+    // `w=1`: the page found navigator.webdriver set (an automated browser)
+    let automated = get("w") == "1" && c.cfg.challenge.reject_automation;
+    if automated {
+        state
+            .runtime
+            .metrics
+            .challenges_automation
+            .fetch_add(1, Relaxed);
+    }
+    let ok = (!automated).then(|| {
+        c.challenger.verify(
+            ip,
+            get("n"),
+            get("e").parse().unwrap_or(0),
+            get("d").parse().unwrap_or(0),
+            get("s"),
+            get("c"),
+        )
+    });
+    match ok.flatten() {
         // `j=1`: the challenge page fetches the cookie itself, then re-sends a form
         Some(cookie) if get("j") == "1" => {
             state

@@ -808,6 +808,11 @@ pub struct ChallengeConfig {
     /// set it when running several gateway instances).
     #[serde(default)]
     pub secret: String,
+    /// Refuse a solution from a browser that reports being driven by automation
+    /// (`navigator.webdriver`: Playwright, Puppeteer, Selenium by default). Real browsers
+    /// never set it; turn this off for your own browser tests, or allow-list them.
+    #[serde(default = "d_true")]
+    pub reject_automation: bool,
 }
 
 impl Default for ChallengeConfig {
