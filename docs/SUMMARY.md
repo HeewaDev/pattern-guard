@@ -26,5 +26,6 @@
 
 - [Features and status](FEATURES.md)
 - [Live findings](LIVE-FINDINGS.md)
+- [Benchmarks](BENCHMARKS.md)
 - [Roadmap](ROADMAP.md)
 - [Research](RESEARCH.md)

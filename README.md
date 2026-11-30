@@ -29,9 +29,9 @@ Version 0.3. Three levels of evidence, kept apart on purpose:
 
 | Level | What it means | What is at this level |
 |---|---|---|
-| **Live** | Running in front of a production API, in detect mode (it logs what it would do and blocks nothing) | The gateway itself, the WAF, the behavioural engine, bans, session scoring |
+| **Live** | Running in front of a production API, in detect mode (it logs what it would do and blocks nothing) | The gateway itself, the WAF, the behavioural engine, session scoring |
 | **Tested by us** | Unit tests, end-to-end tests over real TCP, our own simulator and red-team harness. No real traffic, no outside grader | Everything else in [docs/FEATURES.md](docs/FEATURES.md) |
-| **Independently verified** | Graded by someone else's tool or review | Nothing yet |
+| **Independently verified** | Graded by someone else's tool or review | The WAF, by one public benchmark: **GoTestWAF 66.4 of 100 (grade D)**, 65 % of its attacks blocked, none of its 141 legitimate requests. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 
 ### Live results so far
 
@@ -182,7 +182,7 @@ ui/          the admin console        docs/     documentation
 Documentation: [index](docs/README.md) · [gateway](docs/GATEWAY.md) ·
 [deployment](docs/DEPLOYMENT.md) · [operations](docs/OPERATIONS.md) ·
 [architecture](docs/ARCHITECTURE.md) · [behavioural model](docs/ML.md) ·
-[features and status](docs/FEATURES.md) · [live findings](docs/LIVE-FINDINGS.md) ·
+[features and status](docs/FEATURES.md) · [live findings](docs/LIVE-FINDINGS.md) · [benchmarks](docs/BENCHMARKS.md) ·
 [roadmap](docs/ROADMAP.md) · [research](docs/RESEARCH.md) · [security policy](SECURITY.md)
 
 ## Licence

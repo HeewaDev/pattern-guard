@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A first benchmark by someone else's tool** (`docs/BENCHMARKS.md`): GoTestWAF v0.5.8
+  scores the WAF 66.39 of 100 (grade D): 438 of 671 attacks blocked, 141 of 141
+  legitimate requests passed. Weakest: CRLF, LDAP and mail injection (no class for them),
+  scanner user agents, NoSQL. The setup and the reports are in `tools/eval/gotestwaf/`.
 - **Live findings** (`docs/LIVE-FINDINGS.md`): every review of a real deployment, with
   counts and each wrong decision's cause and status. The first review (a production API in
   detect mode, 22 hours, 14 357 requests) found 5 wrong would-be decisions out of 112, all

@@ -13,8 +13,8 @@ Rules:
 
 ## Deployment A: a production API (mobile app, supplier webhooks, staff portals)
 
-Detect mode, WAF + behavioural engine + bans + session scoring (log). Gateway at commit
-`395b45b`.
+Detect mode, WAF + behavioural engine + session scoring (log). `[bans]` is enabled in the
+config but records nothing in detect mode (A-5). Gateway at commit `395b45b`.
 
 ### Review 1: first 22 hours (2026-11-29 22:02 to 2026-11-30 20:30 UTC)
 
@@ -43,6 +43,7 @@ about false negatives. The WAF saw no payload attack, only path probes.
 | A-2 | 1 | A mobile-app user's first two requests (answered 200) would have been blocked and delayed | behaviour: `shared_evidence_only`, `client_new_actor_share`, `actor_fail_ratio`, `client_fail_ratio` | Reproduced (0.958 and 0.773; live 0.956 and 0.77, same reasons and order). The first hypothesis (many installs share one user agent) was wrong. The condition: the address's only earlier request failed (one 401 or 404) and the app's user agent had almost no other traffic for about 10 minutes. One failure out of one answer makes `actor_fail_ratio` 0.40 (+2.93) and the sparse pool makes `client_new_actor_share` 0.5 (+4.72). With 30 other app sessions in the window the same user scores 0.30 and is allowed. Which request failed live is unknown | fixed in the engine (`adaptive.evidence_half`): the same history now scores 0.417 and 0.158, forwarded. Not deployed. Closes after 7 clean live days |
 | A-3 | 2 | The fallback for uncertain behaviour is a proof-of-work challenge, which neither a mobile app nor a server can solve. With the challenge enabled, A-1 and A-2 would still fail | design | The engine has one idea of a legitimate client: a browser | open |
 | A-4 | 2 | False negatives can't be measured on this deployment | observability | `log.include_allowed` was off | turned on 2026-11-30 20:44 UTC; closes at the first review that reads allowed lines |
+| A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | open |
 
 ### What the reproduction shows
 

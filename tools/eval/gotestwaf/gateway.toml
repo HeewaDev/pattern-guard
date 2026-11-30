@@ -1,0 +1,116 @@
+# GoTestWAF benchmark: WAF at its default paranoia (1), prevent mode.
+# Derived from config/gateway.toml.example. Every layer that blocks by *client* (bans,
+# behavioural enforcement, near-duplicates, sessions, rate limits, traps, deception,
+# reputation feeds) is off or neutralised, so only payload inspection is graded.
+
+listen = "127.0.0.1:18080"
+upstream = "http://127.0.0.1:18081"   # upstream.py: 200 to everything
+mode = "prevent"
+admin_listen = "127.0.0.1:19901"
+guard_config = "guard.toml"   # client 127.0.0.1 is a trusted actor: always Allow
+max_body_bytes = 10485760
+upstream_timeout_secs = 30
+delay_max_secs = 5
+forward_scores = true
+
+[admin]
+metrics_public = false
+hosts = []
+
+[client_ip]
+trusted_proxies = []                  # no proxy: the client is the TCP peer, headers ignored
+header = "x-forwarded-for"
+
+[limits]                              # example defaults (connection level, far above 5 workers)
+max_connections_per_ip = 256
+max_requests_in_flight_per_ip = 256
+header_read_timeout_secs = 10
+body_read_timeout_secs = 30
+body_min_bytes_per_sec = 1024
+max_buffered_body_bytes = 268435456
+decision_log_queue_bytes = 16777216
+max_bans = 100000
+max_intel_entries_per_source = 500000
+shutdown_grace_secs = 7
+
+[persistence]                         # off: no state carried between runs
+
+[waf]                                 # example defaults
+enabled = true
+block_score = 7.0
+log_score = 4.0
+inspect_body_bytes = 65536
+paranoia = 1
+flag_oversize = true
+exclude_paths = ["/healthz"]
+exclude_params = []
+exclusion_packages = []
+
+[waf.near_duplicate]
+enabled = false                       # blocks/bans by client history: off for grading
+
+[challenge]
+enabled = false
+
+[access]
+allow = []
+deny = []
+challenge = []
+
+[crowdsec]
+enabled = false
+
+[log]
+decisions = "decisions.jsonl"          # next to this file
+include_allowed = true                 # every request, to match GoTestWAF cases
+mask = false                           # benchmark payloads only: show samples unmasked
+
+[bans]
+enabled = false                        # would ban the single benchmark client
+
+[traps]
+paths = []
+
+[deception]
+enabled = false
+
+[block_response]
+mode = "standard"
+
+[protocol]                             # example defaults (per request, not per client)
+enabled = true
+allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+max_url_bytes = 8192
+max_headers = 100
+max_header_bytes = 32768
+max_query_args = 512
+block_null_bytes = true
+require_host = true
+restricted_extensions = []
+
+[response_inspection]
+enabled = false
+
+[exploit_detection]
+enabled = false
+
+[verified_bots]
+enabled = false
+
+[authz]
+enabled = false
+
+[tls]
+enabled = false
+
+[websocket]
+enabled = false
+
+[sessions]
+enabled = false
+
+[api]
+enforce = "off"
+
+[origin_auth]
+enabled = false

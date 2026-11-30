@@ -16,6 +16,7 @@ These pages are also a searchable site: `scripts/build_docs.sh` builds them into
 | Contribute code: add an indicator, a layer, a feature | [architecture/extending.md](architecture/extending.md) |
 | See every feature, its status and the gaps | [FEATURES.md](FEATURES.md) |
 | See what it got right and wrong on real traffic | [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
+| See how someone else's benchmark grades it | [BENCHMARKS.md](BENCHMARKS.md) |
 | See where the product is going and what "done" means | [ROADMAP.md](ROADMAP.md) |
 | Learn what OWASP CRS and open-appsec do and what we adopt | [RESEARCH.md](RESEARCH.md) |
 
