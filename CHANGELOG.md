@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Internal errors fail closed, visibly**: a request whose handling panics (a bug) now
+  gets 503 instead of a dropped connection, counted in
+  `pattern_guard_internal_errors_total` (alert rule `PatternGuardInternalErrors`).
+  DEPLOYMENT.md shows how to fail open instead by routing around the gateway, for the
+  inline and the `auth_request` setups (both tested with nginx 1.27).
+
 - **Documentation site**: `docs/` as an mdBook (`book.toml`, `docs/SUMMARY.md`), built by
   `scripts/build_docs.sh` into `target/book` with search; links that leave `docs/` point
   at GitHub, and a link inside the site that leads nowhere fails the build. CI

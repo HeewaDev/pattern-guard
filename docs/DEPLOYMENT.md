@@ -260,6 +260,49 @@ upstream errors, a high share of blocks, slow decisions, an exploit success, dro
 decision-log lines, failing state saves and reloads, CrowdSec, TLS handshakes). Import
 `deploy/grafana/pattern-guard-dashboard.json` into Grafana for the dashboard.
 
+### Failing open or closed
+
+The gateway fails **closed**: if it is down, traffic through it stops, and a request whose
+handling fails inside it (a bug) gets 503, counted in
+`pattern_guard_internal_errors_total` (alert `PatternGuardInternalErrors`) and logged with
+the panic. It can't fail open by itself (the request is consumed by then), so if your site
+must stay up without protection rather than go down, route around the gateway in front of
+it. Both recipes below were tested with nginx 1.27:
+
+* **Gateway in the request path:** the application as nginx's `backup` upstream, used only
+  when the gateway doesn't answer.
+
+  ```nginx
+  upstream protected {
+      server 127.0.0.1:8080 max_fails=1 fail_timeout=10s;   # the gateway
+      server 127.0.0.1:3000 backup;                          # the application, unprotected
+  }
+  location / {
+      proxy_pass http://protected;
+      proxy_next_upstream error timeout;
+      proxy_connect_timeout 1s;
+  }
+  ```
+
+* **Gateway as a decision service** (`[authz]`, nginx `auth_request`): nginx answers 500
+  when the decision can't be had; to let the request through instead, catch that in the
+  decision location (the gateway's own 401 and 403 still apply while it is up):
+
+  ```nginx
+  location = /pattern-guard {
+      internal;
+      proxy_pass http://127.0.0.1:9100/authz;
+      # ... as in GATEWAY.md
+      proxy_connect_timeout 1s;
+      proxy_read_timeout 2s;
+      error_page 500 502 503 504 = @pattern_guard_down;
+  }
+  location @pattern_guard_down { return 204; }
+  ```
+
+Failing open trades protection for availability while the gateway is down: alert on it
+(`PatternGuardDown`) so it doesn't stay that way unnoticed.
+
 ## 5. Several instances
 
 - Run N gateways behind your load balancer.

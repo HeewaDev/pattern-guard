@@ -16,7 +16,7 @@ pub fn full(b: impl Into<Bytes>) -> Body {
         .boxed()
 }
 
-pub(super) fn respond(
+pub(crate) fn respond(
     status: StatusCode,
     content_type: &str,
     body: impl Into<Bytes>,

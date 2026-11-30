@@ -19,6 +19,8 @@ pub struct Metrics {
     pub would_mitigate: AtomicU64,
     pub challenges_passed: AtomicU64,
     pub challenges_failed: AtomicU64,
+    /// Requests whose handling failed inside the gateway (a bug): answered 503.
+    pub internal_errors: AtomicU64,
     /// Solutions refused because the browser reported automation (`navigator.webdriver`).
     pub challenges_automation: AtomicU64,
     pub upstream_errors: AtomicU64,
@@ -269,6 +271,11 @@ impl Metrics {
                 "pattern_guard_challenges_automation_total",
                 "Challenge solutions refused because the browser reported automation (navigator.webdriver; also in challenges_failed).",
                 &self.challenges_automation,
+            ),
+            (
+                "pattern_guard_internal_errors_total",
+                "Requests whose handling failed inside the gateway (a bug), answered 503.",
+                &self.internal_errors,
             ),
             (
                 "pattern_guard_upstream_errors_total",

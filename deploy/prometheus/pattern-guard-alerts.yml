@@ -12,6 +12,13 @@ groups:
           summary: "Pattern-Guard on {{ $labels.instance }} is not answering on its admin port"
           description: "The gateway may be down: traffic stops (it fails closed). Check the service and /healthz."
 
+      - alert: PatternGuardInternalErrors
+        expr: increase(pattern_guard_internal_errors_total[10m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Requests failed inside Pattern-Guard on {{ $labels.instance }} (answered 503)"
+          description: "A bug: the gateway's stderr has the panic. Please report it (SECURITY.md if a request can trigger it at will)."
+
       - alert: PatternGuardUpstreamErrors
         expr: sum by (instance) (rate(pattern_guard_upstream_errors_total[5m])) > 1
         for: 5m

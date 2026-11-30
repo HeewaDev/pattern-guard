@@ -6,7 +6,7 @@ mod blocking;
 mod client_ip;
 mod decision_log;
 mod forward;
-mod responses;
+pub(crate) mod responses;
 mod tunnel;
 mod verdict;
 mod verify;

@@ -291,7 +291,38 @@ async fn serve_request(
         Ok(slot) => slot,
         Err(refusal) => return Ok(*refusal),
     };
-    proxy::handle(st, c, peer, req).await
+    guarded(&st, proxy::handle(st.clone(), c, peer, req)).await
+}
+
+/// Runs a request's handling; if it panics (a bug), the client gets a 503 instead of a
+/// dropped connection, and the failure is counted and logged: the gateway fails closed,
+/// visibly. (Failing open isn't possible here: the request is consumed. Route around the
+/// gateway in front of it for that, see DEPLOYMENT.md.)
+async fn guarded<F>(
+    st: &State,
+    handling: F,
+) -> Result<Response<proxy::Body>, std::convert::Infallible>
+where
+    F: std::future::Future<Output = Result<Response<proxy::Body>, std::convert::Infallible>>,
+{
+    use futures_util::FutureExt;
+    match std::panic::AssertUnwindSafe(handling).catch_unwind().await {
+        Ok(r) => r,
+        Err(_) => {
+            st.runtime
+                .metrics
+                .internal_errors
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "pattern-guard-gateway: a request failed inside the gateway (see the panic above); answered 503"
+            );
+            Ok(crate::proxy::responses::respond(
+                hyper::StatusCode::SERVICE_UNAVAILABLE,
+                "text/plain",
+                "Service temporarily unavailable",
+            ))
+        }
+    }
 }
 
 /// The `[authz]` listener: decisions for a proxy that asks first (nginx `auth_request`,
@@ -423,5 +454,48 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
             let conn = b.serve_connection_with_upgrades(TokioIo::new(stream), svc);
             shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown()).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panic_while_handling_answers_503_and_is_counted() {
+        let cfg =
+            crate::config::GatewayConfig::from_toml_str("upstream = \"http://127.0.0.1:1\"\n")
+                .unwrap();
+        let st = crate::build_state(cfg).unwrap();
+        let ok = guarded(&st, async {
+            Ok(crate::proxy::responses::respond(
+                hyper::StatusCode::OK,
+                "text/plain",
+                "fine",
+            ))
+        })
+        .await
+        .unwrap();
+        assert_eq!(ok.status(), hyper::StatusCode::OK);
+        let failed = guarded(&st, async {
+            if st.runtime.started.elapsed().as_secs() < u64::MAX {
+                panic!("a bug in a layer");
+            }
+            Ok(crate::proxy::responses::respond(
+                hyper::StatusCode::OK,
+                "text/plain",
+                "",
+            ))
+        })
+        .await
+        .unwrap();
+        assert_eq!(failed.status(), hyper::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            st.runtime
+                .metrics
+                .internal_errors
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 }
