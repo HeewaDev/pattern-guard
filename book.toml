@@ -1,0 +1,24 @@
+# The documentation site: `docs/` as an mdBook (docs/SUMMARY.md is its table of
+# contents). Build: mdbook build (output in target/book).
+[book]
+title = "Pattern-Guard"
+description = "Self-hosted web application and API protection: a WAF, behavioural bot detection, challenges and API security in one gateway"
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+# not the `index` preprocessor: it renames README.md to index.html without rewriting the
+# links to it
+use-default-preprocessors = false
+
+[preprocessor.links]
+
+[output.html]
+git-repository-url = "https://github.com/HeewaDev/pattern-guard"
+edit-url-template = "https://github.com/HeewaDev/pattern-guard/edit/main/docs/{path}"
+no-section-label = true
+
+[output.html.search]
+enable = true

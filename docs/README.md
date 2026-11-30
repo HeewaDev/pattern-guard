@@ -1,5 +1,8 @@
 # Pattern-Guard documentation
 
+These pages are also a searchable site: `scripts/build_docs.sh` builds them into
+`target/book` (mdBook; `docs/SUMMARY.md` is the table of contents).
+
 ## Start here
 
 | If you want to… | Read |

@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Documentation site**: `docs/` as an mdBook (`book.toml`, `docs/SUMMARY.md`), built by
+  `scripts/build_docs.sh` into `target/book` with search; links that leave `docs/` point
+  at GitHub, and a link inside the site that leads nowhere fails the build. CI
+  (`docs.yml`) builds it and keeps the site as an artifact; it isn't published yet.
+
 - **Automated browsers fail the challenge** (`[challenge] reject_automation`, on by
   default): the challenge page reports `navigator.webdriver`, and a solution from a browser
   that sets it (Chrome's automation mode, the default of Selenium and Puppeteer) is
