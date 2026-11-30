@@ -599,6 +599,12 @@ pub struct WafConfig {
     /// text field gets blocked more often. See `Inspector` paranoia.
     #[serde(default = "d_paranoia")]
     pub paranoia: u8,
+    /// Also inspect at this higher level, log only: what it would block that `paranoia`
+    /// doesn't is noted in the decision log (`waf at paranoia N would block: …`), the
+    /// decision unchanged. For trying a level on real traffic before enforcing it; a
+    /// second inspection while set.
+    #[serde(default)]
+    pub detection_paranoia: Option<u8>,
     /// Path prefixes not inspected.
     #[serde(default)]
     pub exclude_paths: Vec<String>,
@@ -2002,6 +2008,11 @@ impl GatewayConfig {
         }
         if !(1..=4).contains(&self.waf.paranoia) {
             return Err("waf.paranoia must be 1–4".into());
+        }
+        if let Some(d) = self.waf.detection_paranoia {
+            if !(self.waf.paranoia..=4).contains(&d) {
+                return Err("waf.detection_paranoia must be from waf.paranoia to 4".into());
+            }
         }
         if self.api.enforce != SpecEnforce::Off {
             if self.api.spec.is_none() {

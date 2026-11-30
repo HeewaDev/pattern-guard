@@ -283,6 +283,8 @@ pub async fn handle(
     let mut seen = Seen::default();
     // the names of the `[[waf.exclusions]]` that left something out
     let mut waf_excluded: Vec<String> = Vec::new();
+    // `[waf] detection_paranoia`: what the higher level alone would block (noted only)
+    let mut detection_only: Option<String> = None;
     let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
         let headers: Vec<(String, String)> = parts
             .headers
@@ -325,11 +327,37 @@ pub async fn handle(
         waf_excluded = (inspection.excluded.iter())
             .filter_map(|&i| names.get(i).map(|n| (*n).to_string()))
             .collect();
-        inspection
+        let found: Vec<Finding> = inspection
             .findings
             .into_iter()
             .filter(|f| f.score >= c.cfg.waf.log_score && !excluded(&f.location))
-            .collect()
+            .collect();
+        // `detection_paranoia`: what a higher level would block that this one doesn't
+        let block = c.cfg.waf.block_score;
+        if let Some(d) = (c.cfg.waf.detection_paranoia).filter(|d| *d > c.cfg.waf.paranoia) {
+            if !found.iter().any(|f| f.score >= block) {
+                let higher =
+                    waf.inspect_excluding(&req, limits.with_paranoia(d), &exclusions, None);
+                let top = (higher.findings.iter())
+                    .filter(|f| f.score >= block && !excluded(&f.location))
+                    .max_by(|a, b| a.score.total_cmp(&b.score));
+                if let Some(t) = top {
+                    state
+                        .runtime
+                        .metrics
+                        .waf_detection_only
+                        .fetch_add(1, Relaxed);
+                    detection_only = Some(format!(
+                        "waf at paranoia {d} would block: {} at {} (score {:.1}; {})",
+                        t.class.as_str(),
+                        t.location,
+                        t.score,
+                        t.indicators.join(",")
+                    ));
+                }
+            }
+        }
+        found
     } else {
         Vec::new()
     };
@@ -725,9 +753,13 @@ pub async fn handle(
             discovery::record(&state, &c, &seen, status, blocked);
         }
     };
-    // after the decision's own reasons: what the WAF was told to leave out
+    // after the decision's own reasons: what the WAF was told to leave out, and what a
+    // higher paranoia level would have blocked
     for name in &waf_excluded {
         verdict.note(format!("waf exclusion: {name}"));
+    }
+    if let Some(why) = detection_only {
+        verdict.note(why);
     }
     let ctx = LogCtx {
         id: &id,

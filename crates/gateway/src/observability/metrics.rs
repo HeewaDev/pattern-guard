@@ -21,6 +21,8 @@ pub struct Metrics {
     pub challenges_failed: AtomicU64,
     /// Requests whose handling failed inside the gateway (a bug): answered 503.
     pub internal_errors: AtomicU64,
+    /// Requests `[waf] detection_paranoia` would block that `paranoia` doesn't.
+    pub waf_detection_only: AtomicU64,
     /// Solutions refused because the browser reported automation (`navigator.webdriver`).
     pub challenges_automation: AtomicU64,
     pub upstream_errors: AtomicU64,
@@ -271,6 +273,11 @@ impl Metrics {
                 "pattern_guard_challenges_automation_total",
                 "Challenge solutions refused because the browser reported automation (navigator.webdriver; also in challenges_failed).",
                 &self.challenges_automation,
+            ),
+            (
+                "pattern_guard_waf_detection_only_total",
+                "Requests [waf] detection_paranoia would block that paranoia doesn't (logged, not blocked).",
+                &self.waf_detection_only,
             ),
             (
                 "pattern_guard_internal_errors_total",

@@ -111,6 +111,7 @@ block_score = 7.0                      # 0–10
 log_score = 4.0
 inspect_body_bytes = 65536             # fields and names of a multipart body count, its
                                        # files don't (text files get a budget of the same size)
+# detection_paranoia = 2               # try a higher level, log only: what it would block
 paranoia = 1                           # 2: also CRS-style strict patterns ($a(1), ${x},
                                        # bare SQL function calls, command lines), at the
                                        # cost of blocking more code pasted into text fields

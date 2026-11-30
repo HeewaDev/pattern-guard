@@ -97,7 +97,7 @@ open-appsec's engine (Apache-2.0) and OWASP CRS. The full list, with source path
 - [ ] **Scoring.** One anomaly score per request, with per-class sub-scores.
       Keyword-pair scores with a saturating combiner, learned from labelled data.
       [x] Paranoia levels (`[waf] paranoia`: 2 adds the strict indicators; CRS PL1 80.2 %).
-      [ ] Separate detection and blocking levels.
+      [x] Separate detection and blocking levels (`detection_paranoia`: log what a higher level would block).
 - [ ] **Context, the zero-day part.**
   - Per-parameter learned value types (open-appsec "unsupervised model"): code or URLs in
     a parameter that never carries them raise the score.

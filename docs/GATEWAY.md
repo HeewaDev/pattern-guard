@@ -1520,6 +1520,13 @@ against a live Wazuh manager:
   documentation are blocked (shell prompts like `> mkdir hello`, inline code in prose),
   1 at level 1, and no name, English word or user agent at either. Use 2 for sites whose
   users don't post code or commands; levels 3 and 4 are reserved and act as 2 for now.
+* `detection_paranoia` (unset by default): a higher level to try on real traffic before
+  enforcing it. The WAF inspects again at that level when `paranoia` found nothing to
+  block, and notes what the higher level alone would block in the decision log
+  (`waf at paranoia 2 would block: php_injection at query:x (score 8.0; php_variable_call)`)
+  and in `pattern_guard_waf_detection_only_total`; the decision doesn't change. Raise
+  `paranoia` once those notes are attacks and not your users. It costs a second
+  inspection of clean requests while set.
 * `inspect_body_bytes` (default 65 536): body bytes inspected, counted as received (invalid
   UTF-8 or UTF-16 that decodes to longer text doesn't count twice). In a multipart body the
   fields, part names and file names count and the file content doesn't, so large uploads
