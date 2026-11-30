@@ -10,6 +10,7 @@
 pub mod admin;
 pub mod challenge;
 pub mod config;
+pub(crate) mod fetch;
 pub mod geo;
 pub mod hardening;
 pub mod identity;
@@ -73,6 +74,8 @@ pub fn start_background(state: &Arc<State>, admin: Option<TcpListener>) -> Resul
         .start(&c.cfg, key, &state.learned.intel, &state.runtime.metrics);
     // [identity] jwks_url: keeps the provider's keys fresh (idle without it)
     tokio::spawn(identity::jwks::run(state.clone()));
+    // [verified_bots]: the crawlers' published ranges (idle without it)
+    tokio::spawn(policy::verified_bots::run(state.clone()));
     let intel = state.learned.intel.clone();
     tokio::spawn(async move {
         loop {

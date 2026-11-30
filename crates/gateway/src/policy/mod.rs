@@ -26,6 +26,7 @@ pub mod protocol;
 pub mod rate_limit;
 pub mod rules;
 pub mod sessions;
+pub mod verified_bots;
 pub mod waf_exclusions;
 
 /// SHA-256 of a scope and a value, 64 bits kept: how user names, accounts and object

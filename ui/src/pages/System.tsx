@@ -13,6 +13,7 @@ const FEATURES: { key: string; label: string; hint: string }[] = [
   { key: "sessions", label: "Attack-session scoring", hint: "[sessions]" },
   { key: "websocket", label: "WebSocket passthrough", hint: "[websocket]" },
   { key: "persistence", label: "Learned state survives restarts", hint: "[persistence]" },
+  { key: "verified_bots", label: "Verified search-engine and AI crawlers", hint: "[verified_bots]" },
   { key: "geo", label: "Countries (geo database)", hint: "[geo]" },
 ];
 

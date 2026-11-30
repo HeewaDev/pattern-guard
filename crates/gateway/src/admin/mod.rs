@@ -66,6 +66,7 @@ fn summary_json(state: &State) -> String {
             "sessions": cfg.sessions.enabled,
             "websocket": cfg.websocket.enabled,
             "persistence": cfg.persistence.path.is_some(),
+            "verified_bots": cfg.verified_bots.enabled,
             "geo": c.geo_db.is_some(),
         },
     })

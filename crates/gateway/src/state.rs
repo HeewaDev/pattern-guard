@@ -114,6 +114,8 @@ pub struct Compiled {
     /// The secret header for the upstream (`[origin_auth]`); `secret_env` is read when
     /// the snapshot is compiled.
     pub origin_auth: Option<OriginAuth>,
+    /// `[verified_bots]`; `None` when off.
+    pub verified_bots: Option<crate::policy::verified_bots::VerifiedBots>,
     /// `[[waf.exclusions]]` and `[waf] exclusion_packages`.
     pub waf_exclusions: crate::policy::waf_exclusions::WafExclusions,
     /// `[admin]`: the admin port's token and browser checks.
@@ -188,6 +190,7 @@ impl Compiled {
             origin_auth: OriginAuth::new(&cfg.origin_auth)?,
             admin: crate::admin::auth::AdminAuth::new(&cfg.admin)?,
             waf_exclusions: crate::policy::waf_exclusions::WafExclusions::compile(&cfg.waf)?,
+            verified_bots: crate::policy::verified_bots::VerifiedBots::compile(&cfg.verified_bots)?,
             tls: if cfg.tls.enabled {
                 Some(crate::tls::server_config(&cfg.tls)?)
             } else {
@@ -285,6 +288,8 @@ pub struct Runtime {
     pub analytics: crate::observability::analytics::Analytics,
     /// Keys fetched from `[identity] jwks_url` (kept across reloads).
     pub jwks: Arc<crate::identity::jwks::RemoteKeys>,
+    /// `[verified_bots]`: the crawlers' published ranges (kept across reloads).
+    pub crawler_ranges: crate::policy::verified_bots::Ranges,
 }
 
 impl Runtime {
@@ -310,6 +315,7 @@ impl Runtime {
             started: std::time::Instant::now(),
             analytics: Default::default(),
             jwks: Arc::default(),
+            crawler_ranges: Default::default(),
         })
     }
 }

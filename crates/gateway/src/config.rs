@@ -119,6 +119,9 @@ pub struct GatewayConfig {
     /// Who may use the admin port (`admin_listen`): a bearer token, browser checks.
     #[serde(default)]
     pub admin: AdminConfig,
+    /// Search engines' and AI crawlers recognised by their published ranges (off by default).
+    #[serde(default)]
+    pub verified_bots: VerifiedBotsConfig,
     /// Country-based access control from an IP-to-country CSV.
     #[serde(default)]
     pub geo: GeoConfig,
@@ -1253,6 +1256,64 @@ pub enum LeakAction {
     Log,
 }
 
+/// `[verified_bots]` (see `policy/verified_bots.rs`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedBotsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Built-in providers: google, bing, apple, openai, duckduckgo (default: all).
+    #[serde(default = "d_vb_providers")]
+    pub providers: Vec<String>,
+    /// More crawler operators that publish their addresses.
+    #[serde(default)]
+    pub custom: Vec<CustomCrawlerConfig>,
+    /// How often the ranges are fetched again (3600 to 604800; an hour after a failure).
+    #[serde(default = "d_vb_refresh")]
+    pub refresh_secs: u64,
+    /// What a client that claims a crawler's user agent from outside its ranges gets.
+    #[serde(default)]
+    pub fake_action: CrawlerAction,
+}
+
+impl Default for VerifiedBotsConfig {
+    fn default() -> Self {
+        toml::from_str("").unwrap()
+    }
+}
+
+fn d_vb_providers() -> Vec<String> {
+    ["google", "bing", "apple", "openai", "duckduckgo"]
+        .map(String::from)
+        .to_vec()
+}
+fn d_vb_refresh() -> u64 {
+    86_400
+}
+
+/// `[[verified_bots.custom]]`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomCrawlerConfig {
+    pub name: String,
+    /// User-agent substrings (case-insensitive) that name this crawler.
+    pub user_agents: Vec<String>,
+    /// Where its ranges are published (JSON like the search engines', or one address or
+    /// CIDR per line): https://, or http:// to this machine.
+    pub urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlerAction {
+    /// Record it only.
+    Log,
+    /// The proof-of-work challenge (a real crawler never claims to be another).
+    #[default]
+    Challenge,
+    Block,
+}
+
 /// `[admin]`: the admin port's access (see `admin/auth.rs`).
 #[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1916,6 +1977,10 @@ impl GatewayConfig {
         }
         if !(1..=4).contains(&self.waf.paranoia) {
             return Err("waf.paranoia must be 1–4".into());
+        }
+        let vb = &self.verified_bots;
+        if vb.enabled && !(3600..=604_800).contains(&vb.refresh_secs) {
+            return Err("verified_bots.refresh_secs must be 3600 to 604800".into());
         }
         let a = &self.authz;
         let deny = |s: u16| (400..=599).contains(&s);

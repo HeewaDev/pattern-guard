@@ -167,8 +167,9 @@ severe layer wins (Block > Challenge > Delay > Allow). The deciding layer appear
 `waf`, `behaviour`, `data_leak`, `bola` (new in this release, with
 [BOLA detection](#bola-detection)), `exploit` (new in this release, with
 [exploit-success detection](#exploit-success-detection)), `session` (new in this release,
-with [session-sequence scoring](#session-sequence-scoring)). Enforced blocks from any layer except `reputation`,
-`trap`, `bola` and `session` count towards automatic bans.
+with [session-sequence scoring](#session-sequence-scoring)), `crawler` (new in this release,
+with [verified crawlers](#verified-crawlers)). Enforced blocks from any layer except
+`reputation`, `trap`, `bola`, `session` and `crawler` count towards automatic bans.
 
 ## Client IP
 
@@ -648,6 +649,50 @@ enforcing):
 - **Claims and issuers.** A user claim is bound to its issuer, and one key file counts as
   one issuer; a JWKS file that holds several identity providers' keys needs `issuer` set
   for owner fields to vouch.
+
+## Verified crawlers
+
+`[verified_bots]` (off by default: it fetches the lists below) recognises search engines'
+and AI crawlers by the IP ranges their operators publish. A request whose User-Agent names
+a provider's crawler is:
+
+* **verified** when its address is in that provider's ranges: the behavioural engine's
+  challenge, delay or block is skipped (`verified crawler google: behavioural challenge
+  skipped` in the reasons). A crawler behaves like a bot because it is one; challenging
+  Googlebot takes a site out of search. The WAF, custom rules, rate limits, bans and traps
+  still apply.
+* **fake** when it isn't, once those ranges are loaded: `fake_action` (`challenge` by
+  default, `log` or `block`), layer `crawler` (`crawler:google claimed from outside its
+  published ranges`). A real crawler never claims to be another; scanners often do.
+  These blocks don't count towards a ban.
+* neither while the provider's ranges aren't loaded: a failed fetch never makes the real
+  crawler look fake.
+
+```toml
+[verified_bots]
+enabled = true
+providers = ["google", "bing", "apple", "openai", "duckduckgo"]   # the default: all
+refresh_secs = 86400            # 3600 to 604800; an hour after a failure
+fake_action = "challenge"
+
+[[verified_bots.custom]]        # any operator that publishes its addresses
+name = "uptime"
+user_agents = ["UptimeRobot"]   # case-insensitive substrings of the User-Agent
+urls = ["https://example.com/uptime-ips.txt"]   # JSON like the search engines', or one address / CIDR per line
+```
+
+| Provider | User agents | Lists |
+|---|---|---|
+| `google` | Googlebot, Google-InspectionTool, GoogleOther, Storebot-Google, AdsBot-Google, Mediapartners-Google | common-crawlers.json, special-crawlers.json |
+| `bing` | bingbot, AdIdxBot, BingPreview | bingbot.json |
+| `apple` | Applebot | applebot.json |
+| `openai` | GPTBot, OAI-SearchBot | gptbot.json, searchbot.json |
+| `duckduckgo` | DuckDuckBot | duckduckbot.json |
+
+The lists are fetched at start and every `refresh_secs` by one background task (HTTPS with
+the system's CAs; at most 4 MiB and 100 000 prefixes each), kept across reloads, and the
+last good list stays when a fetch fails. Metrics: `pattern_guard_crawlers_total{result}`
+(verified, fake), `pattern_guard_crawler_lists_total{result}`.
 
 ## Bans and honeypot traps
 

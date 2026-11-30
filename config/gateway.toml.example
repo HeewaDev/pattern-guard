@@ -375,6 +375,15 @@ slow_secs = 2.0
 max_routes = 10000
 exclude_paths = []
 
+# ---- Search engines' and AI crawlers recognised by their published IP ranges (off by
+# default: it fetches the lists). Verified ones skip the behavioural engine's challenges;
+# a crawler's User-Agent from outside its ranges gets fake_action.
+[verified_bots]
+enabled = false
+providers = ["google", "bing", "apple", "openai", "duckduckgo"]
+refresh_secs = 86400
+fake_action = "challenge"              # "log" | "challenge" | "block"
+
 # ---- Decision endpoint for nginx auth_request / Envoy ext_authz (off by default): judges
 # the request named by X-Original-URI / X-Original-Method (or its own path minus
 # path_prefix) and answers 200 / challenge_status / block_status; nothing is forwarded.

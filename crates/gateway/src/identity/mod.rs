@@ -13,7 +13,6 @@
 //! expiry is still checked on every request. The cache belongs to the compiled config,
 //! so a reload (new keys, a new secret) starts it empty.
 
-mod fetch;
 pub mod jwks;
 pub mod jwt;
 pub mod keys;
@@ -349,17 +348,7 @@ pub struct TokenCounts {
 /// Resolves relative `key_files` against the config file's directory.
 /// `jwks_url`: `https://`, or `http://` to this machine (a sidecar, tests).
 fn check_jwks_url(u: &str) -> Result<(), String> {
-    let uri: hyper::Uri = u
-        .parse()
-        .map_err(|_| "identity.jwks_url is not a URL".to_string())?;
-    let host = uri.host().unwrap_or("");
-    match uri.scheme_str() {
-        Some("https") if !host.is_empty() => Ok(()),
-        Some("http") if ["127.0.0.1", "localhost", "[::1]", "::1"].contains(&host) => Ok(()),
-        _ => Err(
-            "identity.jwks_url must be https:// (http:// only to 127.0.0.1 or localhost)".into(),
-        ),
-    }
+    crate::fetch::check_url(u, "identity.jwks_url")
 }
 
 pub(crate) fn resolve_paths(c: &mut IdentityConfig, dir: &std::path::Path) {

@@ -52,10 +52,12 @@ pub enum Layer {
     Exploit,
     /// `[sessions]`: the client's requests went through the stages of an attack.
     Session,
+    /// `[verified_bots]`: a crawler's user agent from outside its published ranges.
+    Crawler,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 15] = [
+    pub const ALL: [Layer; 16] = [
         Layer::DenyList,
         Layer::Protocol,
         Layer::Trap,
@@ -71,6 +73,7 @@ impl Layer {
         Layer::Bola,
         Layer::Exploit,
         Layer::Session,
+        Layer::Crawler,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -90,6 +93,7 @@ impl Layer {
             Layer::Bola => "bola",
             Layer::Exploit => "exploit",
             Layer::Session => "session",
+            Layer::Crawler => "crawler",
         }
     }
 
@@ -103,7 +107,7 @@ impl Layer {
     pub fn counts_towards_bans(self) -> bool {
         !matches!(
             self,
-            Layer::Reputation | Layer::Trap | Layer::Bola | Layer::Session
+            Layer::Reputation | Layer::Trap | Layer::Bola | Layer::Session | Layer::Crawler
         )
     }
 }
@@ -241,7 +245,8 @@ mod tests {
                 "data_leak",
                 "bola",
                 "exploit",
-                "session"
+                "session",
+                "crawler"
             ]
         );
     }

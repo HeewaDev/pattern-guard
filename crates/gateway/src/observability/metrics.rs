@@ -47,6 +47,11 @@ pub struct Metrics {
     pub crowdsec_ok: AtomicU64,
     /// `[crowdsec] push`: bans pushed, and pushes that failed (their bans are retried).
     pub crowdsec_pushed: AtomicU64,
+    /// `[verified_bots]`: range lists fetched / failed; requests from verified and fake crawlers.
+    pub crawler_lists_ok: AtomicU64,
+    pub crawler_lists_failed: AtomicU64,
+    pub crawlers_verified: AtomicU64,
+    pub crawlers_fake: AtomicU64,
     pub crowdsec_push_failures: AtomicU64,
     /// Config reloads that were applied.
     pub reloads_ok: AtomicU64,
@@ -563,6 +568,14 @@ impl Metrics {
             s,
             "# HELP pattern_guard_crowdsec_up Last CrowdSec poll succeeded.\n# TYPE pattern_guard_crowdsec_up gauge\npattern_guard_crowdsec_up {}",
             self.crowdsec_ok.load(Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "# HELP pattern_guard_crawlers_total Requests naming a crawler in [verified_bots], by result.\n# TYPE pattern_guard_crawlers_total counter\npattern_guard_crawlers_total{{result=\"verified\"}} {}\npattern_guard_crawlers_total{{result=\"fake\"}} {}\n# HELP pattern_guard_crawler_lists_total Fetches of crawler range lists, by result.\n# TYPE pattern_guard_crawler_lists_total counter\npattern_guard_crawler_lists_total{{result=\"ok\"}} {}\npattern_guard_crawler_lists_total{{result=\"error\"}} {}",
+            self.crawlers_verified.load(Relaxed),
+            self.crawlers_fake.load(Relaxed),
+            self.crawler_lists_ok.load(Relaxed),
+            self.crawler_lists_failed.load(Relaxed)
         );
         let _ = writeln!(
             s,

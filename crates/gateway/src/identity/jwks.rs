@@ -84,7 +84,7 @@ impl RemoteKeys {
 
 /// One fetch of `url` into `remote`: the number of keys, or why not.
 pub async fn refresh(url: &str, remote: &RemoteKeys) -> Result<usize, String> {
-    let text = super::fetch::get(url, MAX_BYTES, TIMEOUT).await?;
+    let text = crate::fetch::get(url, MAX_BYTES, TIMEOUT).await?;
     let keys = super::keys::jwks(&text)?;
     if keys.is_empty() {
         return Err("no usable RS256 or ES256 key".into());

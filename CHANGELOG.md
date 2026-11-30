@@ -57,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Verified crawlers** (`[verified_bots]`, off by default): search engines' and AI
+  crawlers recognised by the IP ranges their operators publish (Google, Bing, Apple,
+  OpenAI, DuckDuckGo; `[[verified_bots.custom]]` for others, JSON or plain lists), fetched
+  daily in the background. A verified crawler isn't challenged, delayed or blocked by the
+  behavioural engine (noted in the reasons); a crawler's User-Agent from outside its ranges
+  gets `fake_action` (`challenge` by default) under the **new layer value `crawler`**
+  (`pattern_guard.layer`, `blocked_total{layer}`), which doesn't count towards bans.
+  Nothing is judged before a provider's list is loaded. Metrics
+  `pattern_guard_crawlers_total{result}`, `pattern_guard_crawler_lists_total{result}`.
+
 - **Helm chart** (`deploy/helm/pattern-guard`): the gateway between an Ingress and the
   application's Service. Hardened pod (UID 10001, read-only root, no capabilities,
   seccomp), the config as a ConfigMap whose checksum restarts the pods, probes on the

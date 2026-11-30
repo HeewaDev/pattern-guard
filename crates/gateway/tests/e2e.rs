@@ -6092,3 +6092,101 @@ async fn https_upstreams_are_verified_and_may_speak_http2() {
     .unwrap();
     assert!(pattern_guard_gateway::build_state(bad).is_err());
 }
+
+// ---- [verified_bots] ----
+
+#[tokio::test]
+async fn verified_crawlers_pass_the_behavioural_engine_and_fake_ones_are_challenged() {
+    // the crawler operator's published ranges (plain text)
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lists = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            tokio::spawn(async move {
+                let svc = service_fn(|_req: Request<hyper::body::Incoming>| async {
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(
+                        "# testbot\n203.0.113.0/24\n",
+                    ))))
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    let up = start_upstream().await;
+    let dir = std::env::temp_dir().join(format!("pg_gw_crawlers_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("decisions.log");
+    let _ = std::fs::remove_file(&log);
+    let gw = start_gateway_for(
+        up,
+        &format!(
+            "[verified_bots]\nenabled = true\nproviders = []\n[[verified_bots.custom]]\nname = \"testbot\"\nuser_agents = [\"TestBot\"]\nurls = [\"http://{lists}/ranges.txt\"]\n[log]\ndecisions = {log:?}\ninclude_allowed = true\n"
+        ),
+    )
+    .await;
+    // wait for the ranges
+    for _ in 0..50 {
+        let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+        if m.contains("pattern_guard_crawler_lists_total{result=\"ok\"} 1") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let bot = "Mozilla/5.0 (compatible; TestBot/1.0; +https://example.com/bot)";
+    let browser = "Mozilla/5.0 (X11; Linux x86_64) Chrome/131";
+    // a first request that writes to a path scanners probe: the behavioural engine
+    // challenges a new client for it
+    let probe = |ip: &'static str, ua: &'static str| async move {
+        send(
+            gw.addr,
+            "POST",
+            "/wp-admin/post.php",
+            &[
+                ("x-forwarded-for", ip),
+                ("user-agent", ua),
+                ("content-type", "application/x-www-form-urlencoded"),
+            ],
+            "content=hello",
+        )
+        .await
+        .status
+    };
+    probe("203.0.113.10", bot).await; // the crawler, from its ranges
+    probe("198.51.100.10", browser).await; // the same request from a browser (control)
+    let fake = probe("198.51.100.11", bot).await; // the crawler's name from elsewhere
+    assert_ne!(fake, StatusCode::OK, "a fake crawler is challenged");
+    let lines = log_lines(&log, 3).await;
+    let of = |ip: &str| {
+        let pg = &lines.iter().find(|l| l["src_ip"] == ip).unwrap()["pattern_guard"];
+        (
+            pg["action"].as_str().unwrap().to_string(),
+            pg["layer"].as_str().unwrap().to_string(),
+            pg["reasons"].to_string(),
+        )
+    };
+    let (_, layer, _) = of("198.51.100.10");
+    assert_eq!(
+        layer, "behaviour",
+        "the control: the engine challenges this request"
+    );
+    let (action, layer, reasons) = of("203.0.113.10");
+    assert_eq!(action, "allow", "{layer} {reasons}");
+    assert!(reasons.contains("verified crawler testbot"), "{reasons}");
+    let (action, layer, reasons) = of("198.51.100.11");
+    assert_eq!(
+        (action.as_str(), layer.as_str()),
+        ("challenge", "crawler"),
+        "{reasons}"
+    );
+    assert!(reasons.contains("crawler:testbot claimed from outside its published ranges"));
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    assert!(
+        m.contains("pattern_guard_crawlers_total{result=\"verified\"} 1"),
+        "{m}"
+    );
+    assert!(m.contains("pattern_guard_crawlers_total{result=\"fake\"} 1"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

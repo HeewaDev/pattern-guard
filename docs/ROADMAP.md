@@ -151,7 +151,7 @@ and the generated schema covers ≥ 95 % of observed routes in the simulator.
 
 ### M5 — Bot management 2.0 · M
 **Goal:** Cloudflare-style bot management depth.
-- [ ] Verified good bots: reverse-DNS + forward-confirm for search engines; known-bot UA lists (isbot, crawler-user-agents).
+- [x] Verified good bots by the IP ranges their operators publish (`[verified_bots]`: Google, Bing, Apple, OpenAI, DuckDuckGo, custom lists); a crawler's name from elsewhere is challenged. [ ] Reverse-DNS + forward-confirm for crawlers without published ranges.
 - [x] JA4 as a first-class signal: computed natively when the gateway terminates TLS (`[tls]`), or from the terminator's header. [ ] Per-fingerprint signals (UA diversity, path diversity, unique IPs, browser ratio).
 - [ ] Challenge page collects passive client signals (`navigator.webdriver`, timing). A passed challenge becomes a strong "human" feature for the ML.
 - [ ] Tor exit, anonymiser and hosting-ASN lists as model features (not hard blocks).

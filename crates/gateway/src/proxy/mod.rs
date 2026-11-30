@@ -28,6 +28,8 @@ pub use client_ip::client_ip;
 pub use responses::full;
 pub use verdict::{Action, Layer, Respond, Signal, Verdict};
 
+use crate::config::CrawlerAction;
+use crate::policy::verified_bots::Claim;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
 use responses::{respond, wants_html};
@@ -518,13 +520,53 @@ pub async fn handle(
         Decision::Delay(_) => Action::Delay,
         Decision::Allow | Decision::Warn => Action::Allow,
     };
+    // `[verified_bots]`: a crawler from its published ranges isn't challenged for
+    // behaving like one; a client that only claims to be one is
+    let crawler = (c.verified_bots.as_ref()).map(|vb| {
+        let ua = header_str(&parts.headers, "user-agent");
+        (vb, vb.check(&state.runtime.crawler_ranges, ua, ip))
+    });
+    let verified_crawler = match crawler {
+        Some((_, Claim::Verified(name))) => {
+            state
+                .runtime
+                .metrics
+                .crawlers_verified
+                .fetch_add(1, Relaxed);
+            Some(name)
+        }
+        Some((vb, Claim::Fake(name))) => {
+            state.runtime.metrics.crawlers_fake.fetch_add(1, Relaxed);
+            let why = format!("crawler:{name} claimed from outside its published ranges");
+            match vb.fake_action {
+                CrawlerAction::Log => verdict.note(why),
+                CrawlerAction::Challenge => {
+                    verdict.raise(Signal::new(Action::Challenge, Layer::Crawler, why))
+                }
+                CrawlerAction::Block => {
+                    verdict.raise(Signal::new(Action::Block, Layer::Crawler, why))
+                }
+            }
+            None
+        }
+        _ => None,
+    };
     if ml > Action::Allow {
         let why: Vec<String> = assessment.reasons.iter().map(|r| r.to_string()).collect();
-        verdict.raise(Signal::new(
-            ml,
-            Layer::Behaviour,
-            format!("ml:{}", why.join(",")),
-        ));
+        match verified_crawler {
+            Some(name) => verdict.note(format!(
+                "verified crawler {name}: behavioural {} skipped (ml:{})",
+                ml.as_str(),
+                why.join(",")
+            )),
+            None => verdict.raise(Signal::new(
+                ml,
+                Layer::Behaviour,
+                format!("ml:{}", why.join(",")),
+            )),
+        }
+    } else if let Some(name) = verified_crawler {
+        verdict.note(format!("verified crawler {name}"));
     }
     if let Some(hit) = &bola_hit {
         let a = match hit.action {

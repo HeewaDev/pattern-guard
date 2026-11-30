@@ -1,4 +1,5 @@
-//! A small HTTP(S) GET for documents the gateway fetches itself (`[identity] jwks_url`):
+//! A small HTTP(S) GET for documents the gateway fetches itself (`[identity] jwks_url`,
+//! `[verified_bots]` range lists):
 //! HTTP/1.1, the system's trusted certificate authorities (`rustls-native-certs`),
 //! no redirects, a size cap and a deadline for the whole exchange.
 
@@ -101,4 +102,18 @@ where
         .map_err(|e| format!("body: {e}"))?
         .to_bytes();
     String::from_utf8(body.to_vec()).map_err(|_| "body is not UTF-8".into())
+}
+
+/// Whether `u` may be fetched: `https://`, or `http://` to this machine (a sidecar, tests).
+/// `what` names the config key in the error.
+pub fn check_url(u: &str, what: &str) -> Result<(), String> {
+    let uri: hyper::Uri = u.parse().map_err(|_| format!("{what}: not a URL"))?;
+    let host = uri.host().unwrap_or("");
+    match uri.scheme_str() {
+        Some("https") if !host.is_empty() => Ok(()),
+        Some("http") if ["127.0.0.1", "localhost", "[::1]", "::1"].contains(&host) => Ok(()),
+        _ => Err(format!(
+            "{what} must be https:// (http:// only to 127.0.0.1 or localhost)"
+        )),
+    }
 }

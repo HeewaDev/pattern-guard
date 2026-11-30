@@ -92,6 +92,7 @@ export const LAYER_LABEL: Record<string, string> = {
   bola: "BOLA",
   exploit: "Exploit success",
   session: "Attack session",
+  crawler: "Fake crawler",
 };
 
 export const layerLabel = (l: string) => LAYER_LABEL[l] ?? l;
