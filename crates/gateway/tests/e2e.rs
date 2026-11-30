@@ -2802,8 +2802,10 @@ fn header_names(h: &hyper::HeaderMap) -> Vec<String> {
 async fn log_lines(path: &std::path::Path, n: usize) -> Vec<serde_json::Value> {
     for _ in 0..100 {
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        if text.lines().count() >= n {
-            return text
+        // complete lines only: the writer may be in the middle of the next one
+        let complete = text.rfind('\n').map_or("", |i| &text[..=i]);
+        if complete.lines().count() >= n {
+            return complete
                 .lines()
                 .map(|l| serde_json::from_str(l).unwrap())
                 .collect();
