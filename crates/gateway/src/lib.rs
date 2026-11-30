@@ -52,11 +52,13 @@ pub fn build_state(cfg: GatewayConfig) -> Result<Arc<State>, String> {
         Some(p) => Guard::from_config_path(p).map_err(|e| e.to_string())?,
         None => Guard::from_toml_str("").map_err(|e| e.to_string())?,
     };
-    let compiled = Compiled::compile(cfg)?;
+    let jwks = Arc::new(identity::jwks::RemoteKeys::default());
+    let compiled = Compiled::compile_with(cfg, &jwks)?;
     persistence::check_path(&compiled.cfg)?; // also for --check
     let metrics = Arc::new(Metrics::default());
     let learned = Learned::new(&compiled.cfg, guard, &metrics);
-    let runtime = Runtime::new(&compiled.cfg, metrics);
+    let mut runtime = Runtime::new(&compiled.cfg, metrics);
+    runtime.jwks = jwks;
     Ok(Arc::new(State::new(compiled, learned, runtime)))
 }
 
@@ -69,6 +71,8 @@ pub fn start_background(state: &Arc<State>, admin: Option<TcpListener>) -> Resul
         .runtime
         .intel_tasks
         .start(&c.cfg, key, &state.learned.intel, &state.runtime.metrics);
+    // [identity] jwks_url: keeps the provider's keys fresh (idle without it)
+    tokio::spawn(identity::jwks::run(state.clone()));
     let intel = state.learned.intel.clone();
     tokio::spawn(async move {
         loop {

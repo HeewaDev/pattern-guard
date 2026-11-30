@@ -13,13 +13,15 @@
 //! expiry is still checked on every request. The cache belongs to the compiled config,
 //! so a reload (new keys, a new secret) starts it empty.
 
+mod fetch;
+pub mod jwks;
 pub mod jwt;
 pub mod keys;
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hyper::header::HeaderMap;
 use lru::LruCache;
@@ -164,6 +166,9 @@ pub struct Identity {
     pub engine_actor: bool,
     /// Users carry their [`Claim`]: tokens come from one issuer.
     claims: bool,
+    /// `jwks_url` and the keys fetched from it (attached by [`Identity::with_remote`]).
+    jwks_url: Option<String>,
+    remote: Option<Arc<jwks::RemoteKeys>>,
     cache: Mutex<LruCache<u128, Cached>>,
 }
 
@@ -200,9 +205,15 @@ impl Identity {
         for f in &c.key_files {
             keys.extend(keys::load(f)?);
         }
-        if keys.is_empty() {
+        if let Some(u) = &c.jwks_url {
+            check_jwks_url(u)?;
+            if !(60..=86_400).contains(&c.jwks_refresh_secs) {
+                return Err("identity.jwks_refresh_secs must be 60 to 86400".into());
+            }
+        }
+        if keys.is_empty() && c.jwks_url.is_none() {
             return Err(
-                "identity: set hs256_secret_env (or hs256_secret) or key_files: without a key no token can be verified"
+                "identity: set hs256_secret_env (or hs256_secret), key_files or jwks_url: without a key no token can be verified"
                     .into(),
             );
         }
@@ -210,7 +221,8 @@ impl Identity {
             return Err(format!("identity: more than {MAX_KEYS} keys"));
         }
         let sources = usize::from(c.hs256_secret.is_some() || c.hs256_secret_env.is_some())
-            + c.key_files.len();
+            + c.key_files.len()
+            + usize::from(c.jwks_url.is_some());
         Ok(Self {
             source,
             verifier: Verifier {
@@ -222,10 +234,18 @@ impl Identity {
             },
             engine_actor: c.engine_actor,
             claims: c.issuer.is_some() || sources == 1,
+            jwks_url: c.jwks_url.clone(),
+            remote: None,
             cache: Mutex::new(LruCache::new(
                 NonZeroUsize::new(MAX_CACHED_TOKENS).expect("non-zero"),
             )),
         })
+    }
+
+    /// Uses the keys `remote` holds for `jwks_url` (the runtime's, kept across reloads).
+    pub fn with_remote(mut self, remote: Arc<jwks::RemoteKeys>) -> Self {
+        self.remote = self.jwks_url.is_some().then_some(remote);
+        self
     }
 
     /// The verified user of a request at `now` (Unix seconds).
@@ -256,7 +276,17 @@ impl Identity {
                 Err(r) => Outcome::Rejected(r),
             };
         }
-        match self.verifier.verify(token, now) {
+        let fetched = match (&self.remote, &self.jwks_url) {
+            (Some(r), Some(u)) => r.keys_for(u),
+            _ => None,
+        };
+        let extra: &[Key] = fetched.as_deref().map_or(&[], Vec::as_slice);
+        let result = self.verifier.verify_with(token, now, extra);
+        if let (Err(Reject::Algorithm | Reject::Signature), Some(r)) = (&result, &self.remote) {
+            // no key verifies it: perhaps the provider rotated its keys
+            r.ask_refresh(now);
+        }
+        match result {
             Ok(v) => {
                 let user = User {
                     hash: crate::policy::hash("user", &format!("{}\0{}", v.issuer, v.user)),
@@ -303,6 +333,10 @@ impl Identity {
 /// Tokens seen, by result (`pattern_guard_identity_tokens_total`).
 #[derive(Default)]
 pub struct TokenCounts {
+    /// `jwks_url` fetches that worked / failed, and the keys the last one gave.
+    pub jwks_ok: AtomicU64,
+    pub jwks_failed: AtomicU64,
+    pub jwks_keys: AtomicU64,
     pub verified: AtomicU64,
     /// Malformed, unsigned, unknown algorithm or key, bad signature, ambiguous.
     pub invalid: AtomicU64,
@@ -313,6 +347,21 @@ pub struct TokenCounts {
 }
 
 /// Resolves relative `key_files` against the config file's directory.
+/// `jwks_url`: `https://`, or `http://` to this machine (a sidecar, tests).
+fn check_jwks_url(u: &str) -> Result<(), String> {
+    let uri: hyper::Uri = u
+        .parse()
+        .map_err(|_| "identity.jwks_url is not a URL".to_string())?;
+    let host = uri.host().unwrap_or("");
+    match uri.scheme_str() {
+        Some("https") if !host.is_empty() => Ok(()),
+        Some("http") if ["127.0.0.1", "localhost", "[::1]", "::1"].contains(&host) => Ok(()),
+        _ => Err(
+            "identity.jwks_url must be https:// (http:// only to 127.0.0.1 or localhost)".into(),
+        ),
+    }
+}
+
 pub(crate) fn resolve_paths(c: &mut IdentityConfig, dir: &std::path::Path) {
     for f in &mut c.key_files {
         if f.is_relative() {
@@ -356,6 +405,40 @@ mod tests {
             &format!(r#"{{"sub":"{sub}","exp":{exp}}}"#),
             SECRET,
         )
+    }
+
+    #[test]
+    fn jwks_urls_are_https_or_local() {
+        for ok in [
+            "https://idp.example/.well-known/jwks.json",
+            "http://127.0.0.1:8080/jwks",
+            "http://localhost/jwks",
+        ] {
+            assert!(check_jwks_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://idp.example/jwks",
+            "ftp://idp.example/jwks",
+            "jwks.json",
+            "https:///jwks",
+        ] {
+            assert!(check_jwks_url(bad).is_err(), "{bad}");
+        }
+        // a jwks_url alone is enough keys; the refresh interval is bounded
+        let cfg = |extra: &str| {
+            GatewayConfig::from_toml_str(&format!(
+                "upstream = \"http://x\"\n[identity]\njwks_url = \"https://idp.example/jwks\"\n{extra}"
+            ))
+        };
+        let compile = |extra: &str| {
+            Identity::compile(cfg(extra).unwrap().identity.as_ref().unwrap()).map(|_| ())
+        };
+        assert!(compile("").is_ok());
+        assert!(
+            compile("jwks_refresh_secs = 10\n")
+                .unwrap_err()
+                .contains("jwks_refresh_secs")
+        );
     }
 
     #[test]

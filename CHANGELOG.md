@@ -57,6 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **JWT keys from the identity provider** (`[identity] jwks_url`, `jwks_refresh_secs`):
+  the gateway fetches the provider's JWKS at start and keeps it fresh (every
+  `jwks_refresh_secs`, a minute after a failure, after a reload that changes the URL, and
+  when a token names an unknown key, at most every 10 s), keeping the last keys when a
+  fetch fails; requests never wait for it and reloads keep the keys. HTTPS with the
+  system's trusted CAs (new dependency `rustls-native-certs`; the Docker image installs
+  `ca-certificates`), `http://` only to loopback. Metrics
+  `pattern_guard_jwks_refreshes_total{result}` and `pattern_guard_jwks_keys`.
+
 - **WAF exclusions** (`[[waf.exclusions]]`: `name`, `paths`, `methods`, `locations`,
   `indicators`, `classes`; `[waf] exclusion_packages = ["wordpress"]`): indicators or
   attack classes the WAF leaves out at some locations of some paths, applied as each value

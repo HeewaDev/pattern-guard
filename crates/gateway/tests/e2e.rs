@@ -5850,3 +5850,145 @@ async fn waf_exclusions_let_an_editor_post_html_but_nothing_else() {
     assert_eq!(of("198.51.100.95").0, "waf");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- [identity] jwks_url ----
+
+/// An RS256 token for `sub` with `kid`, signed with a PKCS #8 RSA key, valid for an hour.
+fn rs256(sub: &str, kid: &str, pk8: &[u8]) -> String {
+    use pattern_guard_gateway::identity::jwt::b64url_encode;
+    use ring::rand::SystemRandom;
+    use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let msg = format!(
+        "{}.{}",
+        b64url_encode(format!(r#"{{"alg":"RS256","typ":"JWT","kid":"{kid}"}}"#).as_bytes()),
+        b64url_encode(format!(r#"{{"sub":"{sub}","exp":{exp}}}"#).as_bytes())
+    );
+    let kp = RsaKeyPair::from_pkcs8(pk8).unwrap();
+    let mut sig = vec![0; kp.public().modulus_len()];
+    kp.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        msg.as_bytes(),
+        &mut sig,
+    )
+    .unwrap();
+    format!("{msg}.{}", b64url_encode(&sig))
+}
+
+#[tokio::test]
+async fn identity_keys_come_from_the_providers_jwks_url() {
+    // the identity provider: serves the JWKS, counts fetches
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let idp = l.local_addr().unwrap();
+    let f2 = fetches.clone();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            let f = f2.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    f.fetch_add(1, Ordering::Relaxed);
+                    let ok = req.uri().path() == "/.well-known/jwks.json";
+                    async move {
+                        let mut r = Response::new(Full::new(Bytes::from(if ok {
+                            include_str!("../src/identity/testdata/jwks.json")
+                        } else {
+                            ""
+                        })));
+                        if !ok {
+                            *r.status_mut() = StatusCode::NOT_FOUND;
+                        }
+                        Ok::<_, Infallible>(r)
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(s), svc)
+                    .await;
+            });
+        }
+    });
+    let up = start_upstream().await;
+    let gw = start_gateway_for(
+        up,
+        &format!(
+            "mode = \"detect\"\n[identity]\njwks_url = \"http://{idp}/.well-known/jwks.json\"\n"
+        ),
+    )
+    .await;
+    // fetched at start (no key file, no secret)
+    let metric = |m: &str, name: &str| -> u64 {
+        m.lines()
+            .find_map(|l| l.strip_prefix(name)?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let mut waited = 0;
+    loop {
+        let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+        if metric(&m, "pattern_guard_jwks_keys ") == 2 || waited > 50 {
+            assert_eq!(metric(&m, "pattern_guard_jwks_keys "), 2, "{m}");
+            assert_eq!(
+                metric(&m, "pattern_guard_jwks_refreshes_total{result=\"ok\"} "),
+                1
+            );
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    assert_eq!(fetches.load(Ordering::Relaxed), 1);
+    // a token signed with the provider's key verifies; one from an unknown key doesn't
+    let good = format!(
+        "Bearer {}",
+        rs256(
+            "alice",
+            "rsa-1",
+            include_bytes!("../src/identity/testdata/rsa.pk8")
+        )
+    );
+    let forged = format!(
+        "Bearer {}",
+        rs256(
+            "mallory",
+            "rotated-2",
+            include_bytes!("../src/identity/testdata/rsa2.pk8")
+        )
+    );
+    send(
+        gw.addr,
+        "GET",
+        "/account",
+        &[("authorization", good.as_str())],
+        "",
+    )
+    .await;
+    send(
+        gw.addr,
+        "GET",
+        "/account",
+        &[("authorization", forged.as_str())],
+        "",
+    )
+    .await;
+    let m = send(gw.admin, "GET", "/metrics", &[], "").await.body;
+    assert_eq!(
+        metric(
+            &m,
+            "pattern_guard_identity_tokens_total{result=\"verified\"} "
+        ),
+        1,
+        "{m}"
+    );
+    assert_eq!(
+        metric(
+            &m,
+            "pattern_guard_identity_tokens_total{result=\"invalid\"} "
+        ),
+        1
+    );
+}

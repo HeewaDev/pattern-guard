@@ -584,6 +584,13 @@ impl Metrics {
         let t = &self.identity_tokens;
         let _ = writeln!(
             s,
+            "# HELP pattern_guard_jwks_refreshes_total Fetches of [identity] jwks_url, by result.\n# TYPE pattern_guard_jwks_refreshes_total counter\npattern_guard_jwks_refreshes_total{{result=\"ok\"}} {}\npattern_guard_jwks_refreshes_total{{result=\"error\"}} {}\n# HELP pattern_guard_jwks_keys Keys the last jwks_url fetch gave.\n# TYPE pattern_guard_jwks_keys gauge\npattern_guard_jwks_keys {}",
+            t.jwks_ok.load(Relaxed),
+            t.jwks_failed.load(Relaxed),
+            t.jwks_keys.load(Relaxed)
+        );
+        let _ = writeln!(
+            s,
             "# HELP pattern_guard_identity_tokens_total Tokens seen by [identity], by result (invalid: malformed, unknown algorithm or key, bad signature; claims: no exp, wrong iss or aud, no user).\n# TYPE pattern_guard_identity_tokens_total counter"
         );
         for (result, v) in [

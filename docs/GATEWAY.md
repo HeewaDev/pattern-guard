@@ -216,8 +216,25 @@ PUBLIC KEY`; several per file) and JWKS documents (a file starting with `{`: the
 and `EC` P-256 keys meant for signatures; keys for encryption, with another `alg`,
 symmetric or on other curves are skipped). A private key or a certificate in a PEM file
 is refused with a hint. Relative paths are relative to the config file. Keys are read at
-startup and on every reload, so rotate them with `SIGHUP` (`systemctl reload`); fetching
-a JWKS URL is not built in yet: refresh the file with your own job.
+startup and on every reload, so rotate them with `SIGHUP` (`systemctl reload`).
+
+**Keys from the provider** (`jwks_url`): the gateway fetches the identity provider's JWKS
+itself (Auth0, Okta, Keycloak, Entra ID, Google: `https://…/.well-known/jwks.json` or the
+`jwks_uri` of its OpenID configuration) at start, every `jwks_refresh_secs` (3600, at
+least 60), a minute after a failure, soon after a reload that changes the URL, and when a
+token names a key it doesn't have (the provider rotated) — at most once every 10 s, so
+bad tokens can't make it hammer the provider. A failed fetch keeps the last keys. The keys
+add to `key_files` and the secret; requests never wait for a fetch, and a reload keeps
+the fetched keys. HTTPS with the system's trusted CAs (the Docker image installs
+`ca-certificates`); `http://` only to 127.0.0.1 or localhost. Metrics:
+`pattern_guard_jwks_refreshes_total{result}`, `pattern_guard_jwks_keys`.
+
+```toml
+[identity]
+issuer = "https://id.example.com/"
+audience = "shop-api"
+jwks_url = "https://id.example.com/.well-known/jwks.json"
+```
 
 **What is kept.** The user is a 64-bit SHA-256 hash of the issuer and the user claim. It
 appears in the decision log as `pattern_guard.user` (16 hex digits) on every logged

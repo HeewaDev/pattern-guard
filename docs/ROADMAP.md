@@ -137,7 +137,7 @@ reload drops no connections; `docker compose up` protects a demo app in ≤ 10 m
       Simulator (`--bin discovery`): all but 4 of 19 562 routes (20 of 24 templates; the rest
       one client on one day, or an attack), 100 % out of sample. Only evidence of an endpoint
       from several clients or days confirms a route, so scanners don't make shadow APIs.
-- [x] Verified user identity from JWTs (`[identity]`: HS256, RS256, ES256 from PEM / JWKS files). [ ] JWKS URL refresh.
+- [x] Verified user identity from JWTs (`[identity]`: HS256, RS256, ES256 from PEM / JWKS files, `jwks_url` kept fresh).
 - [x] Broken-object-level-authorization signals (`[bola]`, detect first): a verified user touching other users' objects, ownership learned from their own answers. [ ] Data-classification labels for stricter thresholds, an exempt list for staff accounts, enforcement guidance from real traffic.
 - [x] Response inspection: data leakage (card numbers, API keys, stack traces), with masking in logs.
       Stack traces and keys: `[response_inspection]`; cards, IBANs, national ids, secrets,

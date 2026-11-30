@@ -187,7 +187,7 @@ fn apply(state: &State, mut cfg: GatewayConfig) -> Result<Reloaded, String> {
         None => pattern_guard::Config::from_toml_str(""),
     }
     .map_err(|e| format!("guard_config: {e}"))?;
-    let mut new = Compiled::compile(cfg)?;
+    let mut new = Compiled::compile_with(cfg, &state.runtime.jwks)?;
     if new.cfg.challenge.secret == old.cfg.challenge.secret {
         // the same key (also a random one): clearances and open challenges stay valid
         new.challenger = new.challenger.with_key_of(&old.challenger);
@@ -212,6 +212,12 @@ fn apply(state: &State, mut cfg: GatewayConfig) -> Result<Reloaded, String> {
             .operations
             .forget_removed(&old.operations, &new.operations);
     let tasks = state.runtime.intel_tasks.update(&new.cfg, crowdsec_key);
+    // [identity] jwks_url may have changed: fetch soon
+    if old.cfg.identity.as_ref().and_then(|i| i.jwks_url.as_ref())
+        != new.cfg.identity.as_ref().and_then(|i| i.jwks_url.as_ref())
+    {
+        state.runtime.jwks.wake();
+    }
     Ok(Reloaded {
         kept,
         tasks,

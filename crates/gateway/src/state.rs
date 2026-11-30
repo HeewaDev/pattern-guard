@@ -140,6 +140,15 @@ impl Compiled {
     /// section (regexes, CIDRs, the geo database). Has no side effects, so a failure
     /// leaves nothing behind.
     pub fn compile(cfg: GatewayConfig) -> Result<Self, String> {
+        Self::compile_with(cfg, &Arc::default())
+    }
+
+    /// [`compile`](Self::compile), the identity using the keys `jwks` holds for
+    /// `[identity] jwks_url` (the runtime's, so a reload keeps them).
+    pub fn compile_with(
+        cfg: GatewayConfig,
+        jwks: &Arc<crate::identity::jwks::RemoteKeys>,
+    ) -> Result<Self, String> {
         cfg.validate()?;
         let up: hyper::Uri = cfg
             .upstream
@@ -190,7 +199,9 @@ impl Compiled {
             api_spec: (cfg.api.spec.as_deref().map(ApiSpec::load))
                 .transpose()?
                 .map(Arc::new),
-            identity: cfg.identity.as_ref().map(Identity::compile).transpose()?,
+            identity: (cfg.identity.as_ref())
+                .map(|i| Identity::compile(i).map(|id| id.with_remote(jwks.clone())))
+                .transpose()?,
             bola: Bola::compile(&cfg.bola, cfg.identity.is_some())?,
             cfg,
         })
@@ -269,6 +280,8 @@ pub struct Runtime {
     pub started: std::time::Instant,
     /// Traffic per minute and hour for the admin UI (`/analytics`).
     pub analytics: crate::observability::analytics::Analytics,
+    /// Keys fetched from `[identity] jwks_url` (kept across reloads).
+    pub jwks: Arc<crate::identity::jwks::RemoteKeys>,
 }
 
 impl Runtime {
@@ -293,6 +306,7 @@ impl Runtime {
             recent: Default::default(),
             started: std::time::Instant::now(),
             analytics: Default::default(),
+            jwks: Arc::default(),
         }
     }
 }

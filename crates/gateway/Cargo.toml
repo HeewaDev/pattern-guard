@@ -23,6 +23,7 @@ ring.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 rustls-pki-types.workspace = true
+rustls-native-certs.workspace = true
 regex.workspace = true
 lru.workspace = true
 yaml-rust2.workspace = true

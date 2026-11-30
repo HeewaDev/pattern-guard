@@ -47,6 +47,8 @@ header = "x-forwarded-for"
 # leeway_secs = 30                       # clock skew on exp / nbf (at most 300)
 # hs256_secret_env = "PG_JWT_SECRET"     # HS256 secret (≥ 32 bytes); or hs256_secret = "…"
 # key_files = ["jwks.json"]              # RS256 / ES256 public keys; relative to this file
+# jwks_url = "https://id.example.com/.well-known/jwks.json"  # the provider's keys, kept fresh
+# jwks_refresh_secs = 3600               # sooner when a token names an unknown key
 # engine_actor = false                   # true: the behavioural engine's actor is the user
 
 # ---- BOLA detection (needs [identity]): verified users touching objects that aren't

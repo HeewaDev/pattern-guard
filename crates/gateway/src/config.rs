@@ -403,6 +403,18 @@ pub struct IdentityConfig {
     /// overrides keyed by `ip:` would no longer apply to those requests.
     #[serde(default)]
     pub engine_actor: bool,
+    /// The identity provider's JWKS (`https://…/.well-known/jwks.json`), fetched at start
+    /// and kept fresh (see `identity/jwks.rs`); its keys add to `key_files`.
+    #[serde(default)]
+    pub jwks_url: Option<String>,
+    /// How often `jwks_url` is fetched again (60 to 86400; sooner when a token names an
+    /// unknown key).
+    #[serde(default = "d_jwks_refresh")]
+    pub jwks_refresh_secs: u64,
+}
+
+fn d_jwks_refresh() -> u64 {
+    3600
 }
 
 fn d_token() -> String {
@@ -2075,9 +2087,12 @@ impl GatewayConfig {
             if id.user_claim.trim().is_empty() {
                 return Err("identity.user_claim must name a claim".into());
             }
-            if id.hs256_secret.is_none() && id.hs256_secret_env.is_none() && id.key_files.is_empty()
+            if id.hs256_secret.is_none()
+                && id.hs256_secret_env.is_none()
+                && id.key_files.is_empty()
+                && id.jwks_url.is_none()
             {
-                return Err("identity: set hs256_secret_env (or hs256_secret) or key_files: without a key no token can be verified".into());
+                return Err("identity: set hs256_secret_env (or hs256_secret), key_files or jwks_url: without a key no token can be verified".into());
             }
         }
         let b = &self.bola;

@@ -32,6 +32,7 @@ learning layers.
 | `proxy/responses.rs` | Block page, 429 with `Retry-After`, error responses, header helpers |
 | `proxy/decision_log.rs` | Decision-log JSON line and the rate-limited console line, with sensitive values masked (`log.mask`) |
 | `policy/path.rs` | `PathView`: raw and canonical path; protections match either, exemptions need both |
+| `identity/jwks.rs`, `identity/fetch.rs` | `[identity] jwks_url`: the refresh task and the keys it holds (`RemoteKeys`, in the runtime so reloads keep them; `Identity::with_remote`); a small HTTPS GET with the system's CAs |
 | `policy/waf_exclusions.rs` | `[[waf.exclusions]]` and `exclusion_packages` (`data/waf-exclusions/*.toml`, built in): compiled rules, `applicable(method, path)` for the WAF call in `proxy::handle` |
 | `policy/rules.rs` | `[[rules]]`: ordered custom rules (allow / block / challenge / delay / log / skip_waf) |
 | `policy/rate_limit.rs` | `[[rate_limits]]`: `Limits` (definitions) and `Buckets` (token buckets per IP, IP + route, or header value) |

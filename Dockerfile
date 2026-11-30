@@ -10,6 +10,11 @@ RUN cargo build --release --locked -p pattern-guard-gateway -p pattern-guard-cli
  && strip target/release/pattern-guard-gateway target/release/pattern-guard
 
 FROM debian:bookworm-slim
+# ca-certificates: the system's trusted CAs, for HTTPS the gateway fetches itself
+# ([identity] jwks_url)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin pattern-guard \
  && mkdir -p /etc/pattern-guard /var/log/pattern-guard /var/lib/pattern-guard \
  && chown pattern-guard:pattern-guard /var/log/pattern-guard /var/lib/pattern-guard \

@@ -201,6 +201,11 @@ struct Header {
 impl Verifier {
     /// Verifies a compact JWS `token` at `now` (Unix seconds).
     pub fn verify(&self, token: &str, now: u64) -> Result<Verified, Reject> {
+        self.verify_with(token, now, &[])
+    }
+
+    /// [`verify`](Self::verify) with `extra` keys too (those fetched from `jwks_url`).
+    pub fn verify_with(&self, token: &str, now: u64, extra: &[Key]) -> Result<Verified, Reject> {
         if token.len() > MAX_TOKEN_BYTES {
             return Err(Reject::TooLarge);
         }
@@ -215,7 +220,7 @@ impl Verifier {
             return Err(Reject::Critical);
         }
         let alg = Alg::parse(&header.alg).ok_or(Reject::Algorithm)?;
-        let candidates = self.candidates(alg, header.kid.as_deref());
+        let candidates = self.candidates(alg, header.kid.as_deref(), extra);
         if candidates.is_empty() {
             return Err(Reject::Algorithm);
         }
@@ -237,8 +242,13 @@ impl Verifier {
     /// The keys of `alg` that may have signed a token with this `kid`: those with that
     /// exact `kid` if there are any, else those without a `kid`; without a `kid` in the
     /// token, every key of `alg`. At most [`MAX_KEY_TRIES`].
-    fn candidates(&self, alg: Alg, kid: Option<&str>) -> Vec<&Key> {
-        let of_alg = || self.keys.iter().filter(move |k| k.alg() == alg);
+    fn candidates<'k>(&'k self, alg: Alg, kid: Option<&str>, extra: &'k [Key]) -> Vec<&'k Key> {
+        let of_alg = || {
+            self.keys
+                .iter()
+                .chain(extra)
+                .filter(move |k| k.alg() == alg)
+        };
         let mut keys: Vec<&Key> = match kid {
             Some(kid) => {
                 let exact: Vec<&Key> = of_alg().filter(|k| k.kid.as_deref() == Some(kid)).collect();
