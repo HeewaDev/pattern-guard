@@ -114,6 +114,8 @@ pub struct Prepared {
     pub write: bool,
     /// GET or HEAD.
     pub read: bool,
+    /// The route is called by other servers ([`Event::server_to_server`]).
+    pub server: bool,
 }
 
 impl Prepared {
@@ -132,6 +134,7 @@ impl Prepared {
             ip: ev.client_ip(),
             write: is(&["POST", "PUT", "PATCH", "DELETE"]),
             read: is(&["GET", "HEAD"]),
+            server: ev.server_to_server,
         }
     }
 }
@@ -551,7 +554,9 @@ impl FeatureEngine {
         a.burst.add(1.0, now, TAU_BURST);
         a.volume.add(1.0, now, TAU_VOLUME);
         let route_new_for_actor = a.routes.add(p.route, 1.0, now, TAU_VOLUME, ACTOR_ROUTES);
-        let cold_write = is_write && a.reads == 0;
+        // a webhook's caller never reads first: on a route declared server to server, a
+        // write before any read is how every legitimate request looks
+        let cold_write = is_write && a.reads == 0 && !p.server;
         if is_read {
             a.reads += 1;
         }

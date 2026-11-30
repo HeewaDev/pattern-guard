@@ -31,6 +31,9 @@ pub struct Event {
     pub user_agent: Option<String>,
     /// Client fingerprint (e.g. JA3/JA4 TLS hash or an HTTP header-order hash from your proxy).
     pub fingerprint: Option<String>,
+    /// The route is called by other servers (a webhook, a payment callback), not by a
+    /// person's browser or app. See [`Event::server_to_server`].
+    pub server_to_server: bool,
 }
 
 impl Event {
@@ -50,7 +53,18 @@ impl Event {
             ip: None,
             user_agent: None,
             fingerprint: None,
+            server_to_server: false,
         }
+    }
+
+    /// Marks a request to a route that other servers call: a supplier's webhook, a payment
+    /// provider's callback. Such a caller never reads a page first, so its first request
+    /// being a write (`cold_write`) says nothing and is not counted. Everything else is
+    /// judged as usual. Set it from your own route table, never from anything the client
+    /// sends.
+    pub fn server_to_server(mut self) -> Self {
+        self.server_to_server = true;
+        self
     }
 
     pub fn with_weight(mut self, weight: f64) -> Self {

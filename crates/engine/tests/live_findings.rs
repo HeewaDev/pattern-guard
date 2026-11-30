@@ -108,30 +108,58 @@ fn check(g: &Guard, decisions: &[(&str, &Assessment)]) {
 /// live, and the live delay ranks `cold_write` above `client_new_actor_share`. No
 /// webhook-only history tried matches both, so the user agent probably had other recent
 /// traffic that the log, which leaves out allowed requests, doesn't show.
+///
+/// Fixed in two steps. `adaptive.evidence_half` takes the weight off a pool of one request
+/// (0.937 to 0.825, still delayed). The rest is `cold_write`, and the fix for that is to
+/// say what the route is: [`Event::server_to_server`], which the gateway sets from its
+/// route table.
 #[test]
-#[ignore = "LIVE-FINDINGS A-1, open"]
 fn a1_supplier_webhook_first_contact() {
+    a1(true);
+}
+
+/// The same webhooks on a route nobody declared: the engine can't know that this caller
+/// never reads first, and delays each one for the write.
+#[test]
+fn a1_on_an_undeclared_route_is_still_delayed() {
+    a1(false);
+}
+
+fn a1(declared: bool) {
     let g = Guard::from_toml_str("").unwrap();
+    let hook = |ip: &str, t: f64| {
+        let e = ev(ip, "POST", WEBHOOK, OKHTTP, t);
+        if declared { e.server_to_server() } else { e }
+    };
     // the first supplier address
-    let first = send(&g, &ev("203.0.113.10", "POST", WEBHOOK, OKHTTP, 0.0), 200);
+    let first = send(&g, &hook("203.0.113.10", 0.0), 200);
     // Five hours later, a second supplier address sends two webhooks 265 ms apart. The
     // first is answered before the second arrives. The route is now older than the warm-up,
     // so the second request also adds a small route surge.
     let t = 5.0 * 3600.0;
-    let second = send(&g, &ev("198.51.100.20", "POST", WEBHOOK, OKHTTP, t), 200);
-    let third = send(
-        &g,
-        &ev("198.51.100.20", "POST", WEBHOOK, OKHTTP, t + 0.265),
-        200,
-    );
-    check(
-        &g,
-        &[
-            ("A-1 first address, webhook", &first),
-            ("A-1 second address, first webhook", &second),
-            ("A-1 second address, webhook 265 ms later", &third),
-        ],
-    );
+    let second = send(&g, &hook("198.51.100.20", t), 200);
+    let third = send(&g, &hook("198.51.100.20", t + 0.265), 200);
+    let decisions = [
+        ("A-1 first address, webhook", &first),
+        ("A-1 second address, first webhook", &second),
+        ("A-1 second address, webhook 265 ms later", &third),
+    ];
+    if declared {
+        check(&g, &decisions);
+    } else {
+        for (label, a) in decisions {
+            explain(&g, label, a);
+            assert!(
+                matches!(a.decision, Decision::Delay(_)),
+                "{label}: {:?}",
+                a.decision
+            );
+            assert!(
+                a.reasons.iter().any(|r| r.signal == "cold_write"),
+                "{label}"
+            );
+        }
+    }
 }
 
 /// A-2: a mobile-app user's two parallel requests, 12 ms apart, both answered 200. Live:

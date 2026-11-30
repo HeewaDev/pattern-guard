@@ -122,6 +122,12 @@ through (43 % → 26 % of its requests stopped at `evidence_half = 5`): a few fa
 address is all such an attack shows. One failed answer still moves a new address's own
 failure ratio to 0.4, and that is open.
 
+A webhook is a different case: its caller never reads before it writes, so `cold_write`
+is true of every legitimate request (A-1). The engine can't know that from the traffic.
+The operator says it: a route declared as called by other servers
+(`Event::server_to_server()`; in the gateway, `[clients]` with `kind = "server"`) does
+not count `cold_write`. The same webhook then scores 0.097 instead of 0.825.
+
 A lone first-contact write (a password manager's login on a quiet site) is now delayed
 rather than challenged; among many first contacts with the same client key it is still
 challenged.

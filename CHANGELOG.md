@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Behavioural engine: routes that other servers call** (`Event::server_to_server()`). A
+  webhook's or a payment callback's caller never reads a page first, so on a route marked
+  this way a write before any read (`cold_write`) is not counted; everything else is judged
+  as usual. Live finding A-1: a supplier's first webhook scored 0.937, 0.825 after
+  `evidence_half`, and 0.097 (allowed) once the route is declared
+  (`crates/engine/tests/live_findings.rs`). `Event` gains the public field
+  `server_to_server`: code that builds an `Event` as a struct literal must add it;
+  `Event::new` is unchanged.
 - **Behavioural engine: thin evidence counts for little** (`[guard.adaptive] evidence_half`,
   default 10). The contribution of a ratio pooled over a client key (fingerprint or user
   agent) or a network is multiplied by `n / (n + evidence_half)`, `n` being the pool's
