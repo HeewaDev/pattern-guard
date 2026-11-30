@@ -7,12 +7,13 @@ import { UNAUTHORISED_EVENT, hasToken, setToken, usePoll, type Analytics, type B
 import { ErrorNote, MobileNav, ModeBadge, NAV, RangePicker, Sidebar, SignOut, ThemeMenu, type Page } from "@/components/shell";
 import { Overview } from "@/pages/Overview";
 import { Events } from "@/pages/Events";
+import { Incidents } from "@/pages/Incidents";
 import { Bots } from "@/pages/Bots";
 import { Bans } from "@/pages/Bans";
 import { Inventory } from "@/pages/Inventory";
 import { System } from "@/pages/System";
 
-const PAGES: Page[] = ["overview", "events", "bots", "bans", "inventory", "system"];
+const PAGES: Page[] = ["overview", "events", "incidents", "bots", "bans", "inventory", "system"];
 
 function pageFromHash(): Page {
   const h = window.location.hash.replace("#", "") as Page;
@@ -42,6 +43,7 @@ function readRange(): Range {
 const DESCRIPTION: Record<Page, string> = {
   overview: "Traffic and what the gateway did about it",
   events: "Blocks, challenges and delays, and why",
+  incidents: "Mitigations grouped by client and time",
   bots: "How automated the traffic looks",
   bans: "Clients the gateway has banned",
   inventory: "The API as the gateway has seen it",
@@ -82,7 +84,7 @@ export default function App() {
   const ranged = NAV.find((n) => n.id === page)?.ranged ?? false;
   const summary = usePoll<Summary>(live ? "/summary" : null, 15_000);
   const analytics = usePoll<Analytics>(live && ranged ? `/analytics?range=${range}` : null, 10_000);
-  const events = usePoll<{ events: DecisionEvent[] }>(live && page === "events" ? "/events?limit=500" : null, 5_000);
+  const events = usePoll<{ events: DecisionEvent[] }>(live && (page === "events" || page === "incidents") ? "/events?limit=500" : null, 5_000);
   const bans = usePoll<{ bans: Ban[] }>(live && page === "bans" ? "/bans" : null, 10_000);
   const inventory = usePoll<Inv>(live && page === "inventory" ? "/inventory" : null, 30_000);
 
@@ -159,6 +161,16 @@ export default function App() {
               />
             )}
             {page === "events" && <Events events={events.data?.events ?? null} analytics={analytics.data} range={range} refreshing={events.refreshing} query={query} setQuery={setQuery} />}
+            {page === "incidents" && (
+              <Incidents
+                events={events.data?.events ?? null}
+                refreshing={events.refreshing}
+                onOpen={(ip) => {
+                  setQuery(ip);
+                  window.location.hash = "#events";
+                }}
+              />
+            )}
             {page === "bots" && <Bots analytics={analytics.data} range={range} refreshing={analytics.refreshing} />}
             {page === "bans" && <Bans bans={bans.data?.bans ?? null} reload={() => void bans.reload()} refreshing={bans.refreshing} />}
             {page === "inventory" && <Inventory inventory={inventory.data} refreshing={inventory.refreshing} />}

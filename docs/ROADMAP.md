@@ -170,7 +170,7 @@ simulator and detected at ≥ 90 % with no KPI regression; stealth stuffing ≥ 
 - [x] Grafana dashboard JSON and Prometheus alert rules in `deploy/` (`deploy/grafana/`, `deploy/prometheus/`).
 - [ ] Wazuh decoder + rules package, tested against a live manager.
 - [x] Local web UI on the admin port: live decisions, inventory, bans (`/ui/`, behind the `[admin]` token). [ ] Top offenders, one-click exclusions.
-- [ ] Attack analytics: group decisions into incidents (actor × fingerprint × time).
+- [x] Attack analytics: group decisions into incidents (the console's Incidents: client × time, severity, attack kinds, outcome). [ ] By fingerprint across addresses.
 
 **Done when:** each integration has an end-to-end test or a recorded manual test, and the
 UI can resolve a false positive without editing TOML by hand.

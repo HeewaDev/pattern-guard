@@ -1951,6 +1951,10 @@ Give each instance its own `path`. With Docker, keep the directory on a volume
   delays, filtered by text (IP, path, request id, reason), action and layer; a row opens
   the whole decision (reasons, WAF findings with their indicators and sample, reputation,
   TLS fingerprint, the decision-log line to copy).
+- **Incidents**: the latest mitigations grouped by client, split where the client was
+  quiet for 15 minutes: when, how many and how (layers), which attack kinds, which paths,
+  whether it ended in a ban; severity high (banned, 5+ blocks or two attack kinds),
+  medium (any block) or low. An incident opens its client's events.
 - **Bot analytics**: the bot-score distribution (1 automated … 99 human) and its shares.
 - **Bans** (lift one, with a confirmation), **API inventory** (routes, parameters and
   their types, authentication, data in responses, spec status; the draft OpenAPI) and

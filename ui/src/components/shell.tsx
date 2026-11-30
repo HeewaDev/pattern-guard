@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Ban, Bot, LayoutDashboard, LogOut, Menu, Monitor, Moon, Network, Server, ShieldAlert, Sun } from "lucide-react";
+import { Ban, Bot, LayoutDashboard, LogOut, Menu, Monitor, Moon, Network, Server, ShieldAlert, Siren, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -8,11 +8,12 @@ import type { Range, Summary } from "@/lib/api";
 import { RANGES, duration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export type Page = "overview" | "events" | "bots" | "bans" | "inventory" | "system";
+export type Page = "overview" | "events" | "incidents" | "bots" | "bans" | "inventory" | "system";
 
 export const NAV: { id: Page; label: string; icon: typeof LayoutDashboard; ranged: boolean }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard, ranged: true },
   { id: "events", label: "Security events", icon: ShieldAlert, ranged: true },
+  { id: "incidents", label: "Incidents", icon: Siren, ranged: false },
   { id: "bots", label: "Bot analytics", icon: Bot, ranged: true },
   { id: "bans", label: "Bans", icon: Ban, ranged: false },
   { id: "inventory", label: "API inventory", icon: Network, ranged: false },

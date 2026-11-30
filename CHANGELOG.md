@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Incidents** in the console: the latest mitigations grouped by client and time (a
+  15-minute quiet spell ends one), with severity (high: banned, 5+ blocks or two attack
+  kinds; medium: any block), layers, attack kinds, paths and outcome; an incident opens
+  its client's events.
+
 - **HTTPS and HTTP/2 to the upstream**: `upstream = "https://…"`, verified against the
   system's trusted CAs and `upstream_ca_file` (a PEM bundle; no switch to skip
   verification); `upstream_http2 = true` offers HTTP/2 through ALPN (not with
