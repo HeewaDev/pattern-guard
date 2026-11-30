@@ -1,0 +1,61 @@
+# Live findings
+
+Faults and confirmations from real deployments. This is the list the product answers to:
+every entry stays open until a fix is deployed and the same traffic no longer triggers it.
+
+Rules:
+- An entry is written from the decision log and metrics, never from memory. No addresses,
+  identifiers or site names.
+- A fault is closed only when (1) a regression test reproduces it and passes with the fix,
+  and (2) the live log shows the same kind of traffic allowed for at least 7 days.
+- A wrong block on a money path (payments, supplier callbacks, orders) is severity 1,
+  equal to a missed attack.
+
+## Deployment A: a production API (mobile app, supplier webhooks, staff portals)
+
+Detect mode, WAF + behavioural engine + bans + session scoring (log). Gateway at commit
+`395b45b`.
+
+### Review 1: first 22 hours (2026-11-29 22:02 to 2026-11-30 20:30 UTC)
+
+| | |
+|---|---|
+| Requests | 14 357 |
+| Would have been mitigated | 112 (0.78 %) |
+| Correct | 107 |
+| Wrong | 5 (3 blocks, 2 delays) |
+| Mean decision time | 0.40 ms |
+| Memory | 107 MiB |
+| Upstream errors caused | 0 |
+
+Correct: one address requesting about 100 secret and configuration files (`.env`, cloud
+credentials, AI-tool settings), all answered 404 by the application; a crawler probing
+`/.well-known` agent files; the deployment's own self-test.
+
+Not measured: missed attacks. Allowed requests were not logged, so nothing can be said
+about false negatives. The WAF saw no payload attack, only path probes.
+
+### Open faults
+
+| Id | Severity | What happened | Layer and reasons | Cause | Status |
+|---|---|---|---|---|---|
+| A-1 | 1 | A supplier's webhook (`POST`, server to server, answered 200) would have been blocked twice and delayed once, from two supplier addresses | behaviour: `shared_evidence_only`, `client_new_actor_share`, `cold_write` | Reproduced (risk 0.937, the live value, same reasons). Needs nothing but the webhook itself: a first-contact write from a client whose user agent had no other traffic in the last minutes. `cold_write` adds +3.53 log-odds (the same request as a `GET` scores 0.25) and `client_new_actor_share` is 1.0 because its pool is this one request. A write-only client never reads, so `cold_write` never clears. The second address's 0.864 was not matched (0.937 here) | open, reproduced: `crates/engine/tests/live_findings.rs` |
+| A-2 | 1 | A mobile-app user's first two requests (answered 200) would have been blocked and delayed | behaviour: `shared_evidence_only`, `client_new_actor_share`, `actor_fail_ratio`, `client_fail_ratio` | Reproduced (0.958 and 0.773; live 0.956 and 0.77, same reasons and order). The first hypothesis (many installs share one user agent) was wrong. The condition: the address's only earlier request failed (one 401 or 404) and the app's user agent had almost no other traffic for about 10 minutes. One failure out of one answer makes `actor_fail_ratio` 0.40 (+2.93) and the sparse pool makes `client_new_actor_share` 0.5 (+4.72). With 30 other app sessions in the window the same user scores 0.30 and is allowed. Which request failed live is unknown | open, reproduced: same file |
+| A-3 | 2 | The fallback for uncertain behaviour is a proof-of-work challenge, which neither a mobile app nor a server can solve. With the challenge enabled, A-1 and A-2 would still fail | design | The engine has one idea of a legitimate client: a browser | open |
+| A-4 | 2 | False negatives can't be measured on this deployment | observability | `log.include_allowed` was off | turned on 2026-11-30 20:44 UTC; closes at the first review that reads allowed lines |
+
+### What the reproduction shows
+
+Both faults are one defect: ratio features computed over one or two observations are read as
+if they were measured on busy traffic. The built-in model was trained on three hours of dense
+simulated traffic; on a deployment with a request every few seconds, a single failed answer or
+a single new address moves a ratio from its trained mean (0.04 to 0.14) to 0.4 to 1.0. Any
+rarely seen client is exposed, not only webhooks and the app.
+
+Tested by us only: the reproduction runs on the engine with a hand-built history. The engine
+code is the deployed one (`git diff 395b45b HEAD -- crates/engine/src` is empty).
+
+### What these change
+
+- The behavioural engine must not be enforced on this deployment until A-1 to A-3 are closed.
+- Every later review adds a section here, with the same table.

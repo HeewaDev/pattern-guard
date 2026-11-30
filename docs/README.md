@@ -15,6 +15,7 @@ These pages are also a searchable site: `scripts/build_docs.sh` builds them into
 | Know how it's built | [ARCHITECTURE.md](ARCHITECTURE.md) → [architecture/](architecture/README.md) (in depth) |
 | Contribute code: add an indicator, a layer, a feature | [architecture/extending.md](architecture/extending.md) |
 | See every feature, its status and the gaps | [FEATURES.md](FEATURES.md) |
+| See what it got right and wrong on real traffic | [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
 | See where the product is going and what "done" means | [ROADMAP.md](ROADMAP.md) |
 | Learn what OWASP CRS and open-appsec do and what we adopt | [RESEARCH.md](RESEARCH.md) |
 
@@ -31,6 +32,7 @@ These pages are also a searchable site: `scripts/build_docs.sh` builds them into
 | [architecture/](architecture/README.md) | In depth: [gateway](architecture/gateway.md), [engine](architecture/engine.md), [WAF](architecture/waf.md), [tooling](architecture/tooling.md), [extending](architecture/extending.md), [target structure](architecture/target.md) |
 | [USE-CASES.md](USE-CASES.md) | Library integration patterns (HTTP middleware, CLI, cron, service-to-service) |
 | [FEATURES.md](FEATURES.md) | Feature tracker vs open-appsec and Imperva; measured results |
+| [LIVE-FINDINGS.md](LIVE-FINDINGS.md) | Every review of a live deployment: counts, wrong decisions with their cause and status |
 | [ROADMAP.md](ROADMAP.md) | Vision, KPIs, milestones with acceptance criteria, risks, workflow |
 | [RESEARCH.md](RESEARCH.md) | OWASP CRS and open-appsec internals, CRS benchmark results, techniques to adopt |
 | [../CHANGELOG.md](../CHANGELOG.md) | Release notes and breaking changes |

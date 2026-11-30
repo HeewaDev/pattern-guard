@@ -33,7 +33,7 @@ Rust binary.
 | WAF | 82.4 % on the pinned PayloadsAllTheThings lists (traversal 99.9 %, SQLi 95 %, LFI 66 %), 1 / 17 719 benign blocked; hold-out 96.2 %: command injection 99 %, XSS 89 %, LFI 84 %, SQLi 75 %; **OWASP CRS regression tests: 60.2 % blocked** (11.8 % before WAF 2.0). Datasets: `scripts/fetch_eval_data.sh` |
 | Gateway | proxy, detect/prevent, PoW challenge (real browser verified), CrowdSec, Suricata/Wazuh feeds, metrics, decision log, API inventory |
 | Performance | ~28k req/s, p99 ≈ 3.4 ms (4 vCPU shared) |
-| Real-world proof | **none yet** |
+| Real-world proof | one production API in detect mode since 2026-11-29: 14 357 requests in the first 22 hours, 112 would-be mitigations, 5 of them wrong (all behavioural, on non-browser clients). See [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
 
 ## 3. KPIs (tracked every release)
 
@@ -54,7 +54,7 @@ Effort: S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks, for one experienced de
 
 ### M1 — Prove it on real traffic · *highest priority* · L
 **Goal:** replace synthetic evidence with real evidence.
-- [ ] Shadow deployment on at least one real site for 2+ weeks (`mode = "detect"`); weekly false-positive review.
+- [ ] Shadow deployment on at least one real site for 2+ weeks (`mode = "detect"`); weekly false-positive review. Started 2026-11-29; reviews and open faults in [LIVE-FINDINGS.md](LIVE-FINDINGS.md).
 - [ ] Labelled real dataset: CSIC-2010-style HTTP dataset for the WAF; public nginx logs (e.g. Zaker 2019, check licence) for behaviour.
 - [x] `pattern-guard replay` report includes a per-layer breakdown (legitimate records first) and an exportable list of what it would stop (`--export`, with exclusion entries).
 - [x] CI gates (`eval.yml`, `tools/eval/gates.toml`): `waf_eval` development sets and benign corpus,

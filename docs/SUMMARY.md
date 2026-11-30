@@ -25,5 +25,6 @@
 # Project
 
 - [Features and status](FEATURES.md)
+- [Live findings](LIVE-FINDINGS.md)
 - [Roadmap](ROADMAP.md)
 - [Research](RESEARCH.md)

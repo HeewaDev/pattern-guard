@@ -6,8 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Live findings** (`docs/LIVE-FINDINGS.md`): every review of a real deployment, with
+  counts and each wrong decision's cause and status. The first review (a production API in
+  detect mode, 22 hours, 14 357 requests) found 5 wrong would-be decisions out of 112, all
+  from the behavioural engine on clients that are not browsers (a supplier's webhook, a
+  mobile app). They are open.
+
 ### Changed
 
+- **README** rewritten around what the product is for and how far it can be trusted: three
+  levels of evidence (live, tested by us, independently verified), the live results and
+  their faults, protection listed by threat, and what it does not do.
 - **Honeypot traps** (`[traps]`): a hit that a browser made for a page or a link
   previewer fetched is logged, not banned, as for `[deception]` decoys
   (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, an image / stylesheet

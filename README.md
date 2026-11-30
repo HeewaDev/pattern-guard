@@ -1,103 +1,115 @@
 # Pattern-Guard
 
-**Open-source, self-hosted web application and API protection, written in Rust.**
+**Self-hosted protection for web applications and APIs that cannot afford to be wrong.**
 
-Pattern-Guard puts a WAF, behavioural machine learning, bot challenges, API security and
-shared threat intelligence in front of your application, in one gateway and one explained
-decision per request. It is built for the attacker of today too: an autonomous agent that
-reads your pages, rotates its address and rewrites a blocked payload until one works. The
-detection engine is also a Rust library you can embed directly.
+Pattern-Guard is a gateway you put in front of an application you must protect. It stops
+web attacks, bots, account takeover and API abuse at the HTTP layer, fuses every signal
+into **one decision per request, with the reasons written down**, and proves itself on
+your own traffic in shadow mode before it is allowed to block anything.
+
+The aim is the standard of the best commercial products (Imperva, Cloudflare), open
+source, in one Rust binary, on your own servers, with nothing sent to a third party. It is
+not there yet. This page says exactly how far it is: what runs on live traffic, what is
+built but unproven, and what it got wrong.
 
 ```
-client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your app
+client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your application
                            │
-  allow/deny/challenge lists · custom rules · country policy · protocol checks
-  → honeypot traps and decoys · rate limits · business operations (per-account budgets, replay
-    protection, allowed sources) · login protection · verified users (JWT) · BOLA detection
-  → IP reputation (bans · CrowdSec · Suricata · Wazuh)
-  → WAF (SQLi, XSS, traversal, RFI, RCE, SSRF, PHP/Java/Node code, Log4Shell, XXE,
-         SSTI, NoSQL, prototype pollution, session fixation, malicious uploads)
-         + near-duplicates of a payload it blocked (an agent's retry loop)
-  → behavioural ML (bots, scraping, credential stuffing, L7 floods)
-  → session scoring (recon → probes → mutation → exploit, per IP and per account)
-  → allow · delay · proof-of-work challenge · block      (or log only: detect mode)
-    blocks answered as a policy: standard, uniform, tarpit, fake success, shadow sandbox
-  responses: security headers · data-leak blocking · exploit-success detection
-             · decoys injected · API discovery and data classification
+   lists · rules · country policy · protocol checks · traps and decoys
+   rate limits · business operations · login protection · verified users · BOLA
+   IP reputation (bans · CrowdSec · Suricata · Wazuh)
+   WAF (17 attack classes) · behavioural engine · session scoring
+        ▼
+   allow · delay · challenge · block       (or log only: detect mode)
 ```
 
-- **Repository:** `pattern-guard`
+## Where it stands
 
----
+Version 0.3. Three levels of evidence, kept apart on purpose:
 
-## Status
+| Level | What it means | What is at this level |
+|---|---|---|
+| **Live** | Running in front of a production API, in detect mode (it logs what it would do and blocks nothing) | The gateway itself, the WAF, the behavioural engine, bans, session scoring |
+| **Tested by us** | Unit tests, end-to-end tests over real TCP, our own simulator and red-team harness. No real traffic, no outside grader | Everything else in [docs/FEATURES.md](docs/FEATURES.md) |
+| **Independently verified** | Graded by someone else's tool or review | Nothing yet |
 
-| Capability | Status |
+### Live results so far
+
+One production API (a mobile app, supplier webhooks, staff portals), first 22 hours:
+
+| | |
 |---|---|
-| Runs as a reverse proxy in front of your app | ✅ `pattern-guard-gateway` |
-| Blocks, challenges and delays by itself | ✅ prevent mode, or detect (shadow) mode |
-| Web-attack inspection (WAF) | ✅ 17 attack classes, file-upload checks · see accuracy below |
-| Working bot challenge (proof-of-work) | ✅ verified in a real headless browser |
-| Behavioural bot / abuse detection (ML) | ✅ explainable model, bot score 1–99, trainable on your logs |
-| Shared IP reputation | ✅ via the CrowdSec community blocklist (gateway is a CrowdSec bouncer) |
-| Network-layer detections (packets) | ✅ via Suricata: its alerts are enforced at the gateway |
-| Host-layer detections | ✅ via Wazuh: its alerts are enforced at the gateway; our events export to Wazuh |
-| API discovery and data classification | 🧪 `/inventory` of every route template with parameter types; shadow, zombie and changed APIs against your OpenAPI spec; a draft OpenAPI from traffic; personal data per route (cards, IBANs, e-mails, secrets), masked in the decision log |
-| Verified users and BOLA / IDOR detection | 🧪 `[identity]` (JWT: HS256, RS256, ES256); `[bola]` learns which objects each user owns and flags access to other users' objects, enumeration and parameter pollution (log by default) |
-| Custom firewall rules (virtual patching, admin-only areas, tool blocking) | ✅ `[[rules]]` |
-| Rate limiting per route / IP / API key | ✅ `[[rate_limits]]`, 429 + Retry-After |
-| Business-operation protection (checkout, transfers, payment callbacks) | ✅ `[[operations]]`: budgets per account across IPs, allowed sources, replay and race protection on transaction ids |
-| Account takeover: distributed brute force, credential stuffing | ✅ `[[logins]]`: failures per account from any IP, failing accounts per IP |
-| Automatic escalating bans, honeypot traps | ✅ `[bans]`, `[traps]`, `/bans` admin API |
-| Web console: traffic over time, mitigations, top clients / paths / countries, security events with reasons, bot scores, bans, API inventory | 🧪 on the admin port (built into the binary), behind an `[admin]` token, CSRF and DNS-rebinding checks |
-| Deception: decoys in pages and robots.txt that only attackers touch | 🧪 `[deception]`: hidden link, fake internal endpoint and API key, honeypot field, `Disallow:` lines; a touch bans the IP and the account and challenges the subnet (a browser's touch for a page, which a third party can cause, is only logged) |
-| Blocks that give an attacker nothing to iterate on | 🧪 `[block_response]`: one uniform answer for every block, tarpit, fake success, shadow sandbox |
-| An agent's retry loop: rewriting a blocked payload until it passes | 🧪 `[waf.near_duplicate]`: still-suspicious variants blocked, five more banned; typing in a search box after a false positive never counts |
-| Exploit-success detection: the answer shows what the WAF missed | 🧪 `[exploit_detection]`: `/etc/passwd`, `id` / `uname` output, a page that suddenly lists the whole table, a first server error or a long delay, after a probe; the answer is replaced and the client banned |
-| Session-sequence scoring | 🧪 `[sessions]`: recon → probes → mutation → exploit in order, per IP and per account across addresses; the IP is banned and the account's token blocked everywhere |
-| HTTP protocol enforcement | ✅ methods, sizes, NUL bytes, restricted extensions |
-| Security headers, data-leak blocking on responses | ✅ `[response_headers]`, `[response_inspection]` |
-| Country access control | ✅ `[geo]` with an IP-to-country CSV |
-| Origin authentication (the app refuses traffic that went around the gateway) | ✅ `[origin_auth]` |
-| Keep your proxy: decisions for nginx `auth_request` / Envoy `ext_authz` | 🧪 `[authz]`: allow 200, challenge 401, block 403, nothing forwarded |
-| Operations: learned state across restarts, config reload, graceful shutdown | ✅ `[persistence]`, SIGHUP reload, connection draining |
-| Red-team harness: an adaptive attacker and AI-agent-like scenarios against a vulnerable shop | ✅ `tools/redteam` (CI, not gating) |
-| Proven on real production traffic | ⬜ **not yet.** Every number below comes from synthetic traffic or public payload lists. A shadow deployment guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#8-shadow-deployment-on-a-live-site-detect-mode-first) |
+| Requests | 14 357 |
+| Would have been stopped | 112 |
+| Correct | 107: one address requesting about 100 secret and credential files, a crawler probing agent files, the deployment's self-test |
+| **Wrong** | **5: a supplier's webhook and a mobile-app user** |
+| Mean decision time | 0.40 ms |
+| Upstream errors caused | 0 |
 
-🧪: built and tested (unit, end-to-end, red team), detect or log first; not yet measured on
-real traffic.
+The five wrong decisions all came from the behavioural engine, on clients that are not
+browsers. They are reproduced in tests and open. Until they are closed, the behavioural
+engine should not be enforced in front of an API that serves apps or webhooks. Every fault
+found on real traffic is listed, with its cause and status, in
+[docs/LIVE-FINDINGS.md](docs/LIVE-FINDINGS.md).
 
-The full feature list, compared against open-appsec and Imperva, is in
-[docs/FEATURES.md](docs/FEATURES.md).
+### Our own measurements
 
-## Measured results
+Evidence that the mechanisms work, not accuracy guarantees. All of it is graded by us.
 
 | Test | Result |
 |---|---|
-| Behavioural ML, 1 h simulated mixed traffic, including attacks and first-contact clients it never trained on | 0.44–0.54 % of legitimate requests stopped (0.03–0.06 % blocked, the rest delayed or challenged), 98.4–98.7 % of attack requests stopped |
-| WAF, PayloadsAllTheThings payload lists (4 437) vs 17 719 benign values (names, English words, user agents, code lines from docs) | 82.4 % of attacks blocked: traversal 99.9 %, SQLi 95 %, SSTI 94 %, file inclusion 66 %, XSS 58 %, NoSQL 58 %, command injection 55 % · **1** benign value blocked (a `curl … \| sh` command line) |
-| WAF hold-out lists never tuned on (SecLists / fuzzdb, 10 173 payloads) | 96.2 % blocked: command injection (commix) 99 %, XSS 89 %, file inclusion 84 %, SQLi 75 %. SQLi is the gap to close |
-| WAF on the OWASP CRS regression tests (3 730 attack requests) | **60.2 % blocked** (rules at paranoia level 1: 72.8 %; **80.2 %** with `[waf] paranoia = 2`, which blocks more code pasted into text fields), up from 11.8 %. RFI (27 %), RCE (41 %) and PHP (47 %) are the weakest classes; see [RESEARCH.md](docs/RESEARCH.md). These tests are now used for development, so they are no longer a hold-out |
-| Red team: an agent that reads robots.txt, links, comments and forms and solves proof-of-work, against a deliberately vulnerable shop (seeds 1–11, with normal customer traffic first) | from one address: banned before any vulnerability, in 11 of 11 runs, 0 of 6 found. From 256 rotating residential addresses: first bypass at request 33 → 58 (median) and 4.0 → 2.8 of 6 found with exploit-success detection and session scoring; a plain rotating attacker banned before its first bypass in 7 of 11 runs (0 before). Without the gateway: 6 of 6 in every run. See [FEATURES.md](docs/FEATURES.md) 3.7 |
-| Proof-of-work challenge in real Chromium | solved in 142 ms, clearance cookie set; curl without JS stays blocked |
-| Gateway throughput, full inspection | ~28 000 req/s, p99 ≈ 3.4 ms (4 vCPU shared with client and upstream) |
+| WAF, PayloadsAllTheThings lists (4 437 payloads) vs 17 719 benign values | 82.4 % blocked (traversal 99.9 %, SQLi 95 %, SSTI 94 %, file inclusion 66 %, XSS 58 %, NoSQL 58 %, command injection 55 %); 1 benign value blocked |
+| WAF, hold-out lists never tuned on (SecLists / fuzzdb, 10 173 payloads) | 96.2 % blocked (command injection 99 %, XSS 89 %, file inclusion 84 %, SQLi 75 %) |
+| WAF, OWASP CRS regression tests (3 730 attack requests) | 60.2 % blocked; rules at paranoia level 1: 72.8 %, and 80.2 % with `[waf] paranoia = 2`. Used for development, so not a hold-out |
+| Behavioural engine, 1 h of simulated mixed traffic | 0.44–0.54 % of legitimate requests stopped, 98.4–98.7 % of attack requests stopped. **The live results above show the simulator is too kind:** it has no sparse traffic and no non-browser clients |
+| Red team: an agent that reads pages and solves proof-of-work, against a deliberately vulnerable shop (11 seeds) | From one address: banned before any vulnerability in 11 of 11 runs. From 256 rotating addresses: 2.8 of 6 vulnerabilities still found on average |
+| Proof-of-work challenge in real Chromium | solved in 142 ms; curl without JavaScript stays blocked |
+| Throughput, full inspection | about 28 000 requests/s, p99 ≈ 3.4 ms (4 vCPU shared with client and upstream) |
 
-WAF figures are reproducible: `scripts/fetch_eval_data.sh` downloads the datasets at pinned
-commits (checksummed) and `scripts/eval_waf.sh` runs every evaluation. Earlier figures (92.5 %
-of attacks, 0 of 19 215 benign values) came from lists that were not recorded.
+The WAF figures are reproducible: `scripts/fetch_eval_data.sh` downloads the datasets at
+pinned commits and `scripts/eval_waf.sh` runs every evaluation.
 
-Treat these as evidence that the mechanisms work, not as real-world accuracy guarantees.
-Run detect mode on your own traffic before enforcing.
+## What it protects against
 
----
+Built and tested by us; the first two rows are also running live.
 
-## Quick start: gateway
+| Threat | How |
+|---|---|
+| Web attacks: SQL injection, XSS, path traversal, file inclusion, command and code injection, SSRF, Log4Shell, XXE, SSTI, NoSQL, prototype pollution, malicious uploads | **WAF.** Every value is decoded the way servers and browsers decode it, then scored per attack class. One weak signal ("O'Brien") stays low; attack-only combinations score high |
+| Bots, scraping, scanners, L7 floods | **Behavioural engine.** Streaming features per client, network, fingerprint and route; an explainable model you can retrain on your own logs; bot score 1–99 |
+| Account takeover: brute force, credential stuffing | `[[logins]]`: failures per account from any address, failing accounts per address |
+| Abuse of money paths: checkout, transfers, payment callbacks | `[[operations]]`: budgets per account across addresses, allowed sources, replay and race protection |
+| API abuse | API discovery and inventory, OpenAPI enforcement, verified users from JWTs, detection of access to other users' objects (BOLA), personal-data classification and masking |
+| Autonomous attack agents | Decoys only a page-reading agent touches, block answers that reveal nothing, near-duplicate payload detection, exploit-success detection on responses, session-sequence scoring |
+| Known bad sources | Automatic escalating bans, honeypot traps, CrowdSec, Suricata and Wazuh alerts enforced at the gateway |
+| Policy | Custom rules, rate limits, country access, protocol enforcement, security headers, data-leak blocking, origin authentication |
 
-With Docker (gateway in front of a demo app):
+It runs as a reverse proxy with native TLS, HTTP/2 and JA4 fingerprints, or as a decision
+endpoint for nginx `auth_request` and Envoy `ext_authz`. Operations: learned state kept
+across restarts, config reload without a restart, graceful shutdown,
+Prometheus metrics, a JSON decision log for your SIEM, a web console on the admin port.
+
+## What it does not do
+
+| | Why / what to use |
+|---|---|
+| Absorb volumetric network (L3/L4) floods | That needs bandwidth upstream: your provider, a CDN or a scrubbing service |
+| See an attack that is identical to a legitimate request | A logic flaw in the application looks like normal use. Operations budgets and BOLA detection narrow it; they do not close it |
+| Protect traffic that goes around it | Use `[origin_auth]` so the application refuses anything that did not pass the gateway |
+| Prove a mobile app is genuine by itself | That needs the app's cooperation (attestation or mutual TLS). The gateway can only use what the app sends |
+| Inspect packets or monitor hosts | Suricata and Wazuh do; the gateway enforces their alerts |
+| Run a global threat-intelligence network | It uses CrowdSec's |
+| CDN, caching, HTTP/3 | Put them in front of it |
+
+## Quick start
+
+It starts in `mode = "detect"`: it logs what it would do and blocks nothing.
+
+With Docker (the gateway in front of a demo application):
 
 ```bash
 docker compose -f deploy/docker/compose.yml up --build
-curl "http://localhost:8080/?id=1%27%20OR%201=1"    # logged as SQL injection (detect mode)
+curl "http://localhost:8080/?id=1%27%20OR%201=1"    # logged as SQL injection
 ```
 
 From source:
@@ -109,12 +121,22 @@ cp config/gateway.toml.example gateway.toml        # set `upstream = "http://127
 ./target/release/pattern-guard-gateway --config gateway.toml
 ```
 
-It starts in `mode = "detect"`. Watch `decisions.jsonl` and `http://127.0.0.1:9901/metrics`,
-add exclusions, then switch to `mode = "prevent"`. Full guide: [docs/GATEWAY.md](docs/GATEWAY.md).
-In front of a live site: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), section 8 (detect mode
-first, what to check, rollback, the weekly review).
+Then earn enforcement: read `decisions.jsonl` and `http://127.0.0.1:9901/metrics`, treat
+every would-be block of a real user as a fault to fix, and switch to `mode = "prevent"`
+only when a full week shows none. The procedure, the rollback and the weekly review are
+in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#8-shadow-deployment-on-a-live-site-detect-mode-first).
 
-## Quick start: library
+Test it on logs you already have:
+
+```bash
+./target/release/pattern-guard replay /var/log/nginx/access.log      # what each layer would stop
+./target/release/pattern-guard train -o model.toml labelled.jsonl    # retrain on your traffic
+```
+
+## As a library
+
+The behavioural engine and the WAF are plain Rust libraries with no async or network
+dependencies.
 
 ```rust
 use pattern_guard::{Decision, Event, Guard};
@@ -128,122 +150,41 @@ let status = handle(request);
 guard.observe_response(&event, status);
 ```
 
-Payload inspection on its own: the `pattern-guard-waf` crate (`Inspector::new().inspect(&request)`), also re-exported as `pattern_guard::waf`.
+Payload inspection on its own: the `pattern-guard-waf` crate
+(`Inspector::new().inspect(&request)`), also re-exported as `pattern_guard::waf`.
 
-## Test on your own logs
+## How we decide what to build
 
-```bash
-cargo build --release
-./target/release/pattern-guard replay /var/log/nginx/access.log      # nginx/Apache combined or JSONL
-./target/release/pattern-guard train -o model.toml labelled.jsonl    # train the ML on your traffic
-```
+- **Evidence before features.** A change needs a line in a live decision log, an
+  independent benchmark or a user's request behind it.
+- **A wrong block counts as much as a missed attack.** On a money path it is severity 1.
+- **"Verified" means checked outside this repository.** Our own tests are reported as
+  "tested by us".
+- **Detection changes are measured before and after**, and hold-out data is never tuned on.
 
-`replay` runs your traffic through the behavioural engine and the WAF and reports what
-each layer would stop, and the WAF's blocks by class and location: every one a real user
-made is a false positive to fix before you enforce.
-
----
-
-## How it works
-
-**WAF** ([crates/waf](crates/waf/src)). Each value (path, query, form, JSON keys and values, XML,
-cookies, user agent, referer, and every header for Log4Shell and Java payloads) is decoded the way servers
-and browsers would decode it: repeated URL-decoding, `%uXXXX`, HTML entities, JS escapes,
-SQL comments and Log4j lookups; base64, UTF-7 and look-alike brackets are tried too.
-It is then scored per attack class from about 110 weighted indicators, OWASP CRS word
-lists (OS files, shell commands, PHP functions, Java classes), a SQL tokenizer, a
-shell-command analyser that undoes shell evasions, and a URL analyser that sees through
-obfuscated IP addresses. Multipart bodies are parsed part by part: each field is
-inspected under its name and uploads are checked for web shells and disguised file
-names. One weak signal (the apostrophe
-in "O'Brien", a sentence starting with "rm -rf") stays low; attack-only combinations
-score high.
-
-**Behavioural ML** ([docs/ML.md](docs/ML.md)). Streaming, constant-memory features per
-client, network (/24, /56), client fingerprint and route. Routes learn baselines that an
-attack can't poison quickly. Route surges count only together with client evidence, so
-flash sales aren't punished. Scoring is an explainable logistic model stored as TOML,
-trainable on your own labelled logs, with mimicry augmentation so it learns behaviour
-rather than spoofable disguises.
-
-**Gateway** ([docs/GATEWAY.md](docs/GATEWAY.md)):
-- Fuses every layer into one decision, with the reasons in the log.
-- Proof-of-work challenge with an HMAC-signed, IP-bound clearance cookie.
-- CrowdSec bouncer, plus Suricata and Wazuh alert feeds.
-- Per-IP connection cap and slowloris timeouts.
-- Async decision log with EVE/ECS-style fields, Prometheus metrics (Grafana dashboard and alert rules in `deploy/`), API inventory, a local web UI on the admin port.
-
-**Against autonomous agents.** An agent explores everything, retries and follows a plan;
-each of these targets one of those habits. Decoys that only something reading the page
-source finds; block answers that don't tell it why, or whether, it was blocked;
-near-duplicates of a payload it already had blocked; the answer that shows its exploit
-worked, replaced before it sees it; and its session, scored as a sequence across the
-addresses it rotates through, as long as it keeps a token. What stays hard: a careful
-attacker that touches one or two objects slowly, and a bug the gateway can't see in the
-answer.
-
-## What it does not do
-
-| | Why / alternative |
-|---|---|
-| Absorb volumetric L3/L4 DDoS | Needs upstream bandwidth: use your ISP, CDN or cloud scrubbing |
-| Inspect raw packets itself | Suricata does; the gateway enforces Suricata's alerts |
-| Monitor hosts itself | Wazuh does; the gateway enforces Wazuh's alerts |
-| Run a global threat-intel network of its own | Uses CrowdSec's community network |
-| CDN / caching | Different product category |
-| HTTP/3, a CDN's edge | Put them in front of it. TLS with HTTP/2 and JA4 fingerprints are native (`[tls]`); WebSockets pass through with `[websocket]` (the handshake is judged, frames are not inspected) |
+The plan and the bar for 1.0 are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout
 
 ```
 crates/
-  engine/    pattern-guard          behavioural engine library
-             src/ml/                  streaming features, explainable model, built-in model
-             src/rules/               optional threshold rules
-             src/util/                route templating, decayed counters
-             src/{guard,config,event,logs}.rs
-  waf/       pattern-guard-waf      payload inspection: decode · indicators · lexicon (CRS lists)
-                                      · sql · shell · ssrf · multipart · inspect
+  waf/       pattern-guard-waf      payload inspection (library)
+  engine/    pattern-guard          behavioural engine (library)
+  gateway/   pattern-guard-gateway  the reverse proxy
   cli/       pattern-guard-cli      `pattern-guard` binary: replay · train · wrap
-  gateway/   pattern-guard-gateway  reverse proxy
-             src/proxy/               pipeline, verdict, client IP, forwarding, block answers,
-                                      responses, verify, decision log
-             src/policy/              custom rules, rate limits, business operations + logins,
-                                      bans + traps, deception, BOLA, near-duplicates, sessions,
-                                      protocol enforcement
-             src/hardening/           security headers, data-leak blocking, exploit-success
-                                      detection, decoys, data classification, origin auth
-             src/identity/            verified users from JWTs
-             src/tls/                 TLS termination, HTTP/2, JA4 fingerprints
-             src/geo.rs               IP → country lookup and country policy
-             src/challenge/           proof-of-work challenge (+ page.html)
-             src/intel/               reputation store, CrowdSec bouncer, Suricata/Wazuh feeds
-             src/observability/       metrics, JSON decision log, API inventory and discovery
-             src/{persistence,reload,shutdown}.rs   learned state, SIGHUP, draining
 tools/
-  eval/      pattern-guard-eval     simulator + realworld_eval, gen_traffic, waf_eval, crs_eval
-  redteam/   pattern-guard-redteam  adaptive attacker and agents vs a vulnerable demo shop
-config/      example configs (guard.toml, gateway.toml) and demo/ configs
-deploy/      Dockerfile companions (docker/gateway.toml, docker/compose.yml), systemd unit, Helm chart (helm/),
-             Grafana dashboard (grafana/), Prometheus scrape config and alert rules (prometheus/)
-ui/          the admin console (React; its build is committed in crates/gateway/src/admin/ui/dist)
-scripts/     fetch_eval_data.sh, eval_waf.sh, eval_gates.sh (CI gates), extract_crs_tests.py
-docs/        documentation
+  eval/      simulator and WAF evaluations
+  redteam/   adaptive attacker and agents against a vulnerable demo shop
+config/      example configs          deploy/   Docker, systemd, Helm, Grafana, Prometheus
+ui/          the admin console        docs/     documentation
 ```
 
-| Docs | |
-|---|---|
-| `docs/` | [index](docs/README.md) · [RESEARCH](docs/RESEARCH.md) · [GATEWAY](docs/GATEWAY.md) · [DEPLOYMENT](docs/DEPLOYMENT.md) · [OPERATIONS](docs/OPERATIONS.md) · [ARCHITECTURE](docs/ARCHITECTURE.md) · [ML](docs/ML.md) · [CONFIG](docs/CONFIG.md) · [USE-CASES](docs/USE-CASES.md) · [FEATURES](docs/FEATURES.md) · [ROADMAP (product plan)](docs/ROADMAP.md) |
+Documentation: [index](docs/README.md) · [gateway](docs/GATEWAY.md) ·
+[deployment](docs/DEPLOYMENT.md) · [operations](docs/OPERATIONS.md) ·
+[architecture](docs/ARCHITECTURE.md) · [behavioural model](docs/ML.md) ·
+[features and status](docs/FEATURES.md) · [live findings](docs/LIVE-FINDINGS.md) ·
+[roadmap](docs/ROADMAP.md) · [research](docs/RESEARCH.md) · [security policy](SECURITY.md)
 
-## Why this project
-
-Modern backends are protected mostly by rate limiters and static rules. Those fail when
-abuse stays under the limits, spreads across thousands of IPs, or mimics real browsers.
-Commercial edge networks solve this with behavioural ML, but there was no reusable,
-self-hosted equivalent in the Rust ecosystem.
-
-**There isn’t a general, reusable behavior-level guard in the Rust ecosystem yet. I built this as a small contribution, hoping it might help someone or spark further ideas. If even one person finds it useful, I’d consider that a success.**
-
-## License
+## Licence
 
 MIT OR Apache-2.0.
