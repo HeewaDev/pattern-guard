@@ -5,7 +5,13 @@
 //! (`docs/LIVE-FINDINGS.md`), to show the class of fault seen there, which `realworld_eval`
 //! (one busy site, mostly browsers) can't.
 //!
-//! `cargo run --release -p pattern-guard-eval --bin quiet_api_eval [-- --seed N] [--hours H] [--model M]`
+//! `cargo run --release -p pattern-guard-eval --bin quiet_api_eval [-- --seed N] [--hours H] [--model M] [--evidence-half X] [--undeclared]`
+//!
+//! The webhook routes are declared as called by other servers (`Event::server_to_server`,
+//! the gateway's `[clients]` with `kind = "server"`), as an operator would declare them;
+//! `--undeclared` leaves them unmarked. `--evidence-half X` sets `adaptive.evidence_half`
+//! (0: every pooled ratio at full weight). `--evidence-half 0 --undeclared` is the engine
+//! deployment A ran on its first day.
 //!
 //! By default seeds 1–5, 24 simulated hours each, the default engine config (deployment A's)
 //! with the built-in (or given) model. Each request is assessed when it arrives and its status
@@ -113,8 +119,18 @@ impl Outcome {
 }
 
 /// `dump`: print every wrongly stopped legitimate request.
-fn run(guard: &Guard, reqs: &[&Req], dump: bool) -> Outcome {
-    let events: Vec<_> = reqs.iter().map(|r| quiet_api::to_event(&r.rec)).collect();
+fn run(guard: &Guard, reqs: &[&Req], dump: bool, declared: bool) -> Outcome {
+    let events: Vec<_> = reqs
+        .iter()
+        .map(|r| {
+            let e = quiet_api::to_event(&r.rec);
+            if declared && r.client == Client::Webhook {
+                e.server_to_server()
+            } else {
+                e
+            }
+        })
+        .collect();
     // arrivals and answers in time order (an answer first at the same instant)
     let mut steps: Vec<(f64, bool, usize)> = Vec::with_capacity(2 * reqs.len());
     for (i, r) in reqs.iter().enumerate() {
@@ -378,8 +394,13 @@ fn main() {
     let hours: u32 = flag("--hours").map_or(24, |h| h.parse().expect("--hours H"));
     let model = flag("--model").map(|p| Model::load(p).unwrap());
     let dump = std::env::var_os("DUMP").is_some_and(|v| v == "1");
+    let declared = !args.iter().any(|a| a == "--undeclared");
+    let half = flag("--evidence-half").map(|h| h.parse::<f64>().expect("--evidence-half X"));
+    let config = half.map_or(String::new(), |h| {
+        format!("[guard.adaptive]\nevidence_half = {h}\n")
+    });
     let guard = || {
-        let g = Guard::from_toml_str("").unwrap();
+        let g = Guard::from_toml_str(&config).unwrap();
         match &model {
             Some(m) => g.with_model(m.clone()),
             None => g,
@@ -398,11 +419,11 @@ fn main() {
         if dump {
             println!("seed {seed}, legitimate traffic only: wrongly stopped requests");
         }
-        alone.push((seed, run(&guard(), &legit, dump)));
+        alone.push((seed, run(&guard(), &legit, dump, declared)));
         if dump {
             println!("seed {seed}, with the attacks: wrongly stopped requests");
         }
-        attacked.push((seed, run(&guard(), &all, dump)));
+        attacked.push((seed, run(&guard(), &all, dump, declared)));
     }
     table("Legitimate traffic only", &alone, false);
     table("With the attacks", &attacked, true);

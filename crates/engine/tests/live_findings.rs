@@ -110,7 +110,7 @@ fn check(g: &Guard, decisions: &[(&str, &Assessment)]) {
 /// traffic that the log, which leaves out allowed requests, doesn't show.
 ///
 /// Fixed in two steps. `adaptive.evidence_half` takes the weight off a pool of one request
-/// (0.937 to 0.825, still delayed). The rest is `cold_write`, and the fix for that is to
+/// (0.937 to 0.821, still delayed). The rest is `cold_write`, and the fix for that is to
 /// say what the route is: [`Event::server_to_server`], which the gateway sets from its
 /// route table.
 #[test]
@@ -180,7 +180,7 @@ fn a1(declared: bool) {
 ///
 /// Fixed by `adaptive.evidence_half` (default 10): the user agent's pool holds two or three
 /// requests, so its new-address share and failure ratio count for a fifth. The requests
-/// now score 0.417 (`Warn`, forwarded) and 0.158.
+/// now score 0.442 (`Warn`, forwarded) and 0.185.
 #[test]
 fn a2_mobile_app_new_user() {
     a2(&Guard::from_toml_str("").unwrap(), true);

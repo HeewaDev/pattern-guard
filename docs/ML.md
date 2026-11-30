@@ -103,18 +103,45 @@ model's mean is 0.04, and one failed answer makes its failure ratio 0.4. The fir
 deployment showed exactly that ([LIVE-FINDINGS.md](LIVE-FINDINGS.md), A-2: a mobile-app
 user challenged at 0.958 after a single 401).
 
-So the contribution of each pooled ratio, and of the products built on it, is multiplied
-by `n / (n + evidence_half)`, where `n` is the pool's recent size (decayed like the
-feature) and `adaptive.evidence_half` is 10 by default: half weight at ten requests, a
-tenth at one, practically full on busy traffic. The feature vector itself is unchanged,
-so training and serving see the same inputs; the rule belongs to the decision, like the
-shared-evidence cap above. `evidence_half = 0` turns it off.
+So the features pooled over a client key, and the one pooled over a network, are weighed
+by the size of their pool. A pool's contributions are added up. If the sum raises the
+risk, each is multiplied by `n / (n + evidence_half)`, where `n` is the pool's recent size
+(decayed like the features) and `adaptive.evidence_half` is 10 by default: half weight at
+ten requests, a tenth at one, practically full on busy traffic. If the sum lowers the risk,
+the pool is left as it is.
 
-Measured (`realworld_eval`, seed 7, tested by us only), off → 10: legitimate requests
-stopped 0.435 % → 0.436 % (blocked: 24 → 24 of 73 311), detection 98.64 % → 98.62 %, per
-attack type 93.50 % → 93.40 %, blocked or challenged 92.44 % → 92.53 %. The simulator's
-traffic is dense, so it barely notices; the live fault is what it fixes (0.958 → 0.417,
-forwarded).
+Two properties follow, and both were chosen after measuring the alternatives:
+
+- **No request scores higher than before.** Weighing every pooled feature down, rises and
+  falls alike, fixed the app fault but made undeclared webhooks worse (58.7 % → 100 % of
+  them stopped in `quiet_api_eval`): the falls it removed were what kept a known supplier
+  just under the threshold.
+- **A pool is weighed as a whole, never feature by feature.** One feature of a pool often
+  takes back what another adds (`client_route_share_x_new_share`, −7.4 log-odds for a pool
+  of one, against `client_new_actor_share`, +9.8). Weighing down only the rises turned a
+  fresh client key into a risk of 0.000: a gift to anyone who sends a new user agent with
+  every request.
+
+The feature vector itself is unchanged, so training and serving see the same inputs; the
+rule belongs to the decision, like the shared-evidence cap above. `evidence_half = 0` turns
+it off.
+
+Measured, tested by us only, old engine → now:
+
+| | old | now |
+|---|---|---|
+| `realworld_eval` (seed 7): legitimate requests stopped | 0.435 % | 0.428 % |
+| … of them blocked | 24 of 73 311 | 24 |
+| … detection | 98.64 % | 98.61 % |
+| … mean per attack type | 93.50 % | 93.30 % |
+| … blocked or challenged | 92.44 % | 92.35 % |
+| `quiet_api_eval` (seeds 1–5, section 5), webhook routes declared: legitimate requests stopped | 0.83 % | 0.09 % |
+| … webhooks | 58.7 % | 0 % |
+| … app | 0.45 % | 0.12 % |
+| … with attack traffic, all legitimate | 1.40 % | 0.54 % |
+| … attack requests stopped | 99.61 % | 99.58 % |
+| … webhooks when their routes are **not** declared | 58.7 % (8.2 % challenged) | 58.7 % (0.4 % challenged) |
+| live fault A-2, reproduced | 0.958, challenged | 0.442, forwarded |
 
 The actor's own ratios keep their full weight. Weighing them down as well ended every
 false block in the simulator (24 → 0) but let slow credential stuffing from many addresses
@@ -126,7 +153,8 @@ A webhook is a different case: its caller never reads before it writes, so `cold
 is true of every legitimate request (A-1). The engine can't know that from the traffic.
 The operator says it: a route declared as called by other servers
 (`Event::server_to_server()`; in the gateway, `[clients]` with `kind = "server"`) does
-not count `cold_write`. The same webhook then scores 0.097 instead of 0.825.
+not count `cold_write`. The same webhook then scores 0.095 instead of 0.821. A webhook
+route nobody declares is still delayed for the write: declare them.
 
 A lone first-contact write (a password manager's login on a quiet site) is now delayed
 rather than challenged; among many first contacts with the same client key it is still

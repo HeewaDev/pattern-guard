@@ -11,7 +11,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::ml::features::{FEATURE_NAMES, Features, N_FEATURES};
+use crate::ml::features::{FEATURE_NAMES, Features, N_FEATURES, POOLS};
 
 const BUILTIN: &str = include_str!("default_model.toml");
 
@@ -163,10 +163,18 @@ impl Model {
         (sigmoid(z), contrib)
     }
 
-    /// [`predict`](Self::predict) with thin evidence weighed down: the contribution of a
-    /// feature that rests on `support[i]` observations is multiplied by
-    /// `support / (support + half)`, so it counts for half at `half` observations, for
-    /// nothing at none, and in full on busy traffic. `half <= 0` is `predict`.
+    /// [`predict`](Self::predict) with thin evidence weighed down. The features pooled
+    /// over a client key or a network ([`POOLS`]) are taken together: when their
+    /// contributions add up to a rise in risk, each is multiplied by `n / (n + half)`, `n`
+    /// being the pool's size (`support`), so the pool counts for half at `half` requests,
+    /// for almost nothing at one, and in full on busy traffic. When they add up to a fall,
+    /// they are left as they are. `half <= 0` is `predict`.
+    ///
+    /// Two things follow. The risk is never higher than `predict`'s: no deployment is made
+    /// stricter by it. And a pool is never weighed feature by feature: one feature of a pool
+    /// often takes back what another adds, and weighing down only the rises would turn a
+    /// fresh client key into a large fall, a gift to anyone sending a new user agent with
+    /// every request.
     ///
     /// This is a rule of the decision, not of the features: the vector is unchanged, so
     /// training and serving still see the same inputs.
@@ -176,18 +184,19 @@ impl Model {
         support: &Features,
         half: f64,
     ) -> (f64, Features) {
-        let mut contrib = [0.0; N_FEATURES];
-        let mut z = self.bias;
-        for i in 0..N_FEATURES {
-            let s = support[i].max(0.0);
-            let w = if half > 0.0 && s.is_finite() {
-                s / (s + half)
-            } else {
-                1.0
-            };
-            contrib[i] = w * self.weights[i] * (x[i] - self.mean[i]) / self.scale[i];
-            z += contrib[i];
+        let (_, mut contrib) = self.predict(x);
+        if half > 0.0 {
+            for pool in POOLS {
+                let n = support[pool[0]].max(0.0);
+                let rise: f64 = pool.iter().map(|&i| contrib[i]).sum();
+                if n.is_finite() && rise > 0.0 {
+                    for &i in pool {
+                        contrib[i] *= n / (n + half);
+                    }
+                }
+            }
         }
+        let z = self.bias + contrib.iter().sum::<f64>();
         (sigmoid(z), contrib)
     }
 
@@ -353,34 +362,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thin_support_weighs_a_feature_down() {
+    fn a_thin_pool_cannot_raise_the_risk_much_and_never_lowers_it() {
+        use crate::ml::features::CLIENT_POOL;
         let m = Model::builtin();
-        let i = FEATURE_NAMES
-            .iter()
-            .position(|n| *n == "client_new_actor_share")
-            .unwrap();
+        let idx = |n: &str| FEATURE_NAMES.iter().position(|f| *f == n).unwrap();
+        let (new_share, route_share, both) = (
+            idx("client_new_actor_share"),
+            idx("client_route_share"),
+            idx("client_route_share_x_new_share"),
+        );
+        // a client key seen once: its one request is from a new address, on one route
         let mut x = m.mean;
-        x[i] = 1.0; // every recent request of this client key came from a new address
-        let full = [f64::INFINITY; N_FEATURES];
+        (x[new_share], x[route_share], x[both]) = (1.0, 1.0, 1.0);
         let (p_full, c_full) = m.predict(&x);
-        // no rule (half = 0), or a feature that isn't a pooled ratio: `predict`
-        assert_eq!(m.predict_supported(&x, &full, 0.0), (p_full, c_full));
-        assert_eq!(m.predict_supported(&x, &full, 10.0), (p_full, c_full));
-        let mut sup = full;
-        for (n, weight) in [(0.0, 0.0), (1.0, 1.0 / 11.0), (10.0, 0.5), (990.0, 0.99)] {
-            sup[i] = n;
-            let (p, c) = m.predict_supported(&x, &sup, 10.0);
-            assert!((c[i] - weight * c_full[i]).abs() < 1e-12, "support {n}");
-            assert!(p <= p_full);
-            // the other features are untouched
-            assert!((0..N_FEATURES).all(|j| j == i || c[j] == c_full[j]));
-        }
-        // a pool of one request: the risk falls, and by exactly the weight taken away
-        sup[i] = 1.0;
-        let (p, _) = m.predict_supported(&x, &sup, 10.0);
-        assert!(p < p_full);
+        let rise: f64 = CLIENT_POOL.iter().map(|&i| c_full[i]).sum();
+        assert!(c_full[new_share] > 5.0 && c_full[both] < -5.0 && rise > 0.0);
+
+        let mut sup = [f64::INFINITY; N_FEATURES];
+        // no rule (half = 0), or nothing pooled: `predict`
+        assert_eq!(m.predict_supported(&x, &sup, 0.0), (p_full, c_full));
+        assert_eq!(m.predict_supported(&x, &sup, 10.0), (p_full, c_full));
         let logit = |p: f64| (p / (1.0 - p)).ln();
-        assert!((logit(p_full) - logit(p) - c_full[i] * 10.0 / 11.0).abs() < 1e-9);
+        for (n, weight) in [(0.0, 0.0), (1.0, 1.0 / 11.0), (10.0, 0.5), (990.0, 0.99)] {
+            CLIENT_POOL.iter().for_each(|&i| sup[i] = n);
+            let (p, c) = m.predict_supported(&x, &sup, 10.0);
+            // the pool as a whole is weighed: the fall inside it too, so its sum keeps its sign
+            for &i in &CLIENT_POOL {
+                assert!((c[i] - weight * c_full[i]).abs() < 1e-12, "pool of {n}");
+            }
+            assert!((logit(p_full) - logit(p) - (1.0 - weight) * rise).abs() < 1e-9);
+            assert!(p <= p_full && logit(p) >= logit(p_full) - rise - 1e-9);
+            assert!((0..N_FEATURES).all(|j| CLIENT_POOL.contains(&j) || c[j] == c_full[j]));
+        }
+
+        // a pool that lowers the risk (a known client key, nothing new, no failures) is
+        // left alone however small it is
+        let mut x = m.mean;
+        (x[new_share], x[both]) = (0.0, 0.0);
+        x[idx("client_fail_ratio")] = 0.0;
+        let (p_full, c_full) = m.predict(&x);
+        assert!(CLIENT_POOL.iter().map(|&i| c_full[i]).sum::<f64>() < 0.0);
+        CLIENT_POOL.iter().for_each(|&i| sup[i] = 1.0);
+        assert_eq!(m.predict_supported(&x, &sup, 10.0), (p_full, c_full));
     }
 
     #[test]

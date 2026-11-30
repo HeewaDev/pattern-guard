@@ -96,7 +96,7 @@ kind = "app"
 
 On a `server` route the behavioural engine also stops counting a write before any read
 (`cold_write`): a webhook's caller never reads first, so there the signal is true of every
-legitimate request. Live finding A-1: a supplier's first webhook scored 0.83 and was
+legitimate request. Live finding A-1: a supplier's first webhook scored 0.82 and was
 delayed; declared, it scores 0.10. Nothing else changes on the route: the WAF, rules, rate
 limits, bans and the engine's other signals apply as everywhere.
 

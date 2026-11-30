@@ -59,21 +59,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behavioural engine: routes that other servers call** (`Event::server_to_server()`). A
   webhook's or a payment callback's caller never reads a page first, so on a route marked
   this way a write before any read (`cold_write`) is not counted; everything else is judged
-  as usual. Live finding A-1: a supplier's first webhook scored 0.937, 0.825 after
-  `evidence_half`, and 0.097 (allowed) once the route is declared
+  as usual. Live finding A-1: a supplier's first webhook scored 0.937, 0.821 after
+  `evidence_half`, and 0.095 (allowed) once the route is declared
   (`crates/engine/tests/live_findings.rs`). `Event` gains the public field
   `server_to_server`: code that builds an `Event` as a struct literal must add it;
   `Event::new` is unchanged.
 - **Behavioural engine: thin evidence counts for little** (`[guard.adaptive] evidence_half`,
-  default 10). The contribution of a ratio pooled over a client key (fingerprint or user
-  agent) or a network is multiplied by `n / (n + evidence_half)`, `n` being the pool's
-  recent size. On a quiet site such a pool is often one request, and the engine read a
+  default 10). The features pooled over a client key (fingerprint or user agent) or a
+  network are taken together: when they add up to a rise in risk, their contributions are
+  multiplied by `n / (n + evidence_half)`, `n` being the pool's recent size; when they add
+  up to a fall they are left alone. So no request scores higher than before. On a quiet site such a pool is often one request, and the engine read a
   new-address share of 1.0 or a failure ratio of 0.4 as it would on busy traffic: live
-  finding A-2, a mobile-app user challenged at 0.958 after one 401, now 0.417 and
+  finding A-2, a mobile-app user challenged at 0.958 after one 401, now 0.442 and
   forwarded (`crates/engine/tests/live_findings.rs`). The feature vector and the model are
   unchanged. `realworld_eval` (seed 7), before → after: legitimate requests stopped
-  0.435 % → 0.436 % (24 → 24 blocked), detection 98.64 % → 98.62 %, per attack type
-  93.50 % → 93.40 %. **Behaviour change:** a lone first-contact write on a quiet site (a
+  0.435 % → 0.428 % (24 → 24 blocked), detection 98.64 % → 98.61 %, per attack type
+  93.50 % → 93.30 %. `quiet_api_eval` (seeds 1–5), with the webhook routes declared: legitimate
+  requests stopped 0.83 % → 0.09 % (webhooks 58.7 % → 0, app 0.45 % → 0.12 %), attack requests
+  stopped 99.61 % → 99.58 %. **Behaviour change:** a lone first-contact write on a quiet site (a
   password manager's login) is delayed, not challenged; among many first contacts with the
   same client key it is still challenged. `evidence_half = 0` restores the old weighting.
 - **README** rewritten around what the product is for and how far it can be trusted: three

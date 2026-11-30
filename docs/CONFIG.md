@@ -76,7 +76,7 @@ Each rule's risk is 0 up to its limit and rises linearly to 1 at 2× the limit.
 | `max_fingerprints` | int | 50000 | Client fingerprints / user agents tracked (LRU). |
 | `max_subnets` | int | 50000 | Networks tracked (LRU). |
 | `probe_paths` | [string] | `[]` | Extra path substrings treated as scanner probes (case-insensitive). |
-| `evidence_half` | f64 | 10 | A ratio pooled over a client key or a network counts for half when its pool holds this many recent requests, and for `n / (n + evidence_half)` in general. 0: always in full. See [ML.md](ML.md#thin-evidence-counts-for-little). Not changed by a reload. |
+| `evidence_half` | f64 | 10 | The features pooled over a client key or a network, when together they raise the risk, count for half when the pool holds this many recent requests, and for `n / (n + evidence_half)` in general. 0: always in full. See [ML.md](ML.md#thin-evidence-counts-for-little). Not changed by a reload. |
 
 ## Per-actor overrides
 

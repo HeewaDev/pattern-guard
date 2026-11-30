@@ -37,6 +37,17 @@ use crate::util::stats::{Decay, GapStats, RecentIds, TopCounts, smoothed_ratio};
 pub const N_FEATURES: usize = 28;
 pub type Features = [f64; N_FEATURES];
 
+/// The features pooled over a client key (fingerprint, else user agent), and the one
+/// pooled over a network: what [`FeatureEngine::observe`] reports a pool size for. The
+/// features of a pool are weighed together
+/// ([`Model::predict_supported`](super::model::Model::predict_supported)), because some only
+/// make sense together (`client_route_share_x_new_share` takes back most of what
+/// `client_new_actor_share` adds).
+pub const CLIENT_POOL: [usize; 8] = [15, 16, 17, 20, 21, 22, 24, 25];
+pub const SUBNET_POOL: [usize; 1] = [13];
+/// Every pool, for the model.
+pub const POOLS: [&[usize]; 2] = [&CLIENT_POOL, &SUBNET_POOL];
+
 /// Names of the model inputs, in vector order.
 pub const FEATURE_NAMES: [&str; N_FEATURES] = [
     "actor_burst",
@@ -526,10 +537,11 @@ impl FeatureEngine {
     }
 
     /// [`observe_request`](Self::observe_request), with each feature's support: how many
-    /// observations (decayed, like the feature) its value rests on. A ratio or a share
-    /// pooled over a client key or a network has the pool's size, a product has its pooled
-    /// factor's, and every other feature has `f64::INFINITY`. On a quiet site a pool of one
-    /// request gives a new-address share of 1.0, which says nothing about that client;
+    /// requests (decayed, like the feature) its value rests on. The features of
+    /// [`CLIENT_POOL`] have the recent number of requests with this client key, the one of
+    /// [`SUBNET_POOL`] the network's recent answers, and every other feature has
+    /// `f64::INFINITY`. On a quiet site a pool of one request gives a new-address share of
+    /// 1.0, which says nothing about that client;
     /// [`Model::predict_supported`](super::model::Model::predict_supported) weighs it
     /// accordingly.
     ///
@@ -634,9 +646,9 @@ impl FeatureEngine {
             f[16] = (c.new_actors.get(now, TAU_CLIENT) / cv).min(1.0);
             f[17] = (c.routes.get(p.route, now, TAU_CLIENT) / cv).min(1.0);
             f[18] = c.seq.get(now, TAU_OBJECTS) / (c.id_reqs.get(now, TAU_OBJECTS) + 2.0);
-            sup[15] = c.responses.get(now, TAU_OUTCOME);
-            sup[16] = cv;
-            sup[17] = cv;
+            for i in CLIENT_POOL {
+                sup[i] = cv;
+            }
         }
 
         // ---- route baseline ----
@@ -688,12 +700,6 @@ impl FeatureEngine {
         f[23] = fail_surge * f[3];
         f[24] = fail_surge * f[15];
         f[25] = f[17] * f[16];
-        // a product rests on what its pooled factor rests on
-        sup[20] = sup[17];
-        sup[21] = sup[17];
-        sup[22] = sup[16];
-        sup[24] = sup[15];
-        sup[25] = sup[16];
         (f, sup)
     }
 
@@ -775,38 +781,40 @@ mod tests {
 
     #[test]
     fn support_is_the_size_of_the_pool() {
+        // the pools are these features, by name
+        let names = |pool: &[usize]| pool.iter().map(|&i| FEATURE_NAMES[i]).collect::<Vec<_>>();
+        assert_eq!(
+            names(&CLIENT_POOL),
+            [
+                "client_fail_ratio",
+                "client_new_actor_share",
+                "client_route_share",
+                "surge_x_client_route_share",
+                "new_actor_surge_x_client_route_share",
+                "new_actor_surge_x_client_new_share",
+                "fail_surge_x_client_fail_ratio",
+                "client_route_share_x_new_share",
+            ]
+        );
+        assert_eq!(names(&SUBNET_POOL), ["subnet_fail_ratio"]);
+
         let mut fe = FeatureEngine::new(AdaptiveConfig::default(), None);
-        // the only request of this client key and network: every pooled ratio rests on it
+        // the only request of this client key: the whole pool rests on it
         let p = ev("ip:192.0.2.1", "POST", "/hook", 0.0);
         let (f, sup) = fe.observe(&p, 0.0);
         assert_eq!(f[idx("client_new_actor_share")], 1.0);
-        for name in [
-            "client_new_actor_share",
-            "client_route_share",
-            "client_route_share_x_new_share",
-            "new_actor_surge_x_client_new_share",
-            "surge_x_client_route_share",
-        ] {
-            assert_eq!(sup[idx(name)], 1.0, "{name}");
-        }
-        // no answer yet
-        assert_eq!(sup[idx("client_fail_ratio")], 0.0);
-        assert_eq!(sup[idx("fail_surge_x_client_fail_ratio")], 0.0);
+        assert!(CLIENT_POOL.iter().all(|&i| sup[i] == 1.0), "{sup:?}");
+        // the network has no answer yet
+        assert_eq!(sup[SUBNET_POOL[0]], 0.0);
         // the actor's own evidence and plain counts are not pooled
-        for name in [
-            "actor_fail_ratio",
-            "actor_route_share",
-            "cold_write",
-            "actor_burst",
-        ] {
-            assert_eq!(sup[idx(name)], f64::INFINITY, "{name}");
-        }
+        let pooled = |i: usize| CLIENT_POOL.contains(&i) || SUBNET_POOL.contains(&i);
+        assert!((0..N_FEATURES).all(|i| pooled(i) || sup[i] == f64::INFINITY));
         fe.observe_response(&p, 200, 0.0);
         // 49 more addresses with the same client key, within a second
         let mut sup = sup;
         for i in 1..50 {
             let p = ev(
-                &format!("ip:198.51.{}.7", i),
+                &format!("ip:198.51.{i}.7"),
                 "POST",
                 "/hook",
                 0.01 * i as f64,
@@ -814,8 +822,7 @@ mod tests {
             sup = fe.observe(&p, 0.01 * i as f64).1;
             fe.observe_response(&p, 200, 0.01 * i as f64);
         }
-        assert!((sup[idx("client_new_actor_share")] - 50.0).abs() < 0.2);
-        assert!((sup[idx("client_fail_ratio")] - 49.0).abs() < 0.2);
+        assert!(CLIENT_POOL.iter().all(|&i| (sup[i] - 50.0).abs() < 0.2));
         // `observe_request` is the same vector
         let p = ev("ip:192.0.2.9", "GET", "/x", 1.0);
         let mut twin = FeatureEngine::new(AdaptiveConfig::default(), None);
