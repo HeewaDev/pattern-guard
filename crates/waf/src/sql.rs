@@ -506,8 +506,10 @@ impl Sql {
         // a quote breaks out of a string context into SQL
         // (backticks are Markdown inline code far more often than MySQL identifiers)
         let mut string_breakout = false;
+        let mut quoted = false;
         for q in ['\'', '"'] {
             if let Some(i) = value.find(q) {
+                quoted = true;
                 let after = &value[i + q.len_utf8()..];
                 let t = self.tokenize(after);
                 let quote = Quote {
@@ -520,7 +522,12 @@ impl Sql {
                 }
             }
         }
-        if string_breakout || self.glued_logic.is_match(value) {
+        let glued = || {
+            quoted
+                && (value.contains("or") || value.contains("and"))
+                && self.glued_logic.is_match(value)
+        };
+        if string_breakout || glued() {
             push("sql_string_breakout", 7.0);
         }
         // a value starting with an operator or `)` continues a numeric context:
@@ -530,7 +537,9 @@ impl Sql {
         } else if self.column_breakout.is_match(&comments_as_spaces(value)) {
             // `1/**/or/**/hidden=1` reads like `1 or hidden=1`
             push("sql_column_breakout", 7.0);
-        } else if self.logic_breakout.is_match(value) {
+        } else if value.trim_start().starts_with(['o', 'a', 'x', '|', '&'])
+            && self.logic_breakout.is_match(value)
+        {
             // the number left out: `and 7639=(`, `or 1='`
             push("sql_numeric_breakout", 7.0);
         }

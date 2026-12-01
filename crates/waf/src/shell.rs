@@ -256,21 +256,87 @@ impl Shell {
     /// whether a word names a sensitive file through wildcards or classes
     /// (`/etc/pa[s]swd`, `/e*c/pa*wd`).
     fn normalize(&self, v: &str) -> (String, HashSet<String>, bool) {
-        let v = self.ansi_string.replace_all(v, "$1");
+        // what the value holds decides which passes run (most values hold none of it)
+        let (mut special, mut wildcard) = (false, false);
+        for &b in v.as_bytes() {
+            special |= SPECIAL[usize::from(b)];
+            wildcard |= WILDCARD[usize::from(b)];
+        }
+        let dollar = special && v.contains('$');
+        let v = if dollar {
+            self.ansi_string.replace_all(v, "$1")
+        } else {
+            v.into()
+        };
         let v = self.substitute(&v);
-        let v = self.ifs.replace_all(&v, " ");
+        // what a variable or alias put in is marked with quotes
+        special |= matches!(v, std::borrow::Cow::Owned(_));
+        let v = if dollar {
+            self.ifs.replace_all(&v, " ")
+        } else {
+            v
+        };
         // words as typed (parentheses kept: `pi<()ng`, `c$()at`)
-        let words = || v.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&'));
-        let mut obfuscated: HashSet<String> =
-            words().filter_map(|w| self.obfuscated_command(w)).collect();
-        let glob_file = words().any(|w| {
-            glob_path(w).is_some_and(|p| {
-                p.question
-                    .is_none_or(|stem| !SENSITIVE_FILES.contains(&stem))
-                    && SENSITIVE_FILES.iter().any(|f| p.matches(f))
-            })
-        });
+        let mut obfuscated = HashSet::new();
+        let mut glob_file = false;
+        if special || wildcard {
+            // padding repeats words: each distinct one is looked at once
+            let mut seen: [&str; 8] = [""; 8];
+            let mut n = 0;
+            let mut seen_many: HashSet<&str> = HashSet::new();
+            // only the words around a special or wildcard byte, found from that byte
+            let bytes = v.as_bytes();
+            let sep = |c: &u8| c.is_ascii_whitespace() || matches!(c, b';' | b'|' | b'&');
+            let mut i = 0;
+            while i < bytes.len() {
+                let c = usize::from(bytes[i]);
+                if !(SPECIAL[c] || WILDCARD[c]) {
+                    i += 1;
+                    continue;
+                }
+                let start = bytes[..i].iter().rposition(sep).map_or(0, |p| p + 1);
+                let end = bytes[i..]
+                    .iter()
+                    .position(sep)
+                    .map_or(bytes.len(), |p| i + p);
+                i = end + 1;
+                // separators are ASCII, so both ends are character boundaries
+                let w = &v[start..end];
+                let b = w.as_bytes();
+                let has_special = b.iter().any(|&c| SPECIAL[usize::from(c)]);
+                let path = wildcard && b.first() == Some(&b'/');
+                if !(has_special || path) {
+                    continue;
+                }
+                // the first few words in an array, more in a set (no allocation or hashing
+                // for the usual one or two)
+                let new = !seen[..n].contains(&w)
+                    && if n < seen.len() {
+                        seen[n] = w;
+                        n += 1;
+                        true
+                    } else {
+                        seen_many.insert(w)
+                    };
+                if !new {
+                    continue;
+                }
+                if has_special {
+                    obfuscated.extend(self.obfuscated_command(w));
+                }
+                glob_file |= path
+                    && glob_path(w).is_some_and(|p| {
+                        p.question
+                            .is_none_or(|stem| !SENSITIVE_FILES.contains(&stem))
+                            && SENSITIVE_FILES.iter().any(|f| p.matches(f))
+                    });
+            }
+        }
         let s = self.strip(&v);
+        // a brace expansion needs `{`, `,` and `}`
+        if !(s.contains('{') && s.contains(',')) {
+            return (s, obfuscated, glob_file);
+        }
         let s = self.brace.replace_all(&s, |c: &regex::Captures| {
             let (prefix, suffix) = (&c[1], &c[3]);
             let words: Vec<String> = c[2]
@@ -295,13 +361,21 @@ impl Shell {
     /// `v` with what a shell removes before it runs a word: quotes, backslashes, `^`,
     /// empty expansions, unset variables glued to a word, and `[x]` classes.
     fn strip(&self, v: &str) -> String {
-        let s: String = v
+        let mut s: String = v
             .chars()
             .filter(|c| !matches!(c, '\\' | '\'' | '"' | '^'))
             .collect();
-        let s = self.empty_expansion.replace_all(&s, "");
-        let s = self.unset_variable.replace_all(&s, "$1");
-        self.class.replace_all(&s, "$1").into_owned()
+        // (one-character searches: `contains` with one `char` is a fast byte search)
+        if s.contains('$') || s.contains('`') || s.contains("<(") || s.contains(">(") {
+            s = self.empty_expansion.replace_all(&s, "").into_owned();
+        }
+        if s.contains('$') {
+            s = self.unset_variable.replace_all(&s, "$1").into_owned();
+        }
+        if s.contains('[') {
+            s = self.class.replace_all(&s, "$1").into_owned();
+        }
+        s
     }
 
     /// Variables and aliases set in the value, put where the value uses them:
@@ -309,7 +383,8 @@ impl Shell {
     /// `alias a=curl&a x` → `… &''curl'' x`. The empty quotes around what was put in
     /// mark the words built so, as obfuscated ([`Self::obfuscated_command`]).
     fn substitute<'a>(&self, v: &'a str) -> std::borrow::Cow<'a, str> {
-        if !v.contains('=') {
+        // nothing to put in without an assignment and a use (`$x` or an alias)
+        if !v.contains('=') || !(v.contains('$') || v.contains("alias")) {
             return v.into();
         }
         let mut vars: Vec<(String, String)> = Vec::new();
@@ -359,27 +434,32 @@ impl Shell {
             word.trim_matches('`')
         };
         let b = w.as_bytes();
-        if !w.contains(['\'', '"', '\\', '^', '$', '`', '<', '>', '[']) {
+        // a command name is letters, digits and `._/+-`; anything else must be something
+        // the shell removes, or the word can't become one (most random text stops here)
+        if b.len() > 128 || !b.iter().all(|&c| NAME_OR_REMOVED[usize::from(c)]) {
+            return None;
+        }
+        if !b.iter().any(|&c| SPECIAL[usize::from(c)]) {
             return None;
         }
         let alnum = |i: usize| b.get(i).is_some_and(u8::is_ascii_alphanumeric);
         let between = |c: u8| (1..b.len()).any(|i| b[i] == c && alnum(i - 1) && alnum(i + 1));
         let quoted_part = || {
-            let quotes: Vec<usize> = (0..b.len())
-                .filter(|&i| matches!(b[i], b'\'' | b'"'))
-                .collect();
-            match quotes[..] {
-                [] => false,
+            let is_quote = |i: &usize| matches!(b[*i], b'\'' | b'"');
+            let (Some(q), Some(last)) = ((0..b.len()).find(is_quote), (0..b.len()).rfind(is_quote))
+            else {
+                return false;
+            };
+            if q == last {
                 // `c'at`, not a contraction (`i'd`, `don't`, `we're`) nor a quote that
                 // opens a string (`"echo hi"` is split into `"echo` and `hi"`)
-                [q] => {
-                    q > 0
-                        && alnum(q - 1)
-                        && alnum(q + 1)
-                        && !matches!(&w[q + 1..], "s" | "t" | "d" | "ll" | "re" | "ve" | "m")
-                }
+                q > 0
+                    && alnum(q - 1)
+                    && alnum(q + 1)
+                    && !matches!(&w[q + 1..], "s" | "t" | "d" | "ll" | "re" | "ve" | "m")
+            } else {
                 // `'wh'oami`, `"w"get`: a quoted part with more of the name glued after it
-                [.., last] => alnum(last + 1),
+                alnum(last + 1)
             }
         };
         let evasive = w.contains("''")
@@ -479,6 +559,8 @@ impl Shell {
         let mut commands = 0;
         let mut shell_like = 0;
         let mut rest = norm.as_str();
+        // a redirection glued to a word (`cat<<<id`) is split off it only when there is one
+        let redirections = norm.contains('<') || norm.contains('>');
         let mut first = true;
         loop {
             let (segment, next) = match rest.find(SEPARATORS) {
@@ -501,12 +583,12 @@ impl Shell {
                 .step_by(2)
                 .enumerate()
                 .filter_map(|(k, s)| {
-                    self.command(s)
+                    self.command(s, redirections)
                         .filter(|c| c.globbed || (k == 0 && substituted))
                 })
                 .map(|c| (c, false));
             for (c, at_value_start) in self
-                .command(segment)
+                .command(segment, redirections)
                 .map(|c| (c, first))
                 .into_iter()
                 .chain(in_backticks)
@@ -601,7 +683,7 @@ impl Shell {
     /// The command a shell segment starts with: its name, whether its arguments look
     /// like a shell's (flags, paths, variables, redirections), whether it has no
     /// arguments at all, and whether wildcards hide the command or a sensitive file.
-    fn command(&self, segment: &str) -> Option<Command> {
+    fn command(&self, segment: &str, redirections: bool) -> Option<Command> {
         // SQLite's shell runs the rest of a `.shell` or `.system` line as a command
         // (`1;\n.shell nc -e sh …` through a query that reaches the sqlite3 tool)
         let t = segment.trim_start();
@@ -609,12 +691,12 @@ impl Shell {
             .strip_prefix(".shell ")
             .or_else(|| t.strip_prefix(".system "))
         {
-            if let Some(mut inner) = self.command_word(rest) {
+            if let Some(mut inner) = self.command_word(rest, redirections) {
                 inner.wrapped = true;
                 return Some(inner);
             }
         }
-        let c = self.command_word(segment)?;
+        let c = self.command_word(segment, redirections)?;
         if !WRAPPERS.contains(&c.name.as_str()) || c.bare {
             return Some(c);
         }
@@ -640,7 +722,7 @@ impl Shell {
             }
             rest.remove(0);
         }
-        match self.command_word(&rest.join(" ")) {
+        match self.command_word(&rest.join(" "), redirections) {
             Some(mut inner) => {
                 inner.wrapped = true;
                 inner.wrapper = Some(c.name);
@@ -651,9 +733,21 @@ impl Shell {
         }
     }
 
-    fn command_word(&self, segment: &str) -> Option<Command> {
-        let words = shell_words(segment);
-        let mut words = words.into_iter().peekable();
+    fn command_word(&self, segment: &str, redirections: bool) -> Option<Command> {
+        if redirections {
+            self.command_in(segment, shell_words(segment))
+        } else {
+            self.command_in(segment, plain_words(segment))
+        }
+    }
+
+    /// [`Self::command_word`] over the segment's `words`.
+    fn command_in<'a>(
+        &self,
+        segment: &'a str,
+        words: impl Iterator<Item = &'a str>,
+    ) -> Option<Command> {
+        let mut words = words.peekable();
         // skip `!`, variable assignments (a=b cmd) and redirections before the command
         while let Some(w) = words.peek() {
             if *w == "!" || (w.contains('=') && !w.starts_with('=')) || w.starts_with('>') {
@@ -768,6 +862,26 @@ impl Shell {
     }
 }
 
+/// Bytes a shell removes or expands inside a word (quotes, escapes, expansions, classes).
+const SPECIAL: [bool; 256] = byte_set(b"'\"\\^$`<>[");
+
+/// Bytes of a wildcard.
+const WILDCARD: [bool; 256] = byte_set(b"?*[");
+
+/// Bytes of a (lower-cased) command name, and those `strip` may remove around it.
+const NAME_OR_REMOVED: [bool; 256] =
+    byte_set(b"abcdefghijklmnopqrstuvwxyz0123456789_./+-'\"\\^$`<>(){}[]@*");
+
+const fn byte_set(bytes: &[u8]) -> [bool; 256] {
+    let mut set = [false; 256];
+    let mut i = 0;
+    while i < bytes.len() {
+        set[bytes[i] as usize] = true;
+        i += 1;
+    }
+    set
+}
+
 /// A Windows program's name without its extension (`certutil.exe` → `certutil`).
 fn executable(name: &str) -> &str {
     [".exe", ".com"]
@@ -796,25 +910,29 @@ fn replace_command_word(s: &str, name: &str, with: &str) -> String {
     out
 }
 
-/// The words of a shell segment as a shell splits them: a redirection glued to a word
-/// starts a word of its own (`cat<<<id` is `cat <<<id`, `cat</etc/passwd` is
-/// `cat </etc/passwd`), and a word starting with `#` after the command starts a comment
-/// (`sh #` runs `sh`).
-fn shell_words(segment: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    for w in segment.split_whitespace() {
-        if w.starts_with('#') && !out.is_empty() {
-            break;
+/// The words of a shell segment, up to a word starting with `#` after the first (a
+/// comment: `sh #` runs `sh`).
+fn plain_words(segment: &str) -> impl Iterator<Item = &str> {
+    let mut first = true;
+    segment.split_whitespace().take_while(move |w| {
+        let comment = !first && w.starts_with('#');
+        first = false;
+        !comment
+    })
+}
+
+/// [`plain_words`] as a shell splits them when the value holds `<` or `>`: a redirection
+/// glued to a word starts a word of its own (`cat<<<id` is `cat <<<id`,
+/// `cat</etc/passwd` is `cat </etc/passwd`).
+fn shell_words(segment: &str) -> impl Iterator<Item = &str> {
+    plain_words(segment).flat_map(|w| {
+        match w.find(['<', '>']).filter(|&i| i > 0) {
+            Some(i) => [Some(&w[..i]), Some(&w[i..])],
+            None => [Some(w), None],
         }
-        match w.find(['<', '>']) {
-            Some(i) if i > 0 => {
-                out.push(&w[..i]);
-                out.push(&w[i..]);
-            }
-            _ => out.push(w),
-        }
-    }
-    out
+        .into_iter()
+        .flatten()
+    })
 }
 
 /// One element of a wildcard pattern.

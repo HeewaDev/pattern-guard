@@ -43,12 +43,12 @@ pub(crate) fn values<'a>(doc: &'a str, mut f: impl FnMut(&'a str, &'a str)) {
         } else if rest.starts_with("<?") {
             past("?>", 2)
         } else if rest.starts_with("<!") {
-            // a DOCTYPE, with its internal subset if it has one
-            match (rest.find('['), rest.find('>')) {
-                (Some(open), Some(gt)) if open < gt => past("]>", open),
-                (_, Some(gt)) => Some(lt + gt + 1),
-                _ => None,
-            }
+            // a DOCTYPE, with its internal subset if it has one (`[` looked for only up to
+            // the first `>`, so many `<!x>` cost one pass, not one pass each)
+            rest.find('>').and_then(|gt| match rest[..gt].find('[') {
+                Some(open) => past("]>", open),
+                None => Some(lt + gt + 1),
+            })
         } else if rest.starts_with("</") {
             past(">", 2)
         } else {
@@ -175,5 +175,8 @@ mod tests {
         // stray characters inside a tag don't stop the walk or loop
         assert_eq!(all("<a = \"x\">t</a>"), pairs(&[("", "x"), ("a", "t")]));
         assert_eq!(all("<a ==>t</a>").last(), pairs(&[("a", "t")]).last());
+        // declarations without a subset are skipped one after another
+        let doc = format!("{}<a>t</a>", "<!x>".repeat(16 * 1024));
+        assert_eq!(all(&doc), pairs(&[("a", "t")]));
     }
 }
