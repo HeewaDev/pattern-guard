@@ -48,7 +48,10 @@ tar -xzf "$tarball" -C "$GOFTW_DIR" ftw
 FTW="$GOFTW_DIR/ftw"
 
 # --- build ----------------------------------------------------------------------------------
-cargo build -q --release -p pattern-guard-gateway -p pattern-guard-eval --bin crs_eval
+# (two commands: with `--bin crs_eval` in one, cargo builds only that binary and the gateway
+# would be whatever was built last)
+cargo build -q --release -p pattern-guard-gateway
+cargo build -q --release -p pattern-guard-eval --bin crs_eval
 GATEWAY="$ROOT/target/release/pattern-guard-gateway"
 
 # --- run directory: the configs, the overrides, the include list --------------------------
