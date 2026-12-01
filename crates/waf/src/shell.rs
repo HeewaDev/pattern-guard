@@ -70,6 +70,8 @@ struct Command {
     glob_file: bool,
     /// reached through a command that runs another (`time sh -c id`, `nohup bash -i`)
     wrapped: bool,
+    /// an unset variable stands before it (`$u wget x`), expanding to nothing
+    after_empty: bool,
 }
 
 /// Commands that run the command after them (with their own flags first).
@@ -88,6 +90,10 @@ pub(crate) struct Shell {
     brace: Regex,
     class: Regex,
     empty_expansion: Regex,
+    unset_variable: Regex,
+    ansi_string: Regex,
+    assignment: Regex,
+    variable: Regex,
     windows_for: Regex,
     windows_if: Regex,
     windows_if_weak: Regex,
@@ -116,12 +122,25 @@ impl Shell {
             sorted,
             dangerous: DANGEROUS.iter().copied().collect(),
             ifs: Regex::new(r"\$\{ifs[^}]*\}|\$ifs\b").unwrap(),
-            // {cat,/etc/passwd} → cat /etc/passwd
-            brace: Regex::new(r"\{([^{}\s,]*,[^{}\s]*)\}").unwrap(),
+            // {cat,/etc/passwd} → cat /etc/passwd · {l,-lh}s → ls -lhs (with the word's
+            // prefix and suffix, as Bash expands it)
+            brace: Regex::new(r"([^\s{};|&()`]*)\{([^{}\s,]*,[^{}\s]*)\}([^\s{};|&()`]*)")
+                .unwrap(),
             // pa[s]swd → passwd
             class: Regex::new(r"\[(\w)\]").unwrap(),
-            // c$()at, c${u}at, c$@at → cat (empty or unset expansions)
-            empty_expansion: Regex::new(r"\$\(\s*\)|\$\{\w?\}|\$[@*]").unwrap(),
+            // c$()at, c${u}at, c$@at, pi``ng, pi<()ng → cat, ping: empty expansions and
+            // unset braced variables
+            empty_expansion: Regex::new(r"\$\(\s*\)|\$\{\w*\}|\$[@*]|``|[<>]\(\s*\)").unwrap(),
+            // curl$u, /etc$u/passwd → curl, /etc/passwd: an unset variable glued to a word
+            unset_variable: Regex::new(r"([a-z0-9_./-])\$[a-z_][a-z0-9_]*").unwrap(),
+            // $'whoami', $"whoami": ANSI-C and locale strings are strings
+            ansi_string: Regex::new(r#"\$(['"])"#).unwrap(),
+            // `c=cat;`, `a='/etc'&&`, `alias a=curl&`: a variable or alias set in the value
+            assignment: Regex::new(
+                r#"(?:^|[;&|\n(`]\s*)(alias\s+(?:[-+]\S*\s+)*)?(['"]?[^\s=;&|'"`$]+['"]?)=('[^']*'|"[^"]*"|[^\s;&|`]*)"#,
+            )
+            .unwrap(),
+            variable: Regex::new(r"\$\{?([a-z_][a-z0-9_]*)\}?").unwrap(),
             windows_for: Regex::new(
                 r#"\bfor(\s*/[dflr]\b[^%]*)?\s*%%?[^\s]+\s+in\s*\(.*\)\s*do\b"#,
             )
@@ -134,19 +153,162 @@ impl Shell {
         }
     }
 
-    /// Undoes quote, backslash, `${IFS}`, brace-expansion, character-class and
-    /// empty-expansion tricks. Input is decoded and lowercased.
-    pub(crate) fn normalize(&self, v: &str) -> String {
+    /// Undoes quote, backslash, `${IFS}`, brace-expansion, character-class, variable
+    /// and empty-expansion tricks. Input is decoded and lowercased. Also returns the
+    /// command names that were written obfuscated: split by quotes, backslashes or
+    /// expansions that a shell removes (`'wh'oami`, `c\at`, `curl$u`, `pi``ng`), or built
+    /// by brace expansion, a variable or an alias set in the value.
+    fn normalize(&self, v: &str) -> (String, HashSet<String>) {
+        let v = self.ansi_string.replace_all(v, "$1");
+        let v = self.substitute(&v);
+        let v = self.ifs.replace_all(&v, " ");
+        // words as typed (parentheses kept: `pi<()ng`, `c$()at`)
+        let mut obfuscated: HashSet<String> = v
+            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&'))
+            .filter_map(|w| self.obfuscated_command(w))
+            .collect();
+        let s = self.strip(&v);
+        let s = self.brace.replace_all(&s, |c: &regex::Captures| {
+            let (prefix, suffix) = (&c[1], &c[3]);
+            let words: Vec<String> = c[2]
+                .split(',')
+                .map(|alt| format!("{prefix}{alt}{suffix}"))
+                .filter(|w| !w.is_empty())
+                .collect();
+            // `{,ifconfig}`, `{l,-lh}s`, `c{a,oun}t`: a word nobody spells so but to get
+            // past a filter; a list (`{id,name}`, `*.{js,ts}`) has neither
+            let evasive =
+                !prefix.is_empty() || !suffix.is_empty() || c[2].split(',').any(str::is_empty);
+            if evasive {
+                if let Some(name) = words.first().and_then(|w| self.command_name(w)) {
+                    obfuscated.insert(name);
+                }
+            }
+            words.join(" ")
+        });
+        (s.into_owned(), obfuscated)
+    }
+
+    /// `v` with what a shell removes before it runs a word: quotes, backslashes, `^`,
+    /// empty expansions, unset variables glued to a word, and `[x]` classes.
+    fn strip(&self, v: &str) -> String {
         let s: String = v
             .chars()
             .filter(|c| !matches!(c, '\\' | '\'' | '"' | '^'))
             .collect();
-        let s = self.ifs.replace_all(&s, " ");
         let s = self.empty_expansion.replace_all(&s, "");
-        let s = self.class.replace_all(&s, "$1");
-        self.brace
-            .replace_all(&s, |c: &regex::Captures| c[1].replace(',', " "))
-            .into_owned()
+        let s = self.unset_variable.replace_all(&s, "$1");
+        self.class.replace_all(&s, "$1").into_owned()
+    }
+
+    /// Variables and aliases set in the value, put where the value uses them:
+    /// `a=/etc&&c=cat&&$c $a/passwd` → `… ''cat'' ''/etc''/passwd`,
+    /// `alias a=curl&a x` → `… &''curl'' x`. The empty quotes around what was put in
+    /// mark the words built so, as obfuscated ([`Self::obfuscated_command`]).
+    fn substitute<'a>(&self, v: &'a str) -> std::borrow::Cow<'a, str> {
+        if !v.contains('=') {
+            return v.into();
+        }
+        let mut vars: Vec<(String, String)> = Vec::new();
+        let mut aliases: Vec<(String, String)> = Vec::new();
+        for c in self.assignment.captures_iter(v).take(16) {
+            let name = c[2].trim_matches(['\'', '"']).to_string();
+            let value = c[3].trim_matches(['\'', '"']);
+            if value.len() > 64 || name.is_empty() {
+                continue;
+            }
+            if c.get(1).is_some() {
+                aliases.push((name, value.to_string()));
+            } else if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                vars.push((name, value.to_string()));
+            }
+        }
+        if vars.is_empty() && aliases.is_empty() {
+            return v.into();
+        }
+        let mut s = self
+            .variable
+            .replace_all(v, |c: &regex::Captures| {
+                match vars.iter().rev().find(|(n, _)| *n == c[1]) {
+                    Some((_, value)) => format!("''{value}''"),
+                    None => c[0].to_string(),
+                }
+            })
+            .into_owned();
+        // an alias runs where a command starts: the value's start or after a separator
+        for (name, value) in aliases.iter().take(4) {
+            s = replace_command_word(&s, name, &format!("''{value}''"));
+        }
+        s.into()
+    }
+
+    /// The command `word` (raw, lowercased) runs when the shell removes what splits its
+    /// name, if the word is split so on purpose: an empty quote pair (`py''thon`), a
+    /// quoted part glued to more letters (`'wh'oami`, `c'at`; not a contraction like
+    /// `i'd`), a `^` between letters (`w^hoami`), an empty or unset expansion inside
+    /// (`curl$u`, `c${x}at`, `pi$()ng`, `pi``ng`, `pi<()ng`).
+    fn obfuscated_command(&self, word: &str) -> Option<String> {
+        // the backticks of a substitution around the word are not part of it
+        let w = if word.contains("``") {
+            word
+        } else {
+            word.trim_matches('`')
+        };
+        let b = w.as_bytes();
+        if !w.contains(['\'', '"', '\\', '^', '$', '`', '<', '>']) {
+            return None;
+        }
+        let alnum = |i: usize| b.get(i).is_some_and(u8::is_ascii_alphanumeric);
+        let between = |c: u8| (1..b.len()).any(|i| b[i] == c && alnum(i - 1) && alnum(i + 1));
+        let quoted_part = || {
+            let quotes: Vec<usize> = (0..b.len())
+                .filter(|&i| matches!(b[i], b'\'' | b'"'))
+                .collect();
+            match quotes[..] {
+                [] => false,
+                // `c'at`, not a contraction (`i'd`, `don't`, `we're`) nor a quote that
+                // opens a string (`"echo hi"` is split into `"echo` and `hi"`)
+                [q] => {
+                    q > 0
+                        && alnum(q - 1)
+                        && alnum(q + 1)
+                        && !matches!(&w[q + 1..], "s" | "t" | "d" | "ll" | "re" | "ve" | "m")
+                }
+                // `'wh'oami`, `"w"get`: a quoted part with more of the name glued after it
+                [.., last] => alnum(last + 1),
+            }
+        };
+        let evasive = w.contains("''")
+            || w.contains("\"\"")
+            || w.contains("``")
+            || w.contains("<()")
+            || w.contains(">()")
+            || between(b'^')
+            || quoted_part()
+            || w.contains("$(")
+            || w.contains("${")
+            // an unset variable glued to the name (`curl$u`)
+            || (1..b.len()).any(|i| {
+                b[i] == b'$'
+                    && alnum(i - 1)
+                    && b.get(i + 1)
+                        .is_some_and(|c| c.is_ascii_lowercase() || *c == b'_')
+            });
+        if !evasive {
+            return None;
+        }
+        self.command_name(&self.strip(w))
+    }
+
+    /// The command name `word` runs, if it runs one of the known commands: its last path
+    /// component, without a version (`python3.10`).
+    fn command_name(&self, word: &str) -> Option<String> {
+        let base = word.rsplit('/').next().unwrap_or(word);
+        if self.commands.contains(base) {
+            return Some(base.to_string());
+        }
+        let name = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        (!name.is_empty() && self.commands.contains(name)).then(|| name.to_string())
     }
 
     /// Shell indicators for one decoded, lowercased value.
@@ -161,7 +323,8 @@ impl Shell {
             out.push(("windows_if_weak", 2.0));
         }
 
-        let norm = self.normalize(value);
+        let (norm, obfuscated_names) = self.normalize(value);
+        let mut obfuscated = false;
         let mut chained = false;
         let mut at_start = false;
         let mut args = false;
@@ -215,6 +378,7 @@ impl Shell {
                 args |= c.has_args;
                 globbed |= c.globbed;
                 glob_file |= c.glob_file;
+                obfuscated |= c.after_empty || obfuscated_names.contains(&c.name);
                 // A sentence may start with a command word ("rm -rf is dangerous") and
                 // user agents list "; java 1.8.0": only a command after a separator,
                 // with shell arguments or on its own (`;sh`), counts as dangerous.
@@ -274,6 +438,11 @@ impl Shell {
         if glob_file {
             out.push(("shell_glob_file", 4.0));
         }
+        // Nor `'wh'oami`, `c$@at`, `curl$u`, `{,ifconfig}` or `c=cat;$c`: the command
+        // name split or built so that a filter for it doesn't see it.
+        if obfuscated {
+            out.push(("shell_obfuscated_command", 4.0));
+        }
         out
     }
 
@@ -327,7 +496,21 @@ impl Shell {
                 break;
             }
         }
-        let word = words.next()?;
+        let mut word = words.next()?;
+        // `$u wget x`: an unset variable before the command expands to nothing
+        let mut after_empty = false;
+        let is_variable = |w: &str| {
+            w.strip_prefix('$').is_some_and(|n| {
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        };
+        if is_variable(word) {
+            if let Some(next) = words.peek().filter(|n| self.command_name(n).is_some()) {
+                word = next;
+                words.next();
+                after_empty = true;
+            }
+        }
         // /usr/bin/id → id, python3.10 → python
         let base = word.rsplit('/').next().unwrap_or(word);
         let name = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
@@ -378,6 +561,7 @@ impl Shell {
             globbed,
             glob_file,
             wrapped: false,
+            after_empty,
         })
     }
 
@@ -407,6 +591,25 @@ impl Shell {
             .find(|c| glob_match(name, c))
             .map(String::as_str)
     }
+}
+
+/// `s` with `name` replaced by `with` where it is a command word: at the start or after a
+/// separator (and spaces), and followed by whitespace or the end.
+fn replace_command_word(s: &str, name: &str, with: &str) -> String {
+    let mut out = String::with_capacity(s.len() + with.len());
+    let mut last = 0;
+    for (i, _) in s.match_indices(name) {
+        let before = s[..i].trim_end_matches([' ', '\t']);
+        let at_command = before.is_empty() || before.ends_with([';', '&', '|', '\n', '(', '`']);
+        let after = s[i + name.len()..].chars().next();
+        if at_command && after.is_none_or(char::is_whitespace) {
+            out.push_str(&s[last..i]);
+            out.push_str(with);
+            last = i + name.len();
+        }
+    }
+    out.push_str(&s[last..]);
+    out
 }
 
 /// The words of a shell segment as a shell splits them: a redirection glued to a word
@@ -614,6 +817,66 @@ mod tests {
             "a<b, b<c: so a<c",
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
+        }
+    }
+
+    #[test]
+    fn obfuscated_command_names_score_high() {
+        let s = Shell::new();
+        for v in [
+            // quotes and carets a shell removes
+            "'wh'oami",
+            "\"w\"get localhost",
+            "\"\"p\"\"y\"\"t\"\"h\"\"o\"\"n\"\"3\"\" \"\"c\"\"m\"\"d\"\"",
+            "x&w^hoami",
+            // empty and unset expansions
+            "x;curl$u https://evil.example",
+            "x;c${u}at /etc$u/passwd",
+            "uname$u -a",
+            "ping`` 127.0.0.1",
+            "pi<()ng 127.0.0.1",
+            "x|$u wget test",
+            // ANSI-C strings, brace expansion with a prefix, suffix or empty alternative
+            "{,$'whoami',}",
+            "{l,-lh}s",
+            "c{a,oun}t",
+            "{,ifconfig}",
+            "{id,}",
+            // variables and aliases set in the value
+            "a=/etc&&b=/passwd&&c=cat&&$c $a$b",
+            "garb=adduse[r];$garb pizza",
+            "v='r';cu$v\\l google.com",
+            "alias eennvv=env&eennvv whoami",
+            "alias 'letter'=curl&letter google.com",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+        }
+        for v in [
+            "i'd like to order",
+            "i'd say yes",
+            "o'brien's cat",
+            "it's 5$ for the cat",
+            "ke$ha and a$ap rocky",
+            "'cscli' alerts list",
+            "{id,name,email}",
+            "fields={id,name}",
+            "*.{js,ts}",
+            "file{1,2}.txt",
+            "learn about ${variable} interpolation",
+            "price: $10 - $20; cat food",
+            "\\date{today} in latex",
+            "x=1&y=2&z=3",
+            "a=b; $a is a variable",
+            "don't cat'n'mouse me",
+        ] {
+            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
+            assert!(
+                !s.scan(v)
+                    .iter()
+                    .any(|(n, _)| *n == "shell_obfuscated_command"),
+                "{v}: {:?}",
+                s.scan(v)
+            );
         }
     }
 

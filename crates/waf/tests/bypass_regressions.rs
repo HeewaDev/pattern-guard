@@ -1303,7 +1303,9 @@ fn strict_indicators_need_paranoia_2() {
         "$__['o'](5)",
         "[php]phpinfo();[/php]",
         "${cmd}",
-        "{l,-lh}s",
+        // a brace list (`{l,-lh}s`, which builds `ls -lhs`, blocks at level 1 as an
+        // obfuscated command)
+        "{id,name}",
         "x onabcdefgh=1",
         "window.location",
         "COALESCE(",
