@@ -110,6 +110,17 @@ const ATTACKS: &[(&str, &str)] = &[
     // NoSQL
     ("nosql", "[$ne]"),
     ("nosql", "{\"$where\": \"sleep(5000)\"}"),
+    // CRLF: response splitting, header injection
+    ("crlf", "/%0d%0aSet-Cookie:%20sid=attacker"),
+    (
+        "crlf",
+        "en%0D%0AContent-Length:%200%0D%0A%0D%0AHTTP/1.1%20200%20OK",
+    ),
+    ("crlf", "/home%0D%0ALocation:%20https://evil.example/"),
+    // mail: SMTP / IMAP commands, mail headers
+    ("mail", "%0D%0ARCPT%20TO:%3Cvictim@example.com%3E"),
+    ("mail", "INBOX\r\nA2 FETCH 1:* (BODY[])"),
+    ("mail", "victim@example.com\nBcc: list@example.net"),
 ];
 
 const BENIGN: &[&str] = &[
@@ -180,6 +191,12 @@ const BENIGN: &[&str] = &[
     "rm -f /tmp/*.log",
     "Glob patterns like /usr/*/bin or src/**/*.rs are expanded by the shell",
     "/build/*\n*.log\n/**/node_modules",
+    // e-mails and notes with line breaks (headers, commands and labels in them)
+    "Hi Anna,\r\n\r\nThanks for the data.\r\nTo: the team\r\nFrom: Bob <bob@example.com>\r\n\r\nBest regards,\r\nBob",
+    "---------- Forwarded message ---------\nFrom: Alice <alice@example.com>\nSubject: Re: invoice\nTo: Bob <bob@example.com>\n\nThe invoice is attached.",
+    "Event: summer party\nLocation: Main hall\nData: see the list",
+    "The response was:\nHTTP/1.1 302 Found\nLocation: /login",
+    "STOP\nQUIT\nHELP",
 ];
 
 #[test]

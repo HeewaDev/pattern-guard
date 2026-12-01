@@ -11,6 +11,7 @@
 //! Suggested thresholds: log ≥ 4, block ≥ 7.
 
 mod body;
+mod crlf;
 mod decode;
 mod exclusion;
 mod indicators;

@@ -21,11 +21,17 @@ pub enum AttackClass {
     SessionFixation,
     MaliciousUpload,
     ProtocolViolation,
+    /// A line break followed by an HTTP header or status line: response splitting and
+    /// header injection (`crlf.rs`).
+    CrlfInjection,
+    /// A line break followed by SMTP, IMAP or POP3 commands, or by mail headers
+    /// (`crlf.rs`).
+    MailInjection,
 }
 
 impl AttackClass {
     /// Every class.
-    pub const ALL: [AttackClass; 17] = [
+    pub const ALL: [AttackClass; 19] = [
         AttackClass::SqlInjection,
         AttackClass::CrossSiteScripting,
         AttackClass::PathTraversal,
@@ -43,6 +49,8 @@ impl AttackClass {
         AttackClass::SessionFixation,
         AttackClass::MaliciousUpload,
         AttackClass::ProtocolViolation,
+        AttackClass::CrlfInjection,
+        AttackClass::MailInjection,
     ];
 
     /// The class named `name` ([`as_str`](Self::as_str)).
@@ -69,6 +77,8 @@ impl AttackClass {
             AttackClass::SessionFixation => "session_fixation",
             AttackClass::MaliciousUpload => "malicious_upload",
             AttackClass::ProtocolViolation => "protocol_violation",
+            AttackClass::CrlfInjection => "crlf_injection",
+            AttackClass::MailInjection => "mail_injection",
         }
     }
 }

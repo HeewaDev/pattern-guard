@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use regex::{Regex, RegexSet, RegexSetBuilder};
 
 use crate::body;
+use crate::crlf::Crlf;
 use crate::decode::{
     base64_variants, decode, decode_keep_case, fold_html_lookalikes, fold_path_lookalikes,
     percent_decode, utf7_decode,
@@ -283,6 +284,7 @@ pub struct Inspector {
     shell: Shell,
     sql: Sql,
     ssrf: Ssrf,
+    crlf: Crlf,
     /// Findings below this score are dropped.
     pub min_score: f64,
     /// Longest value inspected, in bytes as received (invalid UTF-8 or UTF-16 that
@@ -344,6 +346,7 @@ impl Inspector {
             shell: Shell::new(),
             sql: Sql::new(),
             ssrf: Ssrf::new(),
+            crlf: Crlf::new(),
             comments: Regex::new(r"(?s)/\*.*?\*/").unwrap(),
             // a language tag alone in a User-Agent comment: `(Linux; U; Android 4.4.2; id; …)`
             // (never after `$`: `$(id)` is command substitution)
@@ -655,6 +658,14 @@ impl Inspector {
                 }
                 if line {
                     add(CommandInjection, "shell_command_line_strict", 1.0);
+                }
+            }
+            // Line breaks that start protocol lines: response splitting, mail commands
+            // (base64 decodings keep their line breaks).
+            let decodings = variants[n_plain..].iter().map(|v| (v.as_str(), true));
+            for (v, base64) in std::iter::once((kept_case.as_str(), false)).chain(decodings) {
+                for (class, name, w) in self.crlf.scan(location, v, base64) {
+                    add(class, name, w);
                 }
             }
             // URLs and host names: SSRF targets and remote file inclusion.
@@ -1322,7 +1333,9 @@ impl Inspector {
 impl Inspector {
     /// One JSON key or string value, inspected once per request (see `Scan::json_clean`).
     fn scan_json_string(&self, scan: &Scan, location: &str, s: &str, out: &mut Vec<Finding>) {
-        let h = self.hasher.hash_one(s);
+        // keys and values are told apart: a line break is read differently in a key
+        // (one line) than in a value (free text), see `crlf.rs`
+        let h = self.hasher.hash_one((location.ends_with("-key"), s));
         if scan.json_clean.borrow().contains(&h) {
             return;
         }
@@ -1890,6 +1903,74 @@ mod tests {
         assert!(run(None));
         assert!(run(Some("http://attacker.example.net/x")));
         assert!(!run(Some("https://shop.example.com/cart")));
+    }
+
+    /// Lines appended to a one-line value (response splitting, mail commands) block
+    /// wherever the value sits, also base64-encoded; messages with line breaks don't.
+    #[test]
+    fn crlf_and_mail_injection_through_a_request() {
+        let w = Inspector::new();
+        let top = |path: &str, ct: Option<&str>, body: &[u8]| {
+            w.inspect(&HttpRequest {
+                path_and_query: path,
+                headers: &[],
+                content_type: ct,
+                body,
+            })
+            .top()
+            .map(|f| (f.class.as_str(), f.score))
+        };
+        for (path, ct, body, class) in [
+            (
+                "/%0d%0aSet-Cookie:sid=attacker",
+                None,
+                &b""[..],
+                "crlf_injection",
+            ),
+            ("/a%E5%98%8DSet-Cookie:sid=1", None, b"", "crlf_injection"),
+            (
+                "/r?next=/home%0D%0ALocation:%20//evil.example",
+                None,
+                b"",
+                "crlf_injection",
+            ),
+            // base64 of "\r\nV1 CAPABILITY\r\nV2 FETCH 1:*"
+            (
+                "/?box=DQpWMSBDQVBBQklMSVRZDQpWMiBGRVRDSCAxOio",
+                None,
+                b"",
+                "mail_injection",
+            ),
+            (
+                "/contact",
+                Some("application/x-www-form-urlencoded"),
+                b"email=a%40example.com%0D%0ARCPT+TO%3A%3Cvictim%40example.net%3E&msg=hi",
+                "mail_injection",
+            ),
+            (
+                "/contact",
+                Some("application/json"),
+                br#"{"subject": "Hello\nBcc: list@example.net"}"#,
+                "mail_injection",
+            ),
+        ] {
+            let found = top(path, ct, body);
+            assert!(
+                found.is_some_and(|(c, s)| c == class && s >= 7.0),
+                "{path} {found:?}"
+            );
+        }
+        let message = br#"{"message": "Hi Anna,\r\n\r\nThanks for the data.\r\nTo: the team\r\nFrom: Bob <bob@example.com>\r\n\r\nBest regards,\r\nBob", "address": "Bob Smith\n12 High Street\nLondon"}"#;
+        let found = top("/contact", Some("application/json"), message);
+        assert!(found.is_none_or(|(_, s)| s < 7.0), "{found:?}");
+        // a line break in a JSON key is one line: read strictly even when the same text
+        // was already inspected clean as a value
+        let body = br#"{"a": "x\nLocation: /evil", "x\nLocation: /evil": 1}"#;
+        let found = top("/api", Some("application/json"), body);
+        assert!(
+            found.is_some_and(|(c, s)| c == "crlf_injection" && s >= 7.0),
+            "{found:?}"
+        );
     }
 
     #[test]
