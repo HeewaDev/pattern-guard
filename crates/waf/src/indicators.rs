@@ -556,6 +556,15 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             r"/dev/(tcp|udp)/|>\s*/dev/null|\bnc\s+-[elvnp]",
         ),
         i(CommandInjection, "ifs_evasion", 5.0, r"\$\{?ifs\}?"),
+        // `() { :; }; …`: a value that starts as a Bash function definition, the shape an
+        // environment variable takes to run code in Bash before 4.3 (Shellshock). CGI
+        // passes every header to the program as a variable, so it counts in every header.
+        i(
+            CommandInjection,
+            "shellshock_function",
+            7.0,
+            r"^\s*\(\s*\)\s*\{",
+        ),
         // ---- server-side request forgery ----
         i(
             Ssrf,

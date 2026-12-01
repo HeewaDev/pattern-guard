@@ -343,9 +343,14 @@ impl Inspector {
                 .collect(),
             meta: ind.iter().map(|i| (i.class, i.name, i.weight)).collect(),
             paranoia: ind.iter().map(|i| i.paranoia).collect(),
+            // safe in any header: no header value legitimately holds them (and a CGI
+            // program gets every header as an environment variable, for Shellshock)
             jndi_only: ind
                 .iter()
-                .map(|i| matches!(i.class, JndiInjection | JavaInjection))
+                .map(|i| {
+                    matches!(i.class, JndiInjection | JavaInjection)
+                        || i.name == "shellshock_function"
+                })
                 .collect(),
             lexicons: Lexicons::new(),
             shell: Shell::new(),
@@ -2514,5 +2519,31 @@ mod tests {
             body: b"",
         });
         assert!(r.findings.is_empty());
+        // except Shellshock: a CGI program gets every header as a variable
+        let headers = vec![(
+            "X-Anything".to_string(),
+            "() { :; }; /bin/cat /etc/passwd".to_string(),
+        )];
+        let r = w.inspect(&HttpRequest {
+            path_and_query: "/cgi-bin/status",
+            headers: &headers,
+            content_type: None,
+            body: b"",
+        });
+        let top = r.top().expect("a finding");
+        assert!(top.score >= 7.0, "{:?}", r.findings);
+        assert_eq!(top.location, "header:x-anything");
+        // a header that merely holds parentheses and braces is not one
+        let headers = vec![(
+            "X-Note".to_string(),
+            "f() { return 1 } and (x) {y}".to_string(),
+        )];
+        let r = w.inspect(&HttpRequest {
+            path_and_query: "/",
+            headers: &headers,
+            content_type: None,
+            body: b"",
+        });
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
     }
 }
