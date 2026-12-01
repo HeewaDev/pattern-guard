@@ -241,13 +241,15 @@ impl<S> ClientStream<S> {
     }
 
     /// What a flush or shutdown polled: it moves no bytes of its own, so it never stops
-    /// the clock; waiting, see [`Self::wait`].
+    /// the clock, and never starts it either (a clock only a write can stop, started by
+    /// a flush that then completes, would still be running at the next stalled write,
+    /// however much later). While a write is waiting it is held to the same deadline.
     fn flushed(
         &mut self,
         cx: &mut Context<'_>,
         polled: Poll<io::Result<()>>,
     ) -> Poll<io::Result<()>> {
-        if polled.is_ready() {
+        if polled.is_ready() || !self.waiting {
             return polled;
         }
         self.wait(cx)
