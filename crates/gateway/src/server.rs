@@ -1,7 +1,9 @@
 //! Connection-level protection: the accept loop for the protected listener (per-IP
-//! connection cap with trusted proxies exempt, header-read timeout against slowloris,
-//! write timeout against slow readers ([`ClientStream`]), one task per connection,
-//! stopped by the graceful shutdown in `shutdown.rs`), the
+//! connection cap with trusted proxies exempt, kept by a WebSocket tunnel for its life,
+//! header-read timeout against slowloris, with `[tls]` also on the handshake and the
+//! start of the first request, HTTP/2 keep-alive pings, write timeout against slow
+//! readers ([`ClientStream`]), one task per connection, stopped by the graceful shutdown
+//! in `shutdown.rs`), the
 //! in-flight request cap per resolved client IP, and the
 //! request-body reader (minimum rate / stall timeout, global budget for buffered body
 //! bytes). The global budget for answers read before they are passed on
@@ -26,7 +28,7 @@ use hyper::service::service_fn;
 use hyper::{Response, StatusCode, header};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 
 use crate::ipnet::{any_contains, normalize};
@@ -212,6 +214,29 @@ fn count_connection_error(metrics: &Metrics, seen: &Seen, e: &hyper::Error) {
     } else if e.is_timeout() && seen.partial_head() {
         metrics.rejected_header_timeout.fetch_add(1, Relaxed);
     }
+}
+
+/// The HTTP/2 connection preface (RFC 9113, section 3.4).
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// Reads the start of a TLS connection's first request into `start`, as hyper's protocol
+/// detection would: the whole HTTP/2 preface, or up to the first byte that shows it isn't
+/// one (an HTTP/1.1 request line, whose head hyper then reads under its own header
+/// timeout), or until the client closes. Run under the header timeout: hyper's detection
+/// has none, so a client that sent nothing after the handshake, or half a preface, kept
+/// its connection until it closed it.
+async fn read_start<S: AsyncRead + Unpin>(stream: &mut S, start: &mut Vec<u8>) -> io::Result<()> {
+    let mut buf = [0u8; H2_PREFACE.len()];
+    while start.len() < H2_PREFACE.len() && H2_PREFACE.starts_with(start) {
+        let n = stream
+            .read(&mut buf[..H2_PREFACE.len() - start.len()])
+            .await?;
+        if n == 0 {
+            break;
+        }
+        start.extend_from_slice(&buf[..n]);
+    }
+    Ok(())
 }
 
 /// Whether a request body failed because the client broke its HTTP/1.1 framing (a chunk
@@ -767,7 +792,7 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
             };
             let accept = tokio_rustls::TlsAcceptor::from(tls)
                 .accept(crate::tls::Prefixed::new(hello, stream));
-            let Ok(Ok(stream)) = tokio::time::timeout(header_timeout, accept).await else {
+            let Ok(Ok(mut stream)) = tokio::time::timeout(header_timeout, accept).await else {
                 st.runtime
                     .metrics
                     .tls_handshake_failures
@@ -775,6 +800,22 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                 return;
             };
             seen.handshaken();
+            // then the start of the first request, within the header timeout too (hyper's
+            // protocol detection waits for it for ever); it is replayed to hyper
+            let mut start = Vec::new();
+            let read = tokio::time::timeout(header_timeout, read_start(&mut stream, &mut start));
+            match read.await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    // half a preface is part of a head; a silent connection is not counted
+                    if !start.is_empty() {
+                        metrics.rejected_header_timeout.fetch_add(1, Relaxed);
+                    }
+                    return;
+                }
+            }
+            let stream = crate::tls::Prefixed::new(start, stream);
             let fp = ja4
                 .filter(|_| use_ja4)
                 .map(|j| crate::tls::Fingerprint(j.into()));
@@ -787,10 +828,20 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                 .timer(TokioTimer::new())
                 .header_read_timeout(header_timeout)
                 .keep_alive(true);
-            b.http2().timer(TokioTimer::new());
+            let mut h2 = b.http2();
+            h2.timer(TokioTimer::new());
+            // HTTP/2 has no header timeout: a connection without a new request (or body
+            // bytes) for that long is pinged, and closed unless the answer comes within the
+            // write timeout. A live client answers, so a browser keeps its idle connection;
+            // one that is gone, or stuck in a header block it never finishes, can't.
+            if let Some(answer) = write_timeout {
+                h2.keep_alive_interval(header_timeout)
+                    .keep_alive_timeout(answer);
+            }
             let conn = b.serve_connection_with_upgrades(TokioIo::new(stream), svc);
             let ended = shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown());
-            // the parser and the header timeout are HTTP/1.1's: only its errors can be these
+            // the parser is HTTP/1.1's; a timeout is its header timeout or an HTTP/2 ping
+            // not answered (counted only before the first request, like a partial head)
             if let Some(Err(e)) = ended.await {
                 if let Some(e) = e.downcast_ref::<hyper::Error>() {
                     count_connection_error(&metrics, &seen, e);
@@ -840,6 +891,46 @@ mod guard_tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    /// What [`read_start`] takes of `sent` when the client then waits (or closes).
+    async fn start_of(sent: &[u8], close: bool) -> Vec<u8> {
+        let (mut ours, mut client) = tokio::io::duplex(1024);
+        client.write_all(sent).await.unwrap();
+        if close {
+            drop(client);
+        } else {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                drop(client);
+            });
+        }
+        let mut start = Vec::new();
+        let read = read_start(&mut ours, &mut start);
+        let _ = tokio::time::timeout(Duration::from_millis(100), read).await;
+        start
+    }
+
+    #[tokio::test]
+    async fn the_http2_preface_or_up_to_the_first_byte_that_isnt_one() {
+        // HTTP/2: the preface and not a byte more (the SETTINGS stay for hyper)
+        let h2 = [H2_PREFACE, &[0, 0, 0, 4, 0, 0, 0, 0, 0]].concat();
+        assert_eq!(start_of(&h2, false).await, H2_PREFACE);
+        // HTTP/1.1: what the first read brought, at most the preface's length
+        let h1 = b"GET /a HTTP/1.1\r\nhost: example\r\n\r\n";
+        let got = start_of(h1, false).await;
+        assert!(!got.is_empty() && got.len() <= H2_PREFACE.len() && h1.starts_with(&got));
+        // half a preface: still waiting when the timeout comes, with what it has
+        assert_eq!(start_of(&H2_PREFACE[..10], false).await, &H2_PREFACE[..10]);
+        // closed: what came, or nothing
+        assert_eq!(start_of(b"PRI", true).await, b"PRI");
+        assert!(start_of(b"", true).await.is_empty());
     }
 }
 

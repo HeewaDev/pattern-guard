@@ -109,8 +109,10 @@ mode safe to run on real traffic, not invisible. The gateway still:
     (not counted: no one is left to refuse);
   - **429** over `limits.max_requests_in_flight_per_ip` requests in progress per client IP;
   - no answer at all: a connection over `limits.max_connections_per_ip` from one peer
-    address (trusted proxies exempt) is closed at once, and so is one whose headers don't
-    arrive within `limits.header_read_timeout_secs`;
+    address (trusted proxies exempt, WebSocket tunnels included) is closed at once, and so
+    is one whose headers don't arrive within `limits.header_read_timeout_secs` (with
+    `[tls]`, also one that sends nothing after the handshake, and an HTTP/2 connection
+    that doesn't answer a ping, see [TLS, HTTP/2 and JA4](#tls-http2-and-ja4));
   - a cut answer: a connection whose client takes none of the bytes waiting for it for
     `limits.write_timeout_secs` (default 60 s) is closed, mid-answer or mid-tunnel.
 - **Answers some requests itself:** 503 for a WebSocket upgrade over `[websocket]
@@ -1986,6 +1988,25 @@ and keeps the running certificate. A handshake that fails or doesn't finish with
 `limits.header_read_timeout_secs` drops the connection
 (`pattern_guard_tls_handshake_failures_total`).
 
+After the handshake the client has `header_read_timeout_secs` again to start its first
+request: the HTTP/2 preface, or the first bytes of an HTTP/1.1 request line, whose head
+then has the usual header timeout. A connection that sends nothing is closed (not
+counted), one that sends half a preface is closed and counted
+(`pattern_guard_requests_rejected_total{reason="header_timeout"}`). Before this, hyper's
+protocol detection waited for ever, and so did HTTP/2, which has no header timeout.
+
+An HTTP/2 connection that has sent no new request (or request-body bytes) for
+`header_read_timeout_secs` is sent a PING, and closed if the answer doesn't come within
+`limits.write_timeout_secs` (default 60 s; the answer can only come once the client has
+taken every byte sent before the PING, so this is the slow-read rule). A live client
+answers at once, so a browser keeps its idle HTTP/2 connection for as long as it likes
+(bounded per address by `limits.max_connections_per_ip`); a client that is gone, or
+stuck in a header block it never finishes (HEADERS without END_HEADERS), can't answer
+and is closed within `header_read_timeout_secs` + `write_timeout_secs` (70 s by default)
+of the last request or answer it sent. One closed this way before its first request
+is counted as `reason="header_timeout"`. With `write_timeout_secs = 0` there are no
+pings, and an HTTP/2 connection stays open until the client closes it.
+
 ```toml
 [tls]
 enabled = true
@@ -2049,6 +2070,9 @@ max_tunnels = 10000
   (slowloris) are dropped. The same timeout closes a keep-alive connection that waits
   that long for its next request, and one that never sends a byte; only a connection
   that sent part of a head and never a whole one is counted (`reason="header_timeout"`).
+  With `[tls]` it also bounds the handshake and the start of the first request, and an
+  HTTP/2 connection (which has no header timeout) is pinged after this long without a
+  new request instead of closed (see [TLS, HTTP/2 and JA4](#tls-http2-and-ja4)).
 * `limits.write_timeout_secs` (default 60, 0 = never): a client that takes none of the
   bytes waiting for it (an answer, a WebSocket frame) for this long is disconnected. This
   stops slow reads: a client that requests a large answer and then keeps its receive
@@ -2060,7 +2084,8 @@ max_tunnels = 10000
   and an idle keep-alive connection or a quiet WebSocket tunnel has nothing waiting. Only
   a connection that takes nothing for a whole minute while bytes wait for it (a client
   gone, or attacking) is closed. With `[tls]` the limit is on the encrypted bytes, so it
-  covers HTTPS and HTTP/2 alike.
+  covers HTTPS and HTTP/2 alike, and an HTTP/2 ping not answered within it closes the
+  connection too.
 * `max_body_bytes`: larger bodies get 413 before any work is done (a `Content-Length`
   over the limit is refused before the body is read).
 * `limits.body_read_timeout_secs` (default 30) and `limits.body_min_bytes_per_sec`

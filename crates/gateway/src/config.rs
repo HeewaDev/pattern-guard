@@ -533,7 +533,9 @@ pub struct LimitsConfig {
     /// is exempt.
     #[serde(default = "d_conn")]
     pub max_requests_in_flight_per_ip: u32,
-    /// Seconds a client has to send complete request headers (slowloris protection).
+    /// Seconds a client has to send complete request headers (slowloris protection). With
+    /// `[tls]`, also the time for the handshake and then for the start of the first
+    /// request; an HTTP/2 connection without a new request for this long is pinged.
     #[serde(default = "d_header_timeout")]
     pub header_read_timeout_secs: u64,
     /// A request body must keep arriving: within every period of this many seconds, at
@@ -550,7 +552,9 @@ pub struct LimitsConfig {
     /// a WebSocket frame) before its connection is closed (slow-read protection). It is
     /// about progress, not a deadline: the clock runs only while a write is waiting and
     /// starts again whenever the client takes bytes, so a slow download that keeps
-    /// moving is never cut, and an idle connection is not waiting. 0 = never.
+    /// moving is never cut, and an idle connection is not waiting. An HTTP/2 ping
+    /// (`[tls]`) not answered within it closes the connection too. 0 = never (and no
+    /// pings).
     #[serde(default = "d_write_timeout")]
     pub write_timeout_secs: u64,
     /// Request-body bytes buffered at once across all requests (0 = unlimited). A
