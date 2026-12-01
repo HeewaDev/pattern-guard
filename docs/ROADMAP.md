@@ -1,14 +1,40 @@
 # Product plan
 
 Per-feature status lives in [FEATURES.md](FEATURES.md). This document sets **direction,
-order and the bar for "done"**.
+order and the bar for "done"**. The order is the path below: four stages, one at a time,
+each finished by a number and not by the amount of work done.
+
+## The path to 1.0 (agreed 2026-12-02)
+
+**Finished means:** a stranger can put Pattern-Guard in front of a production site in
+prevent mode and trust it. Measured: it blocks well under 0.1 % of real legitimate
+requests, it blocks most attacks on tests it has never seen, and it has run in prevent
+mode on a real site for 30 days without a wrong block on a money path.
+
+| Stage | Work | Done when | Now |
+|---|---|---|---|
+| **1. Stop blocking real users** | Reduce the WAF's false positives on recorded real traffic, working on the development half of the sites only ([BENCHMARKS.md](BENCHMARKS.md), open-appsec set) | The hold-out half shows **under 0.5 % of legitimate requests blocked**, with the attacks blocked on that set no lower than 83 % | 3.17 % blocked (whole set, 2026-12-02) |
+| **2. Prove it on a real deployment** | Deploy the current build; close live findings A-1 to A-7 ([LIVE-FINDINGS.md](LIVE-FINDINGS.md)), each with its seven clean days; then prevent mode for the WAF with the behavioural engine watching (`detect_layers = ["behaviour"]`) | **30 days in that mode with no wrong block** in the weekly reviews | detect mode since 2026-11-29; A-1 to A-3 and A-6 in their clean days |
+| **3. Catch more, without undoing stage 1** | The known misses, largest first: path traversal, then cross-site scripting and command injection | The outside attack set **above 90 %** and GoTestWAF **above 80**, with stage 1's number still holding on the hold-out half | 83.3 % and 70.15 |
+| **4. Cut it down and ship** | Split the features into core (proven in stages 1 to 3) and experimental (off by default, labelled); final docs; release | Every core feature has outside or live evidence, and 1.0 is tagged | about 110 features, most tested by us only |
+
+Stage 1 is the gate for everything else. Stage 2 runs at the deployment owner's pace (the
+deploys and the switch to prevent mode are theirs) and stage 3 may overlap with it. Until
+stage 4:
+
+- No new feature or layer, unless a live fault asks for one.
+- No detection work whose result can't be measured on data it was not tuned on.
+- Every result is reported with the command that produced it, whatever it says.
+
+The milestone lists in section 4 are the backlog these stages draw from and the record of
+what was built. They no longer set the order.
 
 ## 1. Vision
 
-A self-hosted, open-source application-protection platform that a small team can run in
-an afternoon. It should match the protection of commercial WAAP products (Imperva,
-Cloudflare, open-appsec Enterprise) at the HTTP layer, and **explain every decision it
-makes**.
+A self-hosted, open-source application-protection platform that can be trusted in front
+of the most sensitive products. It should match the protection of commercial WAAP products
+(Imperva, Cloudflare, open-appsec Enterprise) at the HTTP layer, and **explain every
+decision it makes**.
 
 Pattern-Guard does natively what belongs at the HTTP layer and integrates proven
 open-source tools for layers that must run elsewhere:
@@ -35,11 +61,18 @@ Rust binary.
 | Performance | ~28k req/s, p99 ≈ 3.4 ms (4 vCPU shared) |
 | Real-world proof | one production API in detect mode since 2026-11-29: 14 357 requests in the first 22 hours, 112 would-be mitigations, 5 of them wrong (all behavioural, on non-browser clients). See [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
 
+Measured by tools and data we did not write (2026-12-02, [BENCHMARKS.md](BENCHMARKS.md)):
+3.17 % of 1 012 258 recorded legitimate requests blocked and 83.3 % of 73 924 attacks
+blocked (open-appsec's comparison set); GoTestWAF 70.15 of 100; 2 188 of 2 989 OWASP CRS
+tests passed through go-ftw; slowloris and slow body withstood, slow read cut after a
+minute (slowhttptest).
+
 ## 3. KPIs (tracked every release)
 
 | KPI | Now | Target for 1.0 |
 |---|---|---|
-| Legit requests **blocked**, real shadow traffic | unknown | ≤ 0.05 % |
+| Legit requests **blocked**, recorded traffic of real sites (open-appsec set, hold-out half) | 3.17 % (whole set) | ≤ 0.5 % to leave stage 1; ≤ 0.1 % for 1.0 |
+| Legit requests **blocked**, real shadow traffic | 0 wrong WAF blocks in the first reviews (one small API) | ≤ 0.05 % |
 | Legit requests challenged, real shadow traffic | unknown | ≤ 0.5 % |
 | WAF hold-out detection (SecLists/fuzzdb, never tuned on), per class | 75–99 % | ≥ 85 % every class |
 | WAF on OWASP CRS PL1 attack tests (930–944) | 72.8 % (80.2 % at `[waf] paranoia = 2`) | ≥ 80 % |
@@ -48,7 +81,7 @@ Rust binary.
 | Throughput per 8 vCPU, full inspection | ~28k (4 vCPU shared) | ≥ 100k req/s, p99 ≤ 5 ms |
 | Time from `git clone` to protected app | one `docker compose up` (build ~5 min) | ≤ 10 min (Docker) |
 
-## 4. Milestones
+## 4. Milestones (the backlog; the order is the path above)
 
 Effort: S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks, for one experienced developer.
 
@@ -185,16 +218,9 @@ UI can resolve a false positive without editing TOML by hand.
 
 ## 5. Order and dependencies
 
-```
-M1 Prove ──► M2 WAF 2.0 ──┐
-   │                      ├──► M7 1.0
-   └──► M3 Hardening ──► M4 API ──┤
-              └──► M5 Bots ───────┤
-                   M6 Ecosystem ──┘   (can run in parallel once M3's persistence lands)
-```
-
-M1 comes first because every later decision (weights, thresholds, which features matter)
-should be made on real data, not on our own simulator.
+The order is [the path to 1.0](#the-path-to-10-agreed-2026-12-02): stop blocking real
+users, prove it on a real deployment, catch more, cut down and ship. The earlier order
+(M1 to M7 in sequence) built features faster than evidence; it is in this file's history.
 
 ## 6. Risks
 
