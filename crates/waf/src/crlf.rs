@@ -212,8 +212,8 @@ impl Crlf {
         let empty_first = segment.is_empty();
         // in free text, `Response:` or `Event:` on a line of its own is a heading, and
         // `Hi,` or `Thanks!` a greeting: a message, not a value with lines appended
-        let token_first = !first.chars().any(char::is_whitespace)
-            && !(free_text && first.ends_with([':', ',', '.', '!', '?']));
+        let prose_first = free_text && first.ends_with([':', ',', '.', '!', '?']);
+        let token_first = !(prose_first || first.chars().any(char::is_whitespace));
         let url_first = empty_first
             || (token_first
                 && (first.starts_with('/')
