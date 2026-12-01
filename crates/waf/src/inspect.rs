@@ -2017,6 +2017,72 @@ mod tests {
         assert!(max("/", &ua, b"").is_none());
     }
 
+    /// Mongo operators in JavaScript syntax, Mongo shell writes and clock-waiting loops;
+    /// `$`-keys of JSON Schema and analytics, other database clients called `db` and
+    /// ordinary loops are not NoSQL injection.
+    #[test]
+    fn nosql_operator_keys_shell_calls_and_busy_waits() {
+        let w = Inspector::new();
+        let nosql = |v: &str| {
+            w.inspect_value("query:q", v, true).map_or(0.0, |f| {
+                if f.class == NoSqlInjection {
+                    f.score
+                } else {
+                    0.0
+                }
+            })
+        };
+        for v in [
+            "', $or: [ {}, { 'a':'a",
+            "{ $ne: 1 }",
+            "{$gt: ''}",
+            "x', '$regex': '.*",
+            "db.injection.insert({success:1});",
+            "db.users.insertMany([{a:1}])",
+            "db.users.update({}, {$set: {admin: true}})",
+            "db.getCollection('users').remove({})",
+            "db.dropDatabase()",
+            "1;db.getSiblingDB('admin').createUser({user:'x'})",
+            "';it=new%20Date();do{pt=new%20Date();}while(pt-it<5000);",
+            ";var date = new Date(); do{curDate = new Date();}while(curDate-date",
+            "0;var s=Date.now();while(Date.now()-s<5000){}",
+        ] {
+            assert!(
+                nosql(v) >= 7.0,
+                "{v}: {:?}",
+                w.inspect_value("query:q", v, true)
+            );
+        }
+        for v in [
+            "Price: $10 - $20",
+            "use the $or operator to combine conditions",
+            "Total $in: euros",
+            "db.session.remove()",
+            "db.session.delete(user)",
+            "db.User.update({ name: 'x' }, { where: { id: 1 } })",
+            "await db.user.update({ where: { id }, data: { name } })",
+            "db.users.find({ age: 30 })",
+            "do { i++; } while (i < 10);",
+            "while (queue.length) { next(); }",
+            "Pick a new date (soon). While (as noted) we wait",
+            "const now = new Date(); if (now > deadline) stop();",
+        ] {
+            assert!(
+                nosql(v) < 7.0,
+                "{v}: {:?}",
+                w.inspect_value("query:q", v, true)
+            );
+        }
+        let schema = br##"{"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "x", "$ref": "#/$defs/user", "$defs": {"user": {"$comment": "a"}}, "event": {"$set": {"plan": "pro"}, "$browser": "Firefox", "$current_url": "https://example.com/"}}"##;
+        let r = w.inspect(&HttpRequest {
+            path_and_query: "/api/track",
+            headers: &[],
+            content_type: Some("application/json"),
+            body: schema,
+        });
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+    }
+
     #[test]
     fn other_headers_only_checked_for_jndi() {
         let w = Inspector::new();

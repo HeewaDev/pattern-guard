@@ -110,6 +110,12 @@ const ATTACKS: &[(&str, &str)] = &[
     // NoSQL
     ("nosql", "[$ne]"),
     ("nosql", "{\"$where\": \"sleep(5000)\"}"),
+    ("nosql", "', $or: [ {}, { 'a':'a"),
+    ("nosql", "db.injection.insert({success:1});"),
+    (
+        "nosql",
+        "';it=new Date();do{pt=new Date();}while(pt-it<5000);",
+    ),
     // CRLF: response splitting, header injection
     ("crlf", "/%0d%0aSet-Cookie:%20sid=attacker"),
     (
@@ -206,6 +212,11 @@ const BENIGN: &[&str] = &[
     "Use the filter (&(objectClass=user)(sAMAccountName=jdoe)) to find a user.",
     "(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))",
     "if (!(a == b)) { return; }",
+    // `$`-keys that are not Mongo operators, other clients called `db`, ordinary loops
+    "{\"$schema\": \"https://json-schema.org/draft/2020-12/schema\", \"$ref\": \"#/$defs/a\"}",
+    "{\"$set\": {\"plan\": \"pro\"}, \"$browser\": \"Firefox\"}",
+    "db.session.remove()",
+    "do { i++; } while (i < 10);",
 ];
 
 #[test]
