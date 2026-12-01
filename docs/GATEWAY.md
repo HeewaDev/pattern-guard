@@ -1744,8 +1744,12 @@ against a live Wazuh manager:
   regression tests (rules at paranoia level 1) 80.2 % of attacks are blocked at 2, 72.8 %
   at 1; the cost is code pasted into text fields: 11 of 1 730 code lines from
   documentation are blocked (shell prompts like `> mkdir hello`, inline code in prose),
-  1 at level 1, and no name, English word or user agent at either. Use 2 for sites whose
-  users don't post code or commands; levels 3 and 4 are reserved and act as 2 for now.
+  1 at level 1, and no name, English word or user agent at either. **On recorded traffic
+  of 185 real sites, level 2 blocks 41 % of legitimate requests** (level 1: 3.2 %;
+  [BENCHMARKS.md](BENCHMARKS.md)): JSON-like values in cookies set by analytics, consent
+  and bot-management scripts read as shell brace expansion. Don't enforce level 2 on a
+  site with third-party scripts; try it with `detection_paranoia` first, and expect many
+  notes. Levels 3 and 4 are reserved and act as 2 for now.
 * `detection_paranoia` (unset by default): a higher level to try on real traffic before
   enforcing it. The WAF inspects again at that level when `paranoia` found nothing to
   block, and notes what the higher level alone would block in the decision log

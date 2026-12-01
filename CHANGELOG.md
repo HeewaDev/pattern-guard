@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Two more benchmarks by tools and data we did not write** (`docs/BENCHMARKS.md`). The
+  open-appsec WAF Comparison Project, judged by its own code on its 1 040 242 recorded
+  legitimate requests and 73 924 attacks: at the default paranoia the WAF blocks **3.17 %
+  of the legitimate requests** (bot-sensor strings and GraphQL queries in JSON, parameters
+  named `sessionid`, private addresses in telemetry, analytics cookies) and 83.3 % of the
+  attacks (path traversal 58 %), balanced accuracy 90.09; at paranoia 2 it blocks 41.4 % of
+  the legitimate requests. GoTestWAF's 141 legitimate requests had shown none of this. The
+  OWASP CRS regression tests through go-ftw v2.3.0: 2 188 of 2 989 passed. Reproduce with
+  `scripts/bench_openappsec.sh` and `scripts/bench_goftw.sh`.
 - **Slow-read protection** (`limits.write_timeout_secs`, gateway, default 60, 0 = never): a
   client that takes none of the bytes waiting for it for that long is disconnected
   (`pattern_guard_requests_rejected_total{reason="write_timeout"}`). It is about progress,

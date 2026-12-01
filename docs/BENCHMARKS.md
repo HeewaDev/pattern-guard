@@ -3,6 +3,120 @@
 Our own evaluations are in [FEATURES.md](FEATURES.md) §3 and [ML.md](ML.md). This page holds
 results from tools we did not write. They are published whatever they say.
 
+## open-appsec WAF Comparison Project (open-appsec / Check Point, Apache-2.0), 2026-12-02
+
+The first measure of false positives on real traffic, and the worst result on this page.
+
+| | |
+|---|---|
+| Tool | the project's own client: `ghcr.io/openappsec/waf-comparison-project@sha256:920aed082096b6b8d854ae7ec00257534e299cb70e1341a8f91fd9106641d0ee`, without its PDF step, 32 workers |
+| Data | `legitimate.zip` (sha256 `58faee18…d778`): 1 040 242 requests recorded while browsing 185 real sites, 692 sessions (Apache-2.0). `malicious.zip` (sha256 `131314e5…7b2b`): 73 924 requests, 36 962 payloads of MGM's WAF Payload Collection, each in a query and in a form body |
+| Gateway | `mode = "prevent"`, WAF at its defaults, every per-client layer off (`tools/eval/openappsec/gateway.toml`). Paranoia 1: the code with the CRLF, mail, LDAP and scanner classes and the header fix. Paranoia 2: commit `2799270` |
+| Judged by | the project: blocked = 403 (or its block text); requests without an answer are left out |
+
+| | paranoia 1 (default) | `[waf] paranoia = 2` |
+|---|---|---|
+| **Legitimate requests blocked** | **32 033 of 1 012 258 (3.17 %)** | **419 008 (41.39 %)** |
+| also refused with 414, 400 or 413 (the project counts them as passed) | 274 | 274 |
+| recorded sessions with at least one block | 589 of 692 | 677 of 692 |
+| **Attacks blocked** | **61 606 of 73 924 (83.34 %)** | 61 644 (83.39 %) |
+| Balanced accuracy (the project's headline) | 90.09 | 71.00 |
+
+On commit `2799270`, before the new classes, paranoia 1 blocked 32 027 legitimate requests:
+the four new classes added 18 (`crlf_injection` 13, `mail_injection` 5) and reading every
+header added none worth counting.
+
+Attacks by category at paranoia 1: XSS 99.5 % (41 675 / 41 888), command execution 94.9 %,
+XXE 94.3 %, SQL injection 90.2 %, Log4Shell 87.3 %, Shellshock 77.1 %, **path traversal
+58.2 %** (16 468 / 28 314). 460 more were refused with 400 for a NUL byte, which the
+project counts as missed. False positives by the project's site category: Videos 8.0 %,
+Travel 4.8 %, Food 4.4 %, E-Commerce 3.4 %, down to Applications 0.6 %.
+
+For context only, the project's own results file (the vendor's runs on the same data, not
+ours) gives balanced accuracy: open-appsec 99.28, F5 NGINX App Protect 94.07, F5 BIG-IP
+88.07, AWS managed rules 86.92, ModSecurity with CRS 4.20 86.81, Cloudflare 81.70, Azure
+71.56. Ours: 90.09. Those products block between 0.06 % and 54 % of the legitimate set;
+3.2 % is not good enough to enforce on a busy site.
+
+### What the false positives are (paranoia 1, strongest finding)
+
+| Cause | Requests |
+|---|---|
+| `command_injection` (`shell_chained_command`, `shell_command_sequence`, …), mostly in JSON: bot-manager sensor strings (`sensor_data`) and GraphQL queries (`query`) | 9 847 |
+| `session_fixation` on a parameter named `sessionid`, `session_id`, `session-id` (foreign or no Referer) | 7 136 |
+| `sql_injection` in cookies and sensor strings (`sql_numeric_breakout`, `quote_comment`, …) | 5 526 |
+| `ssrf`: private addresses in telemetry (`entries[N].server_ip`), JSON-LD fields | 3 878 |
+| `xss`: `javascript:` inside an analytics cookie | 2 033 |
+| `java_injection`: one site's `FeatureContext` cookie read as a serialised object | 1 658 |
+| `inspection_limit` (a body over 64 KiB) and other protocol findings | 881 |
+| `path_traversal`: public `config.json`, `package.json`, `*.jsonp` | 711 |
+| protocol layer: URL over 8 KiB (414), NUL byte (400) | 263 |
+
+By place: JSON 13 846, parameter names 7 136, cookies 5 783, bodies 3 695, query 1 034,
+path 463. A cookie that scores blocks every request of its session (one recorded session
+lost 1 659 of 1 679 requests). At paranoia 2, 372 130 of the 419 272 refusals are
+`shell_brace_expansion` on JSON-like values, 321 671 of them in cookies.
+
+### What makes the number unfair, in either direction
+
+- Every layer that acts by client was off, and 185 sites' traffic reached one gateway. No
+  exclusions: a site would exclude third-party fields such as bot-sensor payloads per
+  route. The project ran the other products at their defaults too.
+- 27 984 legitimate requests got no answer and are left out (27 934 were recorded with a
+  `Content-Length` but no body), as the project does for every product.
+- The attacks sit in one parameter, in a query or a form; 38 % are path traversal.
+- The project is run by a WAF vendor whose product tops its table.
+
+**How this data is used from now on.** The 185 sites are split in two by name. One half is
+development data for reducing these false positives; the other half is never looked at
+and never tuned on, and is what later results on this page are judged by.
+
+Reproduce: `scripts/bench_openappsec.sh` (about an hour per paranoia level; needs 23 GB).
+Summaries: `tools/eval/openappsec/results/`.
+
+## OWASP CRS regression tests through go-ftw (OWASP CRS, Apache-2.0), 2026-12-02
+
+| | |
+|---|---|
+| Tool | go-ftw v2.3.0, the CRS project's runner, at the version the pinned CRS commit's own CI uses, cloud mode |
+| Tests | CRS `tests/regression/tests` at `2de4afca`, request rules 913–944 at paranoia level 1: 2 989 run (2 325 attacks, 644 negatives, 20 status-only) |
+| Gateway | `mode = "prevent"`, WAF at its defaults, every per-client layer off (`tools/eval/goftw/gateway.toml`) |
+| **Passed** | **2 188 of 2 989 (73.2 %)**; on commit `2799270`: 2 156 |
+| Attacks blocked (403) | 1 601 of 2 325 (68.9 %) |
+| Negatives let through | 572 of 644 (88.8 %) |
+| Control, no gateway | 644 passed (the negatives only) |
+
+| Family | Attacks blocked | Negatives let through |
+|---|---|---|
+| 913 scanner detection | 9 / 9 | 3 / 3 |
+| 920 protocol enforcement | 39 / 148 | 135 / 140 |
+| 921 protocol attack | 26 / 59 | 27 / 28 |
+| 922 multipart | 27 / 27 | 17 / 20 |
+| 930 LFI | 41 / 57 | 13 / 15 |
+| 931 RFI | 5 / 14 | 2 / 2 |
+| 932 RCE | 245 / 452 | 163 / 189 |
+| 933 PHP | 137 / 276 | 89 / 90 |
+| 934 generic | 73 / 124 | 15 / 19 |
+| 941 XSS | 123 / 188 | 52 / 54 |
+| 942 SQLi | 232 / 324 | 47 / 51 |
+| 943 session fixation | 40 / 43 | 5 / 5 |
+| 944 Java | 604 / 604 | **4 / 28** |
+
+**Found by this run:** the gateway left out of WAF inspection any request header whose
+value held a byte outside visible ASCII, so one such byte hid a whole `Cookie` or
+`User-Agent` (CRS test 941110-8). Fixed; the test passes now.
+
+What makes the number unfair: the CRS tests are development data for this WAF (an outside
+runner, not unseen data). go-ftw's cloud mode as shipped checks only the 29 stages that
+declare a status and would pass 2 982 of 2 989 unchecked; we give every other stage the
+status cloud mode expects through go-ftw's platform overrides, and go-ftw still judges. A
+CRS negative only asserts that one CRS rule stays silent: it is not guaranteed benign (24
+of the 28 Java negatives). Refusals other than 403 count as failures (33 attacks, 5
+negatives: the HTTP parser's 400 for a raw `<` or `{` in the target, `[protocol]` for
+`%00`). The upstream is a stub: no response-side tests.
+
+Reproduce: `scripts/bench_goftw.sh`.
+
 ## slowhttptest (Apache-2.0), 2026-12-01
 
 Slow-connection attacks, graded by a tool we did not write.
@@ -136,5 +250,4 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18080/   # must be 200
 The reports of this run, with every bypassed payload, are in
 `tools/eval/gotestwaf/results/`.
 
-Not run yet: the open-appsec WAF comparison project (about a million recorded legitimate
-requests), the OWASP CRS tests through `go-ftw`. No public benchmark grades bot detection.
+No public benchmark grades bot detection.
