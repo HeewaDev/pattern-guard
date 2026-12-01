@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Refusals before inspection show in the metrics:** `pattern_guard_requests_rejected_total`
+  gains `reason="bad_request"` (a request the HTTP/1.1 parser refuses with 400, 414 or 431:
+  a raw `<` or `>` in the target, a broken header line) and `reason="bad_body"` (a 400 for
+  a body whose HTTP/1.1 framing broke). Which requests are refused is unchanged, and they
+  are still not in the decision log, because there is no parsed request. A client gone
+  mid-body is not counted. Tested by us only.
+- **HTTP/2 keep-alive pings (`[tls]`):** an HTTP/2 connection without a new request for
+  `limits.header_read_timeout_secs` is pinged, and closed if the answer doesn't come within
+  `limits.write_timeout_secs` (no pings with 0). A live browser keeps its idle connection;
+  a client that is gone, or stuck in an unfinished header block, is closed. No new key.
+  Tested by us only, with our own clients on localhost: not with a real browser, and not on
+  a slow link, where a ping queued behind a large backlog could arrive late.
 - **Two more benchmarks by tools and data we did not write** (`docs/BENCHMARKS.md`). The
   open-appsec WAF Comparison Project, judged by its own code on its 1 040 242 recorded
   legitimate requests and 73 924 attacks: at the default paranoia the WAF blocks **3.17 %
@@ -1112,6 +1124,14 @@ Gateway issues found in the same review:
   timestamps must lie between 1970 and 9999.
 
 ### Fixed
+
+- **A WebSocket tunnel now counts towards `limits.max_connections_per_ip`** for its whole
+  life, as the docs said. Before, its slot was given back when the connection was handed
+  to the tunnel, so one address could open tunnels up to `max_tunnels`.
+- **With `[tls]`, a connection must start its first request within
+  `limits.header_read_timeout_secs`** after the handshake. Before, a client that sent
+  nothing, or half the HTTP/2 preface, kept its connection until it closed it, over
+  HTTP/1.1 and HTTP/2 alike. Half a preface is counted as `reason="header_timeout"`.
 
 - **Answers read for inspection have a memory budget** (gateway): `[response_inspection]`
   and `[exploit_detection]` (up to `max_bytes` each) and `[deception]` pages and
