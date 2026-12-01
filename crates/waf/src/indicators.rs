@@ -29,11 +29,14 @@ pub enum AttackClass {
     MailInjection,
     /// LDAP search-filter syntax that closes or rewrites a filter (`ldap.rs`).
     LdapInjection,
+    /// A security scanner that names itself in the User-Agent, or a scanner's
+    /// out-of-band callback host in a value (`scanner.rs`).
+    Scanner,
 }
 
 impl AttackClass {
     /// Every class.
-    pub const ALL: [AttackClass; 20] = [
+    pub const ALL: [AttackClass; 21] = [
         AttackClass::SqlInjection,
         AttackClass::CrossSiteScripting,
         AttackClass::PathTraversal,
@@ -54,6 +57,7 @@ impl AttackClass {
         AttackClass::CrlfInjection,
         AttackClass::MailInjection,
         AttackClass::LdapInjection,
+        AttackClass::Scanner,
     ];
 
     /// The class named `name` ([`as_str`](Self::as_str)).
@@ -83,6 +87,7 @@ impl AttackClass {
             AttackClass::CrlfInjection => "crlf_injection",
             AttackClass::MailInjection => "mail_injection",
             AttackClass::LdapInjection => "ldap_injection",
+            AttackClass::Scanner => "scanner",
         }
     }
 }
@@ -815,6 +820,16 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             "cookie_setting",
             7.0,
             r"\.cookie\b.*?;\W*?(expires|domain)\W*?=|\bhttp-equiv\W+set-cookie\b",
+        ),
+        // ---- security scanners ----
+        // an out-of-band callback host of interactsh or Burp Collaborator (what Nuclei,
+        // ZAP and Burp put into a payload to see whether it is fetched): a correlation id
+        // of 20 or more letters and digits under the service's domain
+        i(
+            Scanner,
+            "oast_callback_host",
+            7.0,
+            r"\b[a-z0-9]{20,}\.(oast\.(pro|live|site|online|fun|me)|interact\.sh|interactsh\.com|oastify\.com|burpcollaborator\.net)\b",
         ),
         // ---- NoSQL injection ----
         built(NoSqlInjection, "mongo_operator", 7.0, mongo_bracket),

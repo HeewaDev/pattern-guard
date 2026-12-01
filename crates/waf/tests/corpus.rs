@@ -127,6 +127,11 @@ const ATTACKS: &[(&str, &str)] = &[
     ("mail", "%0D%0ARCPT%20TO:%3Cvictim@example.com%3E"),
     ("mail", "INBOX\r\nA2 FETCH 1:* (BODY[])"),
     ("mail", "victim@example.com\nBcc: list@example.net"),
+    // a scanner's out-of-band callback host
+    (
+        "scanner",
+        "http://c59e3crp82ke7bcnedq0cfjqdpeyyyyyn.oast.fun/x",
+    ),
     // LDAP filter injection
     ("ldap", "*)(uid=*))(|(uid=*"),
     ("ldap", "admin)(%7C(password%3D*"),
@@ -217,6 +222,8 @@ const BENIGN: &[&str] = &[
     "{\"$set\": {\"plan\": \"pro\"}, \"$browser\": \"Firefox\"}",
     "db.session.remove()",
     "do { i++; } while (i < 10);",
+    // scanner names and callback services mentioned, not used
+    "run ./interact.sh, then read the sqlmap and nmap docs at abc.oast.fun",
 ];
 
 #[test]

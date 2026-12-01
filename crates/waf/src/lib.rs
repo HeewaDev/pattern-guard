@@ -19,6 +19,7 @@ mod inspect;
 mod ldap;
 mod lexicon;
 mod multipart;
+mod scanner;
 mod shell;
 mod sql;
 mod ssrf;
