@@ -315,6 +315,56 @@ const KEYWORDS: &[&str] = &[
     "returning",
     "nocase",
     "binary",
+    // PostgreSQL and SQLite operators written as words (`email notnull`, `a ilike b`,
+    // `a glob b`); `isnull` is also a function, when called
+    "notnull",
+    "isnull",
+    "ilike",
+    "glob",
+];
+
+/// PostgreSQL type names, for `::type` casts (`'1'::int`, `'{}'::jsonb`).
+const CAST_TYPES: &[&str] = &[
+    "int",
+    "int2",
+    "int4",
+    "int8",
+    "integer",
+    "bigint",
+    "smallint",
+    "bool",
+    "boolean",
+    "text",
+    "varchar",
+    "char",
+    "character",
+    "numeric",
+    "decimal",
+    "float",
+    "float4",
+    "float8",
+    "real",
+    "double",
+    "regclass",
+    "regproc",
+    "oid",
+    "bytea",
+    "date",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "interval",
+    "inet",
+    "cidr",
+    "json",
+    "jsonb",
+    "jsonpath",
+    "uuid",
+    "xml",
+    "money",
+    "bit",
+    "tsvector",
+    "tsquery",
 ];
 
 const LOGIC: &[&str] = &["and", "or", "xor", "not"];
@@ -335,6 +385,9 @@ enum Tok {
     Call,
     Var,
     Op,
+    /// a PostgreSQL / MySQL JSON operator: `?|` `?&` `@>` `<@` `@?` `@@` `#>` `#>>` `#-`,
+    /// and `->` `->>` before a string or a number
+    JsonOp,
     LParen,
     RParen,
     Comma,
@@ -348,7 +401,10 @@ pub(crate) struct Sql {
     functions: HashSet<&'static str>,
     statements: HashSet<&'static str>,
     keywords: HashSet<&'static str>,
+    cast_types: HashSet<&'static str>,
     column_breakout: Regex,
+    logic_breakout: Regex,
+    glued_logic: Regex,
 }
 
 /// `value` with each `/*…*/` comment as one space, as SQL reads it: `1/**/or/**/x=1` is
@@ -383,6 +439,7 @@ impl Sql {
             functions: FUNCTIONS.iter().copied().collect(),
             statements: STATEMENTS.iter().copied().collect(),
             keywords: KEYWORDS.iter().copied().collect(),
+            cast_types: CAST_TYPES.iter().copied().collect(),
             // `1 or username='admin'` · `1) or (role='x'` · `-1 or is_admin=true`
             // · `5 or email like '%'` · `0 or id in (select` · `1 or name is not null`:
             // a number, a logic operator, then a comparison on a column. The token
@@ -396,6 +453,20 @@ impl Sql {
                 r"|\s+is\s+(?:not\s+)?(?:null|true|false)\b)",
             ))
             .expect("column breakout pattern compiles"),
+            // `and 7639=(` · `or 1='` · `or '{"a":1}' ?| array['a']`: a value that starts by
+            // continuing a condition, with a comparison of literals (not `and 1/2 cup`)
+            logic_breakout: Regex::new(concat!(
+                r#"^\s*(?:or|and|xor|\|\||&&)\s*\(*\s*(?:-?\d+(?:\.\d+)?|'[^']*'|"[^"]*")"#,
+                r"\s*(?:::\s*[a-z]+\s*)?",
+                r"(?:<=>|<>|!=|<=|>=|==?|<|>|\?\||\?&|@>|<@|#>>?|->>?)",
+                r#"\s*(?:-?\d|'|"|\(|[a-z_]+\s*[\[(])"#,
+            ))
+            .expect("logic breakout pattern compiles"),
+            // `a'or'a` · `\'or'1`: a string closed, `or`, and a string the query's own
+            // closing quote ends (`… = 'a'or'a'`); a quoted word in prose is followed by a
+            // space (`the 'or' operator`)
+            glued_logic: Regex::new(r#"(?:^|[^\s'"])['"](?:or|and|xor)['"][^\s'"]+$"#)
+                .expect("glued logic pattern compiles"),
         }
     }
 
@@ -434,15 +505,23 @@ impl Sql {
 
         // a quote breaks out of a string context into SQL
         // (backticks are Markdown inline code far more often than MySQL identifiers)
+        let mut string_breakout = false;
         for q in ['\'', '"'] {
             if let Some(i) = value.find(q) {
                 let after = &value[i + q.len_utf8()..];
                 let t = self.tokenize(after);
-                if breaks_out(&t) {
-                    push("sql_string_breakout", 7.0);
+                let quote = Quote {
+                    glued: after.starts_with(|c: char| !c.is_whitespace()),
+                    first: value[..i].trim().is_empty(),
+                };
+                if breaks_out(&t, quote) {
+                    string_breakout = true;
                     break;
                 }
             }
+        }
+        if string_breakout || self.glued_logic.is_match(value) {
+            push("sql_string_breakout", 7.0);
         }
         // a value starting with an operator or `)` continues a numeric context:
         // `1) or (1=1`, `1 and sleep(5)`
@@ -451,38 +530,34 @@ impl Sql {
         } else if self.column_breakout.is_match(&comments_as_spaces(value)) {
             // `1/**/or/**/hidden=1` reads like `1 or hidden=1`
             push("sql_column_breakout", 7.0);
+        } else if self.logic_breakout.is_match(value) {
+            // the number left out: `and 7639=(`, `or 1='`
+            push("sql_numeric_breakout", 7.0);
         }
         out
     }
 
     /// A value is a SQL expression when every token is SQL, it contains a function
-    /// call or statement keyword, it has SQL syntax (parenthesis, operator, quote,
-    /// variable, semicolon or comment) and no run of three plain words (prose).
+    /// call, statement keyword or JSON operator, it has SQL syntax (parenthesis,
+    /// operator, quote, variable, semicolon or comment) and no run of three plain words
+    /// (prose).
     fn is_expression(&self, toks: &[Tok]) -> bool {
         if toks.len() < 2 || toks.contains(&Tok::Other) {
             return false;
         }
-        let anchor = toks
-            .iter()
-            .any(|t| matches!(t, Tok::Func | Tok::DangerousFunc | Tok::Statement));
+        let anchor = toks.iter().any(|t| {
+            matches!(
+                t,
+                Tok::Func | Tok::DangerousFunc | Tok::Statement | Tok::JsonOp
+            )
+        });
         let syntax = toks.iter().any(|t| {
             matches!(
                 t,
                 Tok::LParen | Tok::Op | Tok::Str | Tok::Var | Tok::Semi | Tok::Comment
             )
         });
-        let mut run = 0;
-        for t in toks {
-            if *t == Tok::Word || *t == Tok::Call {
-                run += 1;
-                if run >= 3 {
-                    return false;
-                }
-            } else {
-                run = 0;
-            }
-        }
-        anchor && syntax
+        anchor && syntax && !prose(toks)
     }
 
     fn tokenize(&self, s: &str) -> Vec<Tok> {
@@ -516,6 +591,14 @@ impl Sql {
                 {
                     out.push(Tok::Comment);
                     break;
+                }
+                // PostgreSQL's `#>` `#>>` (JSON path) and `#- '{…}'` (delete a path)
+                b'#' if b.get(i + 1) == Some(&b'>')
+                    || (b.get(i + 1) == Some(&b'-')
+                        && s[i + 2..].trim_start().starts_with(['\'', '"'])) =>
+                {
+                    out.push(Tok::JsonOp);
+                    i += if b.get(i + 2) == Some(&b'>') { 3 } else { 2 };
                 }
                 b'#' => {
                     out.push(Tok::Comment);
@@ -567,6 +650,14 @@ impl Sql {
                     }
                     i = j;
                 }
+                // `@>` `@?`, and `@@` before a string (`@@version` is a variable)
+                b'@' if matches!(b.get(i + 1), Some(b'>' | b'?'))
+                    || (b.get(i + 1) == Some(&b'@')
+                        && !b.get(i + 2).copied().is_some_and(is_word_byte)) =>
+                {
+                    out.push(Tok::JsonOp);
+                    i += 2;
+                }
                 b'@' => {
                     let mut j = i + 1;
                     while j < b.len() && (b[j] == b'@' || is_word_byte(b[j])) {
@@ -575,11 +666,13 @@ impl Sql {
                     out.push(Tok::Var);
                     i = j;
                 }
-                b'(' => {
+                // `[…]`: an array subscript or constructor (PostgreSQL), a quoted name
+                // (SQL Server)
+                b'(' | b'[' => {
                     out.push(Tok::LParen);
                     i += 1;
                 }
-                b')' => {
+                b')' | b']' => {
                     out.push(Tok::RParen);
                     i += 1;
                 }
@@ -601,11 +694,27 @@ impl Sql {
                         j += 1;
                     }
                     let op = &s[i..j];
+                    if op == "::" {
+                        // `'1'::int`, `x::double precision`: a cast leaves the operand
+                        // before it an operand
+                        if let Some(end) = self.cast_end(s, j) {
+                            i = end;
+                            continue;
+                        }
+                    }
+                    // `->` and `->>` only before a key or an index: arrows in prose
+                    // (`settings -> privacy`) are not JSON
+                    let json_arrow = matches!(op, "->" | "->>")
+                        && s[j..]
+                            .trim_start()
+                            .starts_with(|c: char| c == '\'' || c == '"' || c.is_ascii_digit());
                     out.push(if op == "||" || op == "&&" {
                         Tok::Logic
                     } else if op == ":" {
                         // a lone colon is punctuation ("Update: …"); only `::` is SQL
                         Tok::Other
+                    } else if json_arrow || matches!(op, "?|" | "?&" | "<@") {
+                        Tok::JsonOp
                     } else {
                         Tok::Op
                     });
@@ -633,9 +742,14 @@ impl Sql {
                         }
                     }
                     let called = b.get(k) == Some(&b'(');
+                    // `array['a','b']`: a PostgreSQL array, an operand (a variable for the
+                    // rules here: not a function call, which `array (` in prose would be)
+                    let array = word == "array" && b.get(k) == Some(&b'[');
                     // dotted names match only in full (`dbms_lock.sleep`), so method
                     // calls such as `guess.trim()` are not SQL functions
-                    out.push(if called && self.dangerous.contains(word) {
+                    out.push(if array {
+                        Tok::Var
+                    } else if called && self.dangerous.contains(word) {
                         Tok::DangerousFunc
                     } else if called && self.functions.contains(word) {
                         Tok::Func
@@ -664,6 +778,33 @@ impl Sql {
         }
         out
     }
+
+    /// Where a `::type` cast ends when its `::` ends at `j`: after the type name and a
+    /// `precision`, `varying` or `[]` after it. `None` when no SQL type follows (`a::b`
+    /// in Rust or C++ is a path).
+    fn cast_end(&self, s: &str, j: usize) -> Option<usize> {
+        let b = s.as_bytes();
+        let mut k = j;
+        while k < b.len() && b[k] == b' ' {
+            k += 1;
+        }
+        let start = k;
+        while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'_') {
+            k += 1;
+        }
+        if !self.cast_types.contains(&s[start..k]) {
+            return None;
+        }
+        for extra in [" precision", " varying"] {
+            if s[k..].starts_with(extra) {
+                k += extra.len();
+            }
+        }
+        if s[k..].starts_with("[]") {
+            k += 2;
+        }
+        Some(k)
+    }
 }
 
 fn is_word_byte(c: u8) -> bool {
@@ -677,8 +818,17 @@ fn is_operand(t: Tok) -> bool {
     ) || t == Tok::Keyword // true / false / null
 }
 
+/// Where the quote a string breakout is looked for after sits.
+#[derive(Clone, Copy)]
+struct Quote {
+    /// SQL follows it with no space (`x'or`, `user'collate`)
+    glued: bool,
+    /// it opens the value (`' notnull --`)
+    first: bool,
+}
+
 /// Token sequence after a closing quote that only makes sense as SQL.
-fn breaks_out(t: &[Tok]) -> bool {
+fn breaks_out(t: &[Tok], quote: Quote) -> bool {
     let mut t = t;
     // `')` closes parentheses first
     while let Some(Tok::RParen) = t.first() {
@@ -698,11 +848,13 @@ fn breaks_out(t: &[Tok]) -> bool {
             t = &chained;
         }
     }
-    match t {
+    let shaped = match t {
         // ' or 1=1 · ' and sleep(5) · ' or true-- · ' || 'a'='a
         [Tok::Logic, a, rest @ ..] if is_operand(*a) => match rest.first() {
             None => matches!(a, Tok::Num | Tok::Var | Tok::Func | Tok::DangerousFunc),
-            Some(Tok::Op | Tok::Comment | Tok::Semi | Tok::Keyword | Tok::RParen) => true,
+            Some(Tok::Op | Tok::JsonOp | Tok::Comment | Tok::Semi | Tok::Keyword | Tok::RParen) => {
+                true
+            }
             Some(Tok::LParen) => matches!(a, Tok::Func | Tok::DangerousFunc),
             _ => matches!(a, Tok::Func | Tok::DangerousFunc | Tok::LParen),
         },
@@ -711,6 +863,8 @@ fn breaks_out(t: &[Tok]) -> bool {
             a,
             Tok::Func | Tok::DangerousFunc | Tok::LParen | Tok::Num | Tok::Var
         ),
+        // x' ?| '$.a' · '::jsonb @> '{}': prose has no JSON operators
+        [Tok::JsonOp, a, ..] if is_operand(*a) => true,
         // '; drop table · ' union select · ' order by 1
         [Tok::Semi, Tok::Statement, ..] => true,
         [
@@ -722,7 +876,58 @@ fn breaks_out(t: &[Tok]) -> bool {
         // '-- · '# · '; (end of the query)
         [Tok::Comment] | [Tok::Semi] | [Tok::Semi, Tok::Comment] => true,
         _ => false,
+    };
+    shaped || ends_query(t, quote)
+}
+
+/// `' notnull --` · `x'|email--` · `user'collate nocase--` · `z'or email notnull--` ·
+/// `' and password glob password;`: after the quote, an operator and column names up to
+/// a comment or the end of the statement, the authentication bypasses that compare a
+/// column with itself. Prose closes a quote with a word (`it's -- `), puts a space
+/// between a possessive and the word after it (`parents' as well -- `), and after
+/// `parents' or yours -- ` has no comparison.
+fn ends_query(t: &[Tok], quote: Quote) -> bool {
+    let body = match t {
+        [body @ .., Tok::Semi, Tok::Comment] | [body @ .., Tok::Semi | Tok::Comment] => body,
+        _ => return false,
+    };
+    let Some(&first) = body.first() else {
+        return false;
+    };
+    if body.len() > 16 || body.contains(&Tok::Other) || prose(body) {
+        return false;
     }
+    match first {
+        // the closed string is the left operand: `'|email`, `'is not null`, `'collate x`
+        Tok::JsonOp => true,
+        Tok::Op | Tok::Keyword | Tok::Statement => quote.glued || quote.first,
+        // `'not like id`: `not` in front of an operator, on the closed string
+        Tok::Logic if body.get(1) == Some(&Tok::Keyword) && (quote.glued || quote.first) => true,
+        // `' or email notnull`: a comparison or test after the logic operator
+        Tok::Logic => body[1..].windows(2).any(|w| {
+            matches!(
+                w[0],
+                Tok::Word | Tok::Num | Tok::Str | Tok::Var | Tok::RParen
+            ) && matches!(w[1], Tok::Op | Tok::JsonOp | Tok::Keyword)
+        }),
+        _ => false,
+    }
+}
+
+/// Three plain words in a row.
+fn prose(t: &[Tok]) -> bool {
+    let mut run = 0;
+    for x in t {
+        if matches!(x, Tok::Word | Tok::Call) {
+            run += 1;
+            if run >= 3 {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
 }
 
 /// `1 and 1=1` · `1) or (1=1` · `1 or sleep(5)` · `-1 union select`. Returns the
@@ -747,7 +952,7 @@ fn numeric_breakout(t: &[Tok]) -> Option<f64> {
             }
             match x {
                 [Tok::Func | Tok::DangerousFunc, ..] => Some(7.0),
-                [a, Tok::Op, b, ..] if is_operand(*a) && is_operand(*b) => Some(7.0),
+                [a, Tok::Op | Tok::JsonOp, b, ..] if is_operand(*a) && is_operand(*b) => Some(7.0),
                 [a, Tok::Comment] if is_operand(*a) => Some(5.0),
                 [Tok::Keyword, ..] => Some(4.0), // 1 or true
                 _ => None,
@@ -829,6 +1034,86 @@ mod tests {
             "add an `#[unsafe(no_mangle)]` annotation",
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
+        }
+    }
+
+    #[test]
+    fn breakouts_to_a_comment_and_dialect_operators_score_high() {
+        let s = Sql::new();
+        for v in [
+            // a column compared with itself up to a comment (authentication bypasses)
+            "z'or email notnull--",
+            "' notnull --",
+            "admin@juice-sh.op' and email ilike email--",
+            "user'collate nocase--",
+            "user'collate`utf8mb4_general_ci`--",
+            "id'is not-id--",
+            "id'not like id--",
+            "x'|email--",
+            "x'-email--",
+            "'sounds like rowid--",
+            "' is not?--",
+            "x' or array[id] is not null--",
+            "x' or email~all(array[email]);analyze--",
+            "admin@juice-sh.op' and password glob password;",
+            "'glob 1;",
+            // a string the query's own closing quote ends
+            "a'or'a",
+            "\\'or'1",
+            "foo'or'oof",
+            // PostgreSQL JSON operators and casts
+            "x' ?| '$.a'",
+            "1 or '{\"a\":1}'::jsonb @> '{}'",
+            "or '{\"name\":\"asd\"}' ?| array['a','name']",
+            "' or data->>'role' = 'admin'--",
+            // a value that continues a condition without its number
+            "and 7639=(",
+            "or 1='",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+        }
+    }
+
+    #[test]
+    fn quotes_dashes_and_arrows_in_prose_stay_low() {
+        let s = Sql::new();
+        for v in [
+            "is it your parents' or yours -- tell me",
+            "the players' as well -- all of them",
+            "it's me -- john",
+            "o'reilly is great -- really",
+            "the 'or' operator",
+            "the 'like' button --",
+            "'and'",
+            "kids' and parents' -- welcome",
+            "rock'n'roll --",
+            "drop me a line -- thanks",
+            "select the best union of all options",
+            "settings -> privacy -> cookies",
+            "a -> b -> c",
+            "and 1/2 cup of sugar",
+            "or 2 tickets",
+            "use std::collections::hashmap;",
+            "c++ uses a::b for scopes",
+            "price: $10 -- or less",
+            "5' 10\" tall",
+            "see [the docs](https://example.com) -- or ask",
+            "array[0] holds the first item",
+            "o'brien's #1 fan",
+            "it's #1 -- again",
+        ] {
+            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
+        }
+        // no function call in them either (paranoia 2 blocks any call of a SQL function)
+        for v in [
+            "loops until it reaches the final index in the array (that is,",
+            "a glob (like *.rs) matches",
+        ] {
+            assert!(
+                !s.scan(v).iter().any(|(n, _)| *n == "sql_known_function"),
+                "{v}: {:?}",
+                s.scan(v)
+            );
         }
     }
 }

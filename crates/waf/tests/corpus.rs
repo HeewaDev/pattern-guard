@@ -31,6 +31,13 @@ const ATTACKS: &[(&str, &str)] = &[
     ),
     ("sqli", "1;WAITFOR DELAY '0:0:5'--"),
     ("sqli", "1' /*!50000UNION*/ /*!50000SELECT*/ 1,2--"),
+    // a column compared with itself up to a comment, dialect operators, JSON operators
+    ("sqli", "admin@example.com' and email ilike email--"),
+    ("sqli", "z'or email notnull--"),
+    ("sqli", "user'collate nocase--"),
+    ("sqli", "a'or'a"),
+    ("sqli", "x' ?| '$.a'"),
+    ("sqli", "1 or '{\"a\":1}'::jsonb @> '{}'"),
     // XSS
     ("xss", "<script>alert(1)</script>"),
     ("xss", "<img src=x onerror=alert(1)>"),
@@ -228,6 +235,17 @@ const BENIGN: &[&str] = &[
     // a link that runs nothing, as analytics record the clicked link
     "javascript:void(0);",
     "pid=home&oid=javascript:void(0)&oidt=2&ot=A",
+    // SQL words, quotes, dashes, arrows and `::` in prose and code
+    "drop me a line -- thanks",
+    "select the best union of all options",
+    "the players' as well -- all of them",
+    "It's or not -- that is the question",
+    "Ann's notes; not null -- see below",
+    "the 'like' button --",
+    "settings -> privacy -> cookies",
+    "and 1/2 cup of sugar",
+    "use std::collections::HashMap;",
+    "array[0] holds the first item",
 ];
 
 #[test]
