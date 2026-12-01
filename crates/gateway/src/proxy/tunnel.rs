@@ -5,8 +5,8 @@
 //! bytes copied both ways until either side closes. Frames are not inspected.
 //!
 //! Bounded: at most `max_tunnels` open at once (a further upgrade gets 503); each holds
-//! the client's connection (`limits.max_connections_per_ip` applies) and one upstream
-//! connection.
+//! the client's connection, and its slot of `limits.max_connections_per_ip` until the
+//! tunnel closes, and one upstream connection.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -18,12 +18,16 @@ use hyper_util::rt::TokioIo;
 
 use crate::config::WebSocketConfig;
 use crate::policy::path::PathView;
+use crate::server::ConnectionSlot;
 use crate::state::State;
 
 /// The client's side of an upgrade that may be tunnelled.
 pub(crate) struct Upgrade {
     pub on: OnUpgrade,
     pub state: Arc<State>,
+    /// The connection's per-IP slot (`None`: a trusted proxy, or no cap): hyper's task
+    /// for the connection ends when the tunnel takes it over, so the tunnel keeps it.
+    pub slot: Option<ConnectionSlot>,
 }
 
 /// Whether `parts` asks for a WebSocket: a `GET` with `Upgrade: websocket` and
@@ -60,6 +64,7 @@ pub(super) fn spawn(client: Upgrade, upstream: OnUpgrade) {
     metrics.websocket_open.fetch_add(1, Relaxed);
     tokio::spawn(async move {
         let _state = client.state; // the gateway's state outlives the tunnel
+        let _slot = client.slot; // given back when the tunnel closes
         if let (Ok(c), Ok(u)) = (client.on.await, upstream.await) {
             let (mut c, mut u) = (TokioIo::new(c), TokioIo::new(u));
             let _ = tokio::io::copy_bidirectional(&mut c, &mut u).await;

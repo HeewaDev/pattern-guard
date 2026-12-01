@@ -122,6 +122,7 @@ pub async fn handle(
             Some(tunnel::Upgrade {
                 on,
                 state: state.clone(),
+                slot: parts.extensions.remove::<crate::server::ConnectionSlot>(),
             })
         }
         _ => None,

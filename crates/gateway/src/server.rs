@@ -520,6 +520,15 @@ impl Slot {
     }
 }
 
+/// A connection's slot of `limits.max_connections_per_ip`, given back when the last copy
+/// is dropped. Each request of the connection carries a copy in its extensions, so a
+/// WebSocket tunnel (`proxy/tunnel.rs`) keeps the slot for its whole life: hyper ends the
+/// connection's task when it hands the connection over to the tunnel.
+#[derive(Clone)]
+pub(crate) struct ConnectionSlot {
+    _slot: Arc<Slot>,
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut g = counts(&self.state, self.count)
@@ -569,16 +578,21 @@ fn admit(
 }
 
 /// One request: the admission checks, then `proxy::handle`. `fp`: the connection's TLS
-/// fingerprint (`[tls]`). An HTTP/2 request names its host in `:authority`: it becomes
-/// the `Host` header, as HTTP/1.1 sends it, for every layer and the upstream.
+/// fingerprint (`[tls]`); `slot`: its per-IP connection slot, for a tunnel to keep. An
+/// HTTP/2 request names its host in `:authority`: it becomes the `Host` header, as
+/// HTTP/1.1 sends it, for every layer and the upstream.
 async fn serve_request(
     st: Arc<State>,
     peer: std::net::SocketAddr,
     mut req: hyper::Request<Incoming>,
     fp: Option<crate::tls::Fingerprint>,
+    slot: Option<ConnectionSlot>,
 ) -> Result<Response<proxy::Body>, std::convert::Infallible> {
     if let Some(f) = fp {
         req.extensions_mut().insert(f);
+    }
+    if let Some(s) = slot {
+        req.extensions_mut().insert(s);
     }
     if !req.headers().contains_key(header::HOST) {
         let host = (req.uri().authority())
@@ -655,7 +669,7 @@ pub(crate) async fn serve_authz_until(state: Arc<State>, listener: TcpListener, 
                     if let Err(refused) = proxy::authz::rewrite(&c.cfg.authz, &mut req) {
                         return Ok(*refused);
                     }
-                    serve_request(st, peer, req, None).await
+                    serve_request(st, peer, req, None, None).await
                 }
             });
             let mut b = http1::Builder::new();
@@ -693,9 +707,11 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
         // connection settings come from the config current when it was accepted
         let c = state.compiled();
         let limit = c.cfg.limits.max_connections_per_ip;
-        let guard = if limit > 0 && !any_contains(&c.trusted, pip) {
+        let slot = if limit > 0 && !any_contains(&c.trusted, pip) {
             match Slot::acquire(&state, pip, Count::Connections, limit) {
-                Some(slot) => Some(slot),
+                Some(slot) => Some(ConnectionSlot {
+                    _slot: Arc::new(slot),
+                }),
                 None => {
                     state
                         .runtime
@@ -719,13 +735,14 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
         let tls = c.tls.clone();
         // the connection's JA4 is the client fingerprint unless a trusted proxy sends one
         let use_ja4 = c.cfg.tls.ja4 && c.cfg.client_ip.fingerprint_header.is_none();
+        // `slot` is held by the task (the TLS handshake included), then by the service and
+        // each request, and by a tunnel for as long as it lives
         tokio::spawn(async move {
-            let _guard = guard;
             let served = seen.clone();
             let Some(tls) = tls else {
                 let svc = service_fn(move |req| {
                     served.served();
-                    serve_request(st.clone(), peer, req, None)
+                    serve_request(st.clone(), peer, req, None, slot.clone())
                 });
                 let mut b = http1::Builder::new();
                 b.timer(TokioTimer::new())
@@ -763,7 +780,7 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                 .map(|j| crate::tls::Fingerprint(j.into()));
             let svc = service_fn(move |req| {
                 served.served();
-                serve_request(st.clone(), peer, req, fp.clone())
+                serve_request(st.clone(), peer, req, fp.clone(), slot.clone())
             });
             let mut b = auto::Builder::new(TokioExecutor::new());
             b.http1()

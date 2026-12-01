@@ -2013,8 +2013,11 @@ its cookies, so a clearance cookie lifts a challenge as for any page.
 * `paths`: prefixes that may upgrade (empty: any path). A handshake elsewhere reaches the
   app as a plain request, without the upgrade headers.
 * `max_tunnels` (10 000): tunnels open at once; a further upgrade gets 503. Each holds
-  the client's connection (`limits.max_connections_per_ip` applies) and one connection to
-  the app; tunnels are cut when the gateway stops.
+  the client's connection and one connection to the app, and counts towards
+  `limits.max_connections_per_ip` (256 by default, trusted proxies exempt) until it
+  closes, like the connection it was: one address can't take all of `max_tunnels`, and a
+  page's few tunnels and its own connections fit far below the cap. Tunnels are cut when
+  the gateway stops.
 * Metrics: `pattern_guard_websocket_tunnels` (open), and
   `pattern_guard_websocket_upgrades_total{result="tunnelled|refused"}`.
 
@@ -2030,8 +2033,9 @@ max_tunnels = 10000
 
 ## Connection-level protection
 
-* `limits.max_connections_per_ip`: concurrent connections per peer address (trusted
-  proxies exempt); a connection over it is closed without an answer
+* `limits.max_connections_per_ip` (default 256): concurrent connections per peer address
+  (trusted proxies exempt), a WebSocket tunnel included for as long as it is open; a
+  connection over it is closed without an answer
   (`pattern_guard_connections_rejected_total`).
 * `limits.max_requests_in_flight_per_ip` (default 256, 0 = unlimited): requests in
   progress (body upload, inspection, waiting for the upstream) per client IP *after*

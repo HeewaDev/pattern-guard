@@ -5420,11 +5420,12 @@ async fn ws_handshake(gw: SocketAddr, path: &str, ip: &str) -> (String, tokio::n
          Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
          X-Forwarded-For: {ip}\r\n\r\n"
     );
-    s.write_all(req.as_bytes()).await.unwrap();
+    // a connection over the per-IP cap is closed unanswered: an empty status line
+    let _ = s.write_all(req.as_bytes()).await;
     let mut head = Vec::new();
     let mut b = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        if s.read(&mut b).await.unwrap() == 0 {
+        if !matches!(s.read(&mut b).await, Ok(1)) {
             break;
         }
         head.push(b[0]);
@@ -5506,6 +5507,73 @@ async fn websocket_is_off_by_default_and_capped() {
     assert!(first.contains("101"), "{first}");
     let (second, _) = ws_handshake(gw.addr, "/ws", "198.51.100.42").await;
     assert!(second.contains("503"), "max_tunnels: {second}");
+}
+
+/// hyper ends a connection's task when it hands the connection over to a tunnel, and the
+/// task held the connection's slot of `limits.max_connections_per_ip`: with a cap of 2,
+/// two open tunnels left the address's count at 0, and a third connection and a third
+/// tunnel were let in (so one address could hold `max_tunnels`). A tunnel now holds the
+/// slot for its whole life: tunnels and connections from one address share the cap, and
+/// a page's tunnels and its requests fit in it together as before.
+#[tokio::test]
+async fn websocket_tunnels_hold_their_connection_slot() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let up = start_ws_upstream().await;
+    // no trusted proxy: the per-IP cap applies to this test's own 127.0.0.1
+    let gw = start_gateway_toml(&format!(
+        "upstream = \"http://{up}\"\nmode = \"detect\"\n[websocket]\nenabled = true\n\
+         [limits]\nmax_connections_per_ip = 3\n"
+    ))
+    .await;
+    let me: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let held = || {
+        let conns = gw.state.runtime.conns.lock().unwrap();
+        conns.get(&me).copied().unwrap_or(0)
+    };
+    // a page: two tunnels and a keep-alive connection for its requests, within the cap
+    let mut tunnels = Vec::new();
+    for _ in 0..2 {
+        let (status, s) = ws_handshake(gw.addr, "/ws", "198.51.100.60").await;
+        assert!(status.contains("101"), "{status}");
+        tunnels.push(s);
+    }
+    let mut page = tokio::net::TcpStream::connect(gw.addr).await.unwrap();
+    for _ in 0..2 {
+        page.write_all(b"GET /app HTTP/1.1\r\nHost: shop.example\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(raw_status(&mut page).await, 426, "the app's own answer");
+    }
+    for s in &mut tunnels {
+        s.write_all(b"hi").await.unwrap();
+        let mut b = [0u8; 2];
+        s.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"hi");
+    }
+    assert_eq!(held(), 3, "two tunnels and the page's connection");
+    // the cap is full: one more connection and one more tunnel are closed unanswered
+    let mut extra = tokio::net::TcpStream::connect(gw.addr).await.unwrap();
+    let _ = extra
+        .write_all(b"GET /app HTTP/1.1\r\nHost: shop.example\r\n\r\n")
+        .await;
+    let mut b = [0u8; 64];
+    let got = tokio::time::timeout(Duration::from_secs(5), extra.read(&mut b))
+        .await
+        .expect("closed, not left waiting");
+    assert!(
+        matches!(got, Ok(0) | Err(_)),
+        "one more connection: {:?}",
+        got.map(|n| String::from_utf8_lossy(&b[..n]).into_owned())
+    );
+    let (status, _) = ws_handshake(gw.addr, "/ws", "198.51.100.60").await;
+    assert_eq!(status, "", "one more tunnel");
+    let rejected = &gw.state.runtime.metrics.connections_rejected;
+    assert_eq!(rejected.load(Ordering::Relaxed), 2);
+    // a tunnel that closes gives its slot back
+    drop(tunnels.pop());
+    wait_for("the closed tunnel's slot", || held() == 2).await;
+    let (status, _keep) = ws_handshake(gw.addr, "/ws", "198.51.100.60").await;
+    assert!(status.contains("101"), "{status}");
 }
 
 #[tokio::test]
