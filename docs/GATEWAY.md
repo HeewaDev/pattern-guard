@@ -92,8 +92,8 @@ or delay is forwarded at once, and its decision-log line says what would have ha
 mode safe to run on real traffic, not invisible. The gateway still:
 
 - **Refuses, before any layer runs**, what it can't take in. These answers are the same in
-  both modes and are not in the decision log; all but the 400 and the header timeout are
-  counted in metrics (see [Connection-level protection](#connection-level-protection)):
+  both modes and are not in the decision log; all but the 400 are counted in metrics (see
+  [Connection-level protection](#connection-level-protection)):
   - **413** for a body over `max_body_bytes` (default 10 MiB; a `Content-Length` over it is
     refused before the body is read). An upload larger than that never reaches your
     application: raise `max_body_bytes` to your largest legitimate body before you deploy;
@@ -2032,7 +2032,10 @@ max_tunnels = 10000
   HTTP/1.1 connection carries one request at a time, so 256 matches the connection cap.
   Raise it if many users share one address (an office NAT) *and* your app holds requests
   open for long (long polling). The allow list is exempt.
-* `limits.header_read_timeout_secs`: clients that trickle headers (slowloris) are dropped.
+* `limits.header_read_timeout_secs` (default 10): clients that trickle headers
+  (slowloris) are dropped. The same timeout closes a keep-alive connection that waits
+  that long for its next request, and one that never sends a byte; only a connection
+  that sent part of a head and never a whole one is counted (`reason="header_timeout"`).
 * `limits.write_timeout_secs` (default 60, 0 = never): a client that takes none of the
   bytes waiting for it (an answer, a WebSocket frame) for this long is disconnected. This
   stops slow reads: a client that requests a large answer and then keeps its receive
@@ -2083,7 +2086,9 @@ Refusals are counted in `pattern_guard_requests_rejected_total{reason="body_time
 They happen before inspection, so they are not in the decision log, and they apply in
 detect mode too (see [What detect mode still does](#what-detect-mode-still-does)).
 Connections closed by the write timeout are counted in the same metric,
-`reason="write_timeout"`; the request was logged when its answer started.
+`reason="write_timeout"` (the request was logged when its answer started), and so are
+those closed by the header timeout with part of a head, `reason="header_timeout"`. A
+400 for a body whose framing breaks, or a client gone mid-body, is not counted.
 
 Volumetric L3/L4 floods must be absorbed upstream (ISP / CDN / cloud scrubbing). No
 software on your server can absorb more traffic than its uplink carries.

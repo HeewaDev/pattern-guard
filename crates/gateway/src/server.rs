@@ -168,6 +168,46 @@ pub(crate) struct ClientStream<S> {
     /// A write is waiting (and `timer` runs).
     waiting: bool,
     metrics: Arc<Metrics>,
+    seen: Arc<Seen>,
+}
+
+/// What a connection has done so far, to tell a slowloris client from an idle one when
+/// the header timeout closes it (hyper's `header_read_timeout` also runs while a
+/// keep-alive connection waits for its next request).
+#[derive(Default)]
+pub(crate) struct Seen {
+    /// Bytes have arrived (with `[tls]`: since the handshake).
+    read: std::sync::atomic::AtomicBool,
+    /// A request's head was complete (it reached the service).
+    served: std::sync::atomic::AtomicBool,
+}
+
+impl Seen {
+    /// A request's head started but never finished: bytes came, but never a whole head.
+    /// An idle keep-alive connection (a request was served) and one that never sent a
+    /// byte (a browser's preconnect) are not that.
+    fn partial_head(&self) -> bool {
+        self.read.load(Relaxed) && !self.served.load(Relaxed)
+    }
+
+    fn served(&self) {
+        if !self.served.load(Relaxed) {
+            self.served.store(true, Relaxed);
+        }
+    }
+
+    /// The TLS handshake is done: what it read is not part of a head.
+    fn handshaken(&self) {
+        self.read.store(false, Relaxed);
+    }
+}
+
+/// Counts a connection the header timeout closed with part of a head
+/// (`requests_rejected_total{reason="header_timeout"}`).
+fn count_header_timeout(metrics: &Metrics, seen: &Seen, e: &hyper::Error) {
+    if e.is_timeout() && seen.partial_head() {
+        metrics.rejected_header_timeout.fetch_add(1, Relaxed);
+    }
 }
 
 impl<S> ClientStream<S> {
@@ -178,7 +218,13 @@ impl<S> ClientStream<S> {
             timer: None,
             waiting: false,
             metrics,
+            seen: Arc::default(),
         }
+    }
+
+    /// What the connection has done, shared with its service.
+    fn seen(&self) -> Arc<Seen> {
+        self.seen.clone()
     }
 
     /// What a write polled: taken (or failed), the clock stops; waiting, see [`Self::wait`].
@@ -241,7 +287,13 @@ impl<S: AsyncRead + Unpin> AsyncRead for ClientStream<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if buf.filled().len() > before && !this.seen.read.load(Relaxed) {
+            this.seen.read.store(true, Relaxed);
+        }
+        polled
     }
 }
 
@@ -632,15 +684,21 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
         let header_timeout = Duration::from_secs(c.cfg.limits.header_read_timeout_secs.max(1));
         let write_timeout = (c.cfg.limits.write_timeout_secs > 0)
             .then(|| Duration::from_secs(c.cfg.limits.write_timeout_secs));
-        let stream = ClientStream::new(stream, write_timeout, state.runtime.metrics.clone());
+        let metrics = state.runtime.metrics.clone();
+        let stream = ClientStream::new(stream, write_timeout, metrics.clone());
+        let seen = stream.seen();
         let conn_token = token.child();
         let tls = c.tls.clone();
         // the connection's JA4 is the client fingerprint unless a trusted proxy sends one
         let use_ja4 = c.cfg.tls.ja4 && c.cfg.client_ip.fingerprint_header.is_none();
         tokio::spawn(async move {
             let _guard = guard;
+            let served = seen.clone();
             let Some(tls) = tls else {
-                let svc = service_fn(move |req| serve_request(st.clone(), peer, req, None));
+                let svc = service_fn(move |req| {
+                    served.served();
+                    serve_request(st.clone(), peer, req, None)
+                });
                 let mut b = http1::Builder::new();
                 b.timer(TokioTimer::new())
                     .header_read_timeout(header_timeout)
@@ -649,7 +707,10 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                 let conn = b
                     .serve_connection(TokioIo::new(stream), svc)
                     .with_upgrades();
-                shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown()).await;
+                let ended = shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown());
+                if let Some(Err(e)) = ended.await {
+                    count_header_timeout(&metrics, &seen, &e);
+                }
                 return;
             };
             // `[tls]`: the ClientHello is read and fingerprinted, then replayed into the
@@ -668,10 +729,14 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                     .fetch_add(1, Relaxed);
                 return;
             };
+            seen.handshaken();
             let fp = ja4
                 .filter(|_| use_ja4)
                 .map(|j| crate::tls::Fingerprint(j.into()));
-            let svc = service_fn(move |req| serve_request(st.clone(), peer, req, fp.clone()));
+            let svc = service_fn(move |req| {
+                served.served();
+                serve_request(st.clone(), peer, req, fp.clone())
+            });
             let mut b = auto::Builder::new(TokioExecutor::new());
             b.http1()
                 .timer(TokioTimer::new())
@@ -679,7 +744,13 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                 .keep_alive(true);
             b.http2().timer(TokioTimer::new());
             let conn = b.serve_connection_with_upgrades(TokioIo::new(stream), svc);
-            shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown()).await;
+            let ended = shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown());
+            // HTTP/2 has no header timeout: only an HTTP/1.1 connection's can be this
+            if let Some(Err(e)) = ended.await {
+                if let Some(e) = e.downcast_ref::<hyper::Error>() {
+                    count_header_timeout(&metrics, &seen, e);
+                }
+            }
         });
     }
 }

@@ -108,21 +108,22 @@ impl Token {
 }
 
 /// Drives one connection. When the shutdown starts, `graceful` asks it to finish
-/// (hyper's `graceful_shutdown`); when the grace period is over, it is dropped.
+/// (hyper's `graceful_shutdown`); when the grace period is over, it is dropped. Returns
+/// how the connection ended, `None` when it was dropped.
 pub(crate) async fn serve_conn<C: Future>(
     conn: C,
     mut token: Token,
     graceful: impl FnOnce(Pin<&mut C>),
-) {
+) -> Option<C::Output> {
     let mut conn = std::pin::pin!(conn);
     tokio::select! {
-        _ = conn.as_mut() => return,
+        ended = conn.as_mut() => return Some(ended),
         _ = token.reached(Phase::Draining) => {}
     }
     graceful(conn.as_mut());
     tokio::select! {
-        _ = conn.as_mut() => {}
-        _ = token.reached(Phase::Closing) => {}
+        ended = conn.as_mut() => Some(ended),
+        _ = token.reached(Phase::Closing) => None,
     }
 }
 

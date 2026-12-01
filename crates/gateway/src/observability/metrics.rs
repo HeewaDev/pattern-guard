@@ -55,6 +55,9 @@ pub struct Metrics {
     /// Connections closed because the client took none of the bytes waiting for it for
     /// `limits.write_timeout_secs` (slow read; `server::ClientStream`).
     pub rejected_write_timeout: AtomicU64,
+    /// Connections closed by `limits.header_read_timeout_secs` with part of a request
+    /// head (slowloris); idle keep-alive connections closed by it are not counted.
+    pub rejected_header_timeout: AtomicU64,
     /// Saves of the learned state (`[persistence]`) that succeeded / failed.
     pub state_saves_ok: AtomicU64,
     pub state_saves_failed: AtomicU64,
@@ -407,13 +410,14 @@ impl Metrics {
         c(
             &mut s,
             "pattern_guard_requests_rejected_total",
-            "Requests refused by a connection-level limit before inspection, and connections closed by one (write_timeout), by reason.",
+            "Requests refused by a connection-level limit before inspection, and connections closed by one (write_timeout, header_timeout), by reason.",
         );
         for (reason, v) in [
             ("body_timeout", &self.rejected_body_timeout),
             ("body_budget", &self.rejected_body_budget),
             ("in_flight_per_ip", &self.rejected_in_flight),
             ("write_timeout", &self.rejected_write_timeout),
+            ("header_timeout", &self.rejected_header_timeout),
         ] {
             let _ = writeln!(
                 s,
