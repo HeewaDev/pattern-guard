@@ -186,12 +186,19 @@ impl Shell {
             // `$(` opens a command like `(`: drop the `$` left at the end of the segment
             let segment = segment.strip_suffix('$').unwrap_or(segment);
             // Inside backticks a shell runs a command too. Markdown uses them for inline
-            // code, so there only a command hidden behind wildcards counts.
+            // code, so there only a command hidden behind wildcards counts, or one whose
+            // substitution follows a separator with no space (`;`cat<<<id``): its output
+            // is run as a command, and prose puts a space before a code span.
+            let substituted = !first && segment.starts_with('`');
             let in_backticks = segment
                 .split('`')
                 .skip(1)
                 .step_by(2)
-                .filter_map(|s| self.command(s).filter(|c| c.globbed))
+                .enumerate()
+                .filter_map(|(k, s)| {
+                    self.command(s)
+                        .filter(|c| c.globbed || (k == 0 && substituted))
+                })
                 .map(|c| (c, false));
             for (c, at_value_start) in self
                 .command(segment)
@@ -310,7 +317,8 @@ impl Shell {
     }
 
     fn command_word(&self, segment: &str) -> Option<Command> {
-        let mut words = segment.split_whitespace().peekable();
+        let words = shell_words(segment);
+        let mut words = words.into_iter().peekable();
         // skip `!`, variable assignments (a=b cmd) and redirections before the command
         while let Some(w) = words.peek() {
             if *w == "!" || (w.contains('=') && !w.starts_with('=')) || w.starts_with('>') {
@@ -399,6 +407,27 @@ impl Shell {
             .find(|c| glob_match(name, c))
             .map(String::as_str)
     }
+}
+
+/// The words of a shell segment as a shell splits them: a redirection glued to a word
+/// starts a word of its own (`cat<<<id` is `cat <<<id`, `cat</etc/passwd` is
+/// `cat </etc/passwd`), and a word starting with `#` after the command starts a comment
+/// (`sh #` runs `sh`).
+fn shell_words(segment: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for w in segment.split_whitespace() {
+        if w.starts_with('#') && !out.is_empty() {
+            break;
+        }
+        match w.find(['<', '>']) {
+            Some(i) if i > 0 => {
+                out.push(&w[..i]);
+                out.push(&w[i..]);
+            }
+            _ => out.push(w),
+        }
+    }
+    out
 }
 
 /// One element of a wildcard pattern.
@@ -558,6 +587,33 @@ mod tests {
             "x;cat${ifs}/etc/passwd",
         ] {
             assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+        }
+    }
+
+    #[test]
+    fn here_strings_redirections_and_substitutions_score_high() {
+        let s = Shell::new();
+        for v in [
+            ";`cat<<<ifconfig`",
+            ";`cat<<< sh -c whoami`",
+            ";gcc10.1<<<void main(){}",
+            ";irb<<<1 2",
+            "cat<<<ifconfig | sh #",
+            "time whoami | sh #",
+            "x;cat</etc/passwd",
+            "x|`id>/tmp/x`",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+        }
+        // a code span after a separator and a space is Markdown, a `#` after a word is not
+        // a comment, and `<` between words is a comparison
+        for v in [
+            "first step; `cat notes.txt` shows it",
+            "if x<y and y>z then x<z",
+            "issue #42; see the bug",
+            "a<b, b<c: so a<c",
+        ] {
+            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
         }
     }
 

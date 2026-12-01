@@ -38,6 +38,9 @@ const ATTACKS: &[(&str, &str)] = &[
     ("sqli", "a'or'a"),
     ("sqli", "x' ?| '$.a'"),
     ("sqli", "1 or '{\"a\":1}'::jsonb @> '{}'"),
+    // here-strings and command substitution in command position
+    ("cmdi", ";`cat<<<ifconfig`"),
+    ("cmdi", "cat<<<whoami | sh #"),
     // XSS
     ("xss", "<script>alert(1)</script>"),
     ("xss", "<img src=x onerror=alert(1)>"),
@@ -246,6 +249,9 @@ const BENIGN: &[&str] = &[
     "and 1/2 cup of sugar",
     "use std::collections::HashMap;",
     "array[0] holds the first item",
+    // comparisons and `#` in text
+    "if x<y and y>z then x<z",
+    "issue #42; see the bug",
 ];
 
 #[test]
