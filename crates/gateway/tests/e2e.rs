@@ -5465,6 +5465,33 @@ async fn websocket_upgrades_are_judged_then_tunnelled() {
     assert!(status.contains("426"), "{status}");
 }
 
+/// A tunnel is idle by nature: with no bytes waiting for the client, the write timeout
+/// (`limits.write_timeout_secs`) never runs, however long the quiet spell.
+#[tokio::test]
+async fn websocket_tunnels_stay_open_past_the_write_timeout_while_idle() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let up = start_ws_upstream().await;
+    let extra = "[websocket]\nenabled = true\n[limits]\nwrite_timeout_secs = 1\n";
+    let gw = start_gateway_for(up, extra).await;
+    let (status, mut s) = ws_handshake(gw.addr, "/ws", "198.51.100.33").await;
+    assert!(status.contains("101"), "{status}");
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    s.write_all(b"still here").await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf[..n], b"still here");
+    let cut = gw
+        .state
+        .runtime
+        .metrics
+        .rejected_write_timeout
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(cut, 0);
+}
+
 #[tokio::test]
 async fn websocket_is_off_by_default_and_capped() {
     let up = start_ws_upstream().await;

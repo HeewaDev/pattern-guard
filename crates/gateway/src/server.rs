@@ -1,12 +1,15 @@
 //! Connection-level protection: the accept loop for the protected listener (per-IP
 //! connection cap with trusted proxies exempt, header-read timeout against slowloris,
-//! one task per connection, stopped by the graceful shutdown in `shutdown.rs`), the
+//! write timeout against slow readers ([`ClientStream`]), one task per connection,
+//! stopped by the graceful shutdown in `shutdown.rs`), the
 //! in-flight request cap per resolved client IP, and the
 //! request-body reader (minimum rate / stall timeout, global budget for buffered body
 //! bytes). The global budget for answers read before they are passed on
 //! ([`Buffered::Responses`], [`Held`]) works the same way.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -23,6 +26,7 @@ use hyper::service::service_fn;
 use hyper::{Response, StatusCode, header};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 
 use crate::ipnet::{any_contains, normalize};
@@ -143,6 +147,139 @@ where
 
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()
+    }
+}
+
+/// The client's side of a connection on the protected listener, closed when the client
+/// takes none of the bytes waiting for it for `limits.write_timeout_secs` (a slow read:
+/// the client keeps its connection, and the answer's buffers with it, by not reading).
+///
+/// It is about progress, not a deadline: the clock starts when a write has to wait
+/// (`Pending`) and is stopped by any write the socket takes, so a slow download that
+/// keeps moving is never cut, and an idle connection (keep-alive, a quiet WebSocket
+/// tunnel) has no write waiting. It sits under TLS, so TLS records count as bytes.
+/// Reads pass through untouched.
+pub(crate) struct ClientStream<S> {
+    inner: S,
+    /// `None`: no limit (`write_timeout_secs = 0`).
+    limit: Option<Duration>,
+    /// The deadline of the write waiting now; kept between stalls to be reset.
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// A write is waiting (and `timer` runs).
+    waiting: bool,
+    metrics: Arc<Metrics>,
+}
+
+impl<S> ClientStream<S> {
+    pub(crate) fn new(inner: S, limit: Option<Duration>, metrics: Arc<Metrics>) -> Self {
+        Self {
+            inner,
+            limit,
+            timer: None,
+            waiting: false,
+            metrics,
+        }
+    }
+
+    /// What a write polled: taken (or failed), the clock stops; waiting, see [`Self::wait`].
+    fn written(
+        &mut self,
+        cx: &mut Context<'_>,
+        polled: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        if polled.is_ready() {
+            self.waiting = false;
+            return polled;
+        }
+        self.wait(cx)
+    }
+
+    /// What a flush or shutdown polled: it moves no bytes of its own, so it never stops
+    /// the clock; waiting, see [`Self::wait`].
+    fn flushed(
+        &mut self,
+        cx: &mut Context<'_>,
+        polled: Poll<io::Result<()>>,
+    ) -> Poll<io::Result<()>> {
+        if polled.is_ready() {
+            return polled;
+        }
+        self.wait(cx)
+    }
+
+    /// A write is waiting for the client: starts the clock if it isn't running; past the
+    /// limit, fails the write with `TimedOut` (which closes the connection) and counts it.
+    fn wait<T>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<T>> {
+        let Some(limit) = self.limit else {
+            return Poll::Pending;
+        };
+        if !self.waiting {
+            let deadline = tokio::time::Instant::now() + limit;
+            match &mut self.timer {
+                Some(t) => t.as_mut().reset(deadline),
+                None => self.timer = Some(Box::pin(tokio::time::sleep_until(deadline))),
+            }
+            self.waiting = true;
+        }
+        // polled with `cx`, so the task wakes at the deadline even if the socket doesn't
+        let expired = (self.timer.as_mut()).is_some_and(|t| t.as_mut().poll(cx).is_ready());
+        if !expired {
+            return Poll::Pending;
+        }
+        self.waiting = false;
+        self.metrics.rejected_write_timeout.fetch_add(1, Relaxed);
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the client took no bytes for limits.write_timeout_secs",
+        )))
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for ClientStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for ClientStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.inner).poll_write(cx, buf);
+        this.written(cx, polled)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        this.written(cx, polled)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.inner).poll_flush(cx);
+        this.flushed(cx, polled)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.inner).poll_shutdown(cx);
+        this.flushed(cx, polled)
     }
 }
 
@@ -493,6 +630,9 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
         };
         let st = state.clone();
         let header_timeout = Duration::from_secs(c.cfg.limits.header_read_timeout_secs.max(1));
+        let write_timeout = (c.cfg.limits.write_timeout_secs > 0)
+            .then(|| Duration::from_secs(c.cfg.limits.write_timeout_secs));
+        let stream = ClientStream::new(stream, write_timeout, state.runtime.metrics.clone());
         let conn_token = token.child();
         let tls = c.tls.clone();
         // the connection's JA4 is the client fingerprint unless a trusted proxy sends one
@@ -584,6 +724,84 @@ mod guard_tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod write_timeout_tests {
+    use super::*;
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn cut(m: &Metrics) -> u64 {
+        m.rejected_write_timeout.load(Relaxed)
+    }
+
+    /// The gateway's end of a connection whose client end has a 64-byte buffer.
+    fn conn(
+        limit: Option<Duration>,
+    ) -> (
+        ClientStream<tokio::io::DuplexStream>,
+        tokio::io::DuplexStream,
+        Arc<Metrics>,
+    ) {
+        let (ours, client) = tokio::io::duplex(64);
+        let m = Arc::new(Metrics::default());
+        (ClientStream::new(ours, limit, m.clone()), client, m)
+    }
+
+    #[tokio::test]
+    async fn a_client_that_takes_nothing_is_cut_and_counted() {
+        let (mut s, _client, m) = conn(Some(Duration::from_millis(50)));
+        let start = Instant::now();
+        let r = tokio::time::timeout(Duration::from_secs(5), s.write_all(&[b'x'; 1024]))
+            .await
+            .expect("cut by the write timeout, not by the test's");
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert_eq!(cut(&m), 1);
+    }
+
+    #[tokio::test]
+    async fn a_slow_client_that_keeps_taking_bytes_is_never_cut() {
+        let limit = Duration::from_millis(100);
+        let (mut s, mut client, m) = conn(Some(limit));
+        // 64 bytes every 30 ms: 1 KiB takes ~0.5 s, five times the limit
+        let reader = tokio::spawn(async move {
+            let mut got = 0;
+            let mut buf = [0u8; 64];
+            while got < 1024 {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                got += client.read(&mut buf).await.unwrap();
+            }
+            got
+        });
+        let start = Instant::now();
+        s.write_all(&[b'x'; 1024]).await.unwrap();
+        s.flush().await.unwrap();
+        assert_eq!(reader.await.unwrap(), 1024);
+        assert!(start.elapsed() > limit * 3, "{:?}", start.elapsed());
+        assert_eq!(cut(&m), 0);
+    }
+
+    #[tokio::test]
+    async fn an_idle_connection_has_no_write_waiting() {
+        let (mut s, mut client, m) = conn(Some(Duration::from_millis(50)));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        s.write_all(b"after a quiet spell").await.unwrap();
+        s.flush().await.unwrap();
+        let mut buf = [0u8; 32];
+        let n = client.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"after a quiet spell");
+        assert_eq!(cut(&m), 0);
+    }
+
+    #[tokio::test]
+    async fn without_a_limit_a_write_waits_for_ever() {
+        let (mut s, _client, m) = conn(None);
+        let r = tokio::time::timeout(Duration::from_millis(200), s.write_all(&[b'x'; 1024])).await;
+        assert!(r.is_err(), "still waiting");
+        assert_eq!(cut(&m), 0);
     }
 }
 

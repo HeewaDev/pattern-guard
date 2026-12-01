@@ -105,7 +105,9 @@ mode safe to run on real traffic, not invisible. The gateway still:
   - **429** over `limits.max_requests_in_flight_per_ip` requests in progress per client IP;
   - no answer at all: a connection over `limits.max_connections_per_ip` from one peer
     address (trusted proxies exempt) is closed at once, and so is one whose headers don't
-    arrive within `limits.header_read_timeout_secs`.
+    arrive within `limits.header_read_timeout_secs`;
+  - a cut answer: a connection whose client takes none of the bytes waiting for it for
+    `limits.write_timeout_secs` (default 60 s) is closed, mid-answer or mid-tunnel.
 - **Answers some requests itself:** 503 for a WebSocket upgrade over `[websocket]
   max_tunnels`, 503 when handling a request fails inside the gateway (a bug), 502 / 504
   when the upstream fails or times out, and `/.pattern-guard/verify` (the challenge's own
@@ -2031,6 +2033,18 @@ max_tunnels = 10000
   Raise it if many users share one address (an office NAT) *and* your app holds requests
   open for long (long polling). The allow list is exempt.
 * `limits.header_read_timeout_secs`: clients that trickle headers (slowloris) are dropped.
+* `limits.write_timeout_secs` (default 60, 0 = never): a client that takes none of the
+  bytes waiting for it (an answer, a WebSocket frame) for this long is disconnected. This
+  stops slow reads: a client that requests a large answer and then keeps its receive
+  window shut holds its connection, an upstream connection and the answer's buffers
+  (0.8–1.2 MiB per connection, measured with slowhttptest) for as long as it likes
+  otherwise. It is about progress, not a deadline, like nginx's `send_timeout` (also 60 s):
+  the clock runs only while a write is waiting and starts again whenever the client takes
+  bytes, so a large download over a slow mobile link is never cut as long as it moves,
+  and an idle keep-alive connection or a quiet WebSocket tunnel has nothing waiting. Only
+  a connection that takes nothing for a whole minute while bytes wait for it (a client
+  gone, or attacking) is closed. With `[tls]` the limit is on the encrypted bytes, so it
+  covers HTTPS and HTTP/2 alike.
 * `max_body_bytes`: larger bodies get 413 before any work is done (a `Content-Length`
   over the limit is refused before the body is read).
 * `limits.body_read_timeout_secs` (default 30) and `limits.body_min_bytes_per_sec`
@@ -2068,6 +2082,8 @@ Refusals are counted in `pattern_guard_requests_rejected_total{reason="body_time
 "body_budget" | "in_flight_per_ip"}` (and 413s in `pattern_guard_body_too_large_total`).
 They happen before inspection, so they are not in the decision log, and they apply in
 detect mode too (see [What detect mode still does](#what-detect-mode-still-does)).
+Connections closed by the write timeout are counted in the same metric,
+`reason="write_timeout"`; the request was logged when its answer started.
 
 Volumetric L3/L4 floods must be absorbed upstream (ISP / CDN / cloud scrubbing). No
 software on your server can absorb more traffic than its uplink carries.
@@ -2366,6 +2382,7 @@ attacker-sized value:
 | `[bola]` owned objects per user | `bola.max_users` users (default 20 000, least recently active evicted) | two Bloom filters of `max_ids_per_user` (512) hashed ids, 1 KiB each (the second only once the first is full); one answer adds at most 256 |
 | `[bola]` windows per user and endpoint, sharers per object | `bola.max_users` windows; 100 000 objects | ~0.6 KiB per window, ~1.1 KiB with the last 32 unowned numeric ids (as block hashes); ~60 bytes per object (at most 4 users each, hashed) |
 | `[bola]` answers being read for ids | 64 MiB in total, `bola.max_response_bytes` each | the answer's bytes so far; past the total an answer is read only as far as it got (`pattern_guard_bola_unread_responses_total`) |
+| Answers waiting for a client that doesn't read (slow read) | the connections open (`limits.max_connections_per_ip` per peer address; no cap across addresses), each for at most `limits.write_timeout_secs` (60 s) without progress | 0.8–1.2 MiB of RSS per connection (hyper's write queue towards the client and read buffer from the app, measured with slowhttptest -X), and two file descriptors; 1 000 such connections from 250 addresses: 36 → 839 MiB. The allocator keeps the freed memory: RSS stayed at its peak after they closed |
 | WebSocket tunnels (`[websocket]`) | `max_tunnels` (default 10 000) open at once; more get 503 | the client's connection and one to the app, with their buffers (8 KiB each way) |
 | Sessions (`[sessions]`) | `max_sessions` (default 100 000; least recently used evicted) | ~150 bytes keyed by a 64-bit hash of the IP or account; stage times, counts and three hashed 404 paths, no path, value or token |
 | Clean answers per route (`[exploit_detection]`) | `max_routes` (default 10 000; least recently used evicted) | the last 16 sizes, record counts and latencies, keyed by a 64-bit hash of the route: ~200 bytes, nothing of the answers |
@@ -2405,6 +2422,13 @@ linear scan; keep CrowdSec range decisions to a few thousand.
   inspected.
 * Request bodies are buffered (up to `max_body_bytes` each, `limits.max_buffered_body_bytes`
   in total) for inspection; responses are streamed.
+* No cap on connections across addresses: `limits.max_connections_per_ip` bounds one
+  peer address, not many. A slow reader costs 0.8–1.2 MiB and two file descriptors
+  until `limits.write_timeout_secs` cuts it, so a slow read from many addresses costs
+  memory and descriptors in proportion. Give the gateway a descriptor limit well above
+  the connections you expect (the systemd unit sets `LimitNOFILE=65536`): at a limit of
+  1 024, 636 slow readers from 250 addresses took every descriptor, and new clients were
+  refused (`accept error: Too many open files`) until the write timeout freed them.
 * CrowdSec local API over `http://` only (it normally runs on localhost).
 * Single process: reputation, clearances and ML state are per instance (set `challenge.secret`
   so clearances work across instances behind a load balancer).

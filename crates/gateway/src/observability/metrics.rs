@@ -52,6 +52,9 @@ pub struct Metrics {
     /// Requests refused with 429: the client already had `limits.max_requests_in_flight_per_ip`
     /// requests in progress.
     pub rejected_in_flight: AtomicU64,
+    /// Connections closed because the client took none of the bytes waiting for it for
+    /// `limits.write_timeout_secs` (slow read; `server::ClientStream`).
+    pub rejected_write_timeout: AtomicU64,
     /// Saves of the learned state (`[persistence]`) that succeeded / failed.
     pub state_saves_ok: AtomicU64,
     pub state_saves_failed: AtomicU64,
@@ -404,12 +407,13 @@ impl Metrics {
         c(
             &mut s,
             "pattern_guard_requests_rejected_total",
-            "Requests refused by a connection-level limit before inspection, by reason.",
+            "Requests refused by a connection-level limit before inspection, and connections closed by one (write_timeout), by reason.",
         );
         for (reason, v) in [
             ("body_timeout", &self.rejected_body_timeout),
             ("body_budget", &self.rejected_body_budget),
             ("in_flight_per_ip", &self.rejected_in_flight),
+            ("write_timeout", &self.rejected_write_timeout),
         ] {
             let _ = writeln!(
                 s,

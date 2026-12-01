@@ -101,6 +101,9 @@ max_requests_in_flight_per_ip = 256    # per client IP after trusted_proxies (wo
 header_read_timeout_secs = 10          # slowloris protection
 body_read_timeout_secs = 30            # a body must bring body_min_bytes_per_sec × this many bytes
 body_min_bytes_per_sec = 1024          #   in every period, else 408 (0 = only a stall times out)
+write_timeout_secs = 60                # a client that takes none of the bytes waiting for it
+                                       #   for this long is closed (slow read); progress, not
+                                       #   a deadline: slow downloads that move are fine (0 = never)
 max_buffered_body_bytes = 268435456    # request bodies buffered at once by all clients, else 503
 max_buffered_response_bytes = 268435456  # answers read for leaks / decoys at once; past it
                                        #   an answer is passed on unread (0 = unlimited)

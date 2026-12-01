@@ -543,6 +543,13 @@ pub struct LimitsConfig {
     /// a stall of a whole period times out.
     #[serde(default = "d_body_min_rate")]
     pub body_min_bytes_per_sec: u64,
+    /// Seconds the client may take none of the bytes the gateway has for it (an answer,
+    /// a WebSocket frame) before its connection is closed (slow-read protection). It is
+    /// about progress, not a deadline: the clock runs only while a write is waiting and
+    /// starts again whenever the client takes bytes, so a slow download that keeps
+    /// moving is never cut, and an idle connection is not waiting. 0 = never.
+    #[serde(default = "d_write_timeout")]
+    pub write_timeout_secs: u64,
     /// Request-body bytes buffered at once across all requests (0 = unlimited). A
     /// request that would go over it gets 503. Never less than `max_body_bytes`.
     #[serde(default = "d_buffered_bodies")]
@@ -605,6 +612,10 @@ impl GatewayConfig {
 /// Largest `limits.shutdown_grace_secs`: an hour (no request needs longer, and a typo
 /// shouldn't make a stop hang for days).
 pub const MAX_SHUTDOWN_GRACE_SECS: u64 = 3_600;
+
+/// Largest `limits.write_timeout_secs` (other than 0, never): a day. A client that takes
+/// no bytes for longer is gone, and a typo mustn't turn the limit off.
+pub const MAX_WRITE_TIMEOUT_SECS: u64 = 86_400;
 
 /// Smallest `limits.decision_log_queue_bytes`: room for the largest line (values and
 /// findings are truncated, see `proxy/decision_log.rs`).
@@ -1983,6 +1994,9 @@ fn d_body_timeout() -> u64 {
 fn d_body_min_rate() -> u64 {
     1024
 }
+fn d_write_timeout() -> u64 {
+    60
+}
 fn d_buffered_bodies() -> usize {
     256 * 1024 * 1024
 }
@@ -2227,6 +2241,11 @@ impl GatewayConfig {
         }
         if self.limits.body_read_timeout_secs == 0 {
             return Err("limits.body_read_timeout_secs must be at least 1".into());
+        }
+        if self.limits.write_timeout_secs > MAX_WRITE_TIMEOUT_SECS {
+            return Err(format!(
+                "limits.write_timeout_secs must be at most {MAX_WRITE_TIMEOUT_SECS} (0 = never)"
+            ));
         }
         if self.limits.max_bans == 0 || self.limits.max_intel_entries_per_source == 0 {
             return Err(
@@ -2870,6 +2889,10 @@ mod tests {
         assert_eq!(c.limits.shutdown_grace_secs, 7);
         assert!(!bad("shutdown_grace_secs = 0"));
         assert!(bad("shutdown_grace_secs = 3601"));
+        assert_eq!(c.limits.write_timeout_secs, 60);
+        assert!(!bad("write_timeout_secs = 0"), "0 = never");
+        assert!(!bad("write_timeout_secs = 86400"));
+        assert!(bad("write_timeout_secs = 86401"));
     }
 
     #[test]
