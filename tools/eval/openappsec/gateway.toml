@@ -1,0 +1,123 @@
+# open-appsec WAF Comparison Project (recorded legitimate requests, malicious payloads):
+# WAF at its default paranoia (1), prevent mode. scripts/bench_openappsec.sh copies this
+# file and engine.toml into tools/eval/data/openappsec/runs/<run>/ and starts the gateway
+# there, so the decision log lands in the git-ignored data directory. For
+# `[waf] paranoia = 2` the script edits `paranoia` in the copy (and the three ports when
+# PORT is set), nothing else.
+#
+# Derived from config/gateway.toml.example, like tools/eval/gotestwaf/gateway.toml. Every
+# layer that blocks by *client* (bans, behavioural enforcement, near-duplicates, sessions,
+# rate limits, traps, deception, reputation feeds) is off or neutralised, so only what the
+# gateway does per request (protocol checks and the WAF) is graded.
+
+listen = "127.0.0.1:28080"
+upstream = "http://127.0.0.1:28081"   # tools/eval/gotestwaf/upstream.py: 200 to everything
+mode = "prevent"
+admin_listen = "127.0.0.1:28082"
+guard_config = "engine.toml"          # client 127.0.0.1 is a trusted actor: always Allow
+max_body_bytes = 10485760
+upstream_timeout_secs = 30
+delay_max_secs = 5
+forward_scores = true
+
+[admin]
+metrics_public = false
+hosts = []
+
+[client_ip]
+trusted_proxies = []                  # no proxy: the client is the TCP peer, headers ignored
+header = "x-forwarded-for"
+
+[limits]                              # example defaults
+max_connections_per_ip = 256
+max_requests_in_flight_per_ip = 256
+header_read_timeout_secs = 10
+body_read_timeout_secs = 30
+body_min_bytes_per_sec = 1024
+max_buffered_body_bytes = 268435456
+decision_log_queue_bytes = 16777216
+max_bans = 100000
+max_intel_entries_per_source = 500000
+shutdown_grace_secs = 7
+
+[persistence]                         # off: no state carried between runs
+
+[waf]                                 # example defaults
+enabled = true
+block_score = 7.0
+log_score = 4.0
+inspect_body_bytes = 65536
+paranoia = 1
+flag_oversize = true
+exclude_paths = ["/healthz"]
+exclude_params = []
+exclusion_packages = []
+
+[waf.near_duplicate]
+enabled = false                       # blocks/bans by client history: off for grading
+
+[challenge]
+enabled = false
+
+[access]
+allow = []
+deny = []
+challenge = []
+
+[crowdsec]
+enabled = false
+
+[log]
+decisions = "decisions.jsonl"         # next to the copied config
+include_allowed = false               # mitigations only
+mask = true                           # recorded real-site traffic: mask secrets (the default)
+
+[bans]
+enabled = false                       # would ban the single test client
+
+[traps]
+paths = []
+
+[deception]
+enabled = false
+
+[block_response]
+mode = "standard"
+
+[protocol]                            # example defaults (per request, not per client)
+enabled = true
+allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+max_url_bytes = 8192
+max_headers = 100
+max_header_bytes = 32768
+max_query_args = 512
+block_null_bytes = true
+require_host = true
+restricted_extensions = []
+
+[response_inspection]
+enabled = false
+
+[exploit_detection]
+enabled = false
+
+[verified_bots]
+enabled = false
+
+[authz]
+enabled = false
+
+[tls]
+enabled = false
+
+[websocket]
+enabled = false
+
+[sessions]
+enabled = false
+
+[api]
+enforce = "off"
+
+[origin_auth]
+enabled = false

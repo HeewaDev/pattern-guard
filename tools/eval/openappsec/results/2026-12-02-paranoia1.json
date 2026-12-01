@@ -1,0 +1,5757 @@
+{
+ "Legitimate": {
+  "gateway_decision_log": {
+   "blocks": 32291,
+   "causes": [
+    {
+     "class": "session_fixation",
+     "count": 6580,
+     "example": {
+      "location": "param-name:sessionid",
+      "method": "POST",
+      "path": "/x/x9/x",
+      "sample_shape": "x",
+      "score": 8.0
+     },
+     "indicators": "session_id_parameter_foreign_referer",
+     "layer": "waf",
+     "location": "param-name"
+    },
+    {
+     "class": "command_injection",
+     "count": 3187,
+     "example": {
+      "location": "json:[N].query",
+      "method": "POST",
+      "path": "/x/x/x",
+      "sample_shape": "x x_x($x: [x], $x: [x], $x: x, $x: x!, $x: x, $x: x",
+      "score": 7.0
+     },
+     "indicators": "shell_chained_command+shell_command_sequence",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "ssrf",
+     "count": 3047,
+     "example": {
+      "location": "json:entries[N].server_ip",
+      "method": "POST",
+      "path": "/x/x",
+      "sample_shape": "9.9.9.9:9",
+      "score": 7.0
+     },
+     "indicators": "ssrf_internal_address",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "sql_injection",
+     "count": 2063,
+     "example": {
+      "location": "cookie:SEED",
+      "method": "GET",
+      "path": "/x/9/9x9x9x",
+      "sample_shape": "-9||9-9,9-9,9-9,9-9,9-9",
+      "score": 7.0
+     },
+     "indicators": "sql_numeric_breakout",
+     "layer": "waf",
+     "location": "cookie"
+    },
+    {
+     "class": "command_injection",
+     "count": 1690,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x9x_x/x9x9x9x/x9x/x/x9x-x",
+      "sample_shape": "9;9;9;9;9,9,9,9,9,9;>?x9&x9x.x)x_x%x9x(;/&x%-&x`/x,x9x}9x(x|%x]x?x.x(x9x-x;x_9x) x^x9:x/x%x(x$",
+      "score": 9.0
+     },
+     "indicators": "shell_chained_command+shell_command_sequence+shell_dangerous_command",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "java_injection",
+     "count": 1658,
+     "example": {
+      "location": "cookie:FeatureContext",
+      "method": "GET",
+      "path": "/x-x/x.x/x.x",
+      "sample_shape": "x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x",
+      "score": 8.0
+     },
+     "indicators": "java_serialized_object",
+     "layer": "waf",
+     "location": "cookie"
+    },
+    {
+     "class": "sql_injection",
+     "count": 1463,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x-x9x9x/x9x9x9x/x9x/x/x",
+      "sample_shape": "9;9;9;9;9;x9x9/x9x9x9+9x=;9,9,9,9,9,9;\"\"x\"x\"x^x\"%.x\"-x\"x!\"9\"\"x\"x:\"}\"^x\"x{x\"x/x\"^\"x\"x&9\"x;^\"/\"*/]x9[{\u2026",
+      "score": 8.0
+     },
+     "indicators": "quote_comment+sql_json_operator",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "xss",
+     "count": 1181,
+     "example": {
+      "location": "cookie:s_sq",
+      "method": "GET",
+      "path": "/x/x.x/x-x-x/-/x/x9x9/x/x.x",
+      "sample_shape": "x=&x.&x.&x.&x=x=x9&x=x&x=x&x=9&.x&.x&.x&x=x=x9&x=9&x=javascript:x(9)&x=x",
+      "score": 10.0
+     },
+     "indicators": "js_uri+js_uri_call",
+     "layer": "waf",
+     "location": "cookie"
+    },
+    {
+     "class": "command_injection",
+     "count": 794,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x9x_x/x9x9x9x/x9x/x/x9x-x",
+      "sample_shape": "9;9;9;9;9,9,9,9,9,9;x9&x:x9x9x=!x~{(x)x(;/,x.,%x^@x`<x?x=x%x%x[x)%x>(/9x^x=^x9x|x<x+x)&x-x9x9x@}.x{?\u2026",
+      "score": 9.0
+     },
+     "indicators": "command_substitution+shell_chained_command",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "protocol_violation",
+     "count": 680,
+     "example": {
+      "location": "body",
+      "method": "POST",
+      "path": "/x-x-then-x-x-x-x-and-x-x/9",
+      "sample_shape": "x x x 9 x",
+      "score": 7.0
+     },
+     "indicators": "inspection_limit",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "command_injection",
+     "count": 560,
+     "example": {
+      "location": "body",
+      "method": "POST",
+      "path": "/x/x_x9x",
+      "sample_shape": "|x|https://x9.x.x/x9/x|x|9|x|x9^x9^sh9|x|x9x9x9x9x-9x9x9|x|9|x|9|x|9,9|9|x|x|x|9|9|x",
+      "score": 7.0
+     },
+     "indicators": "shell_chained_command+shell_command_sequence",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "session_fixation",
+     "count": 556,
+     "example": {
+      "location": "param-name:sessionid",
+      "method": "GET",
+      "path": "/x/x9/x/9.9.9.9",
+      "sample_shape": "x",
+      "score": 8.0
+     },
+     "indicators": "session_id_parameter_without_referer",
+     "layer": "waf",
+     "location": "param-name"
+    },
+    {
+     "class": "sql_injection",
+     "count": 496,
+     "example": {
+      "location": "cookie:CookieConsent",
+      "method": "POST",
+      "path": "/x",
+      "sample_shape": "{x:'-9',x:x,x:x,x:x,x:x,x:'x',x:9,x:9,x:'x-9'}",
+      "score": 7.0
+     },
+     "indicators": "sql_string_breakout",
+     "layer": "waf",
+     "location": "cookie"
+    },
+    {
+     "class": "command_injection",
+     "count": 481,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x9x_x/x9x9x9x/x9x/x/x9x-x",
+      "sample_shape": "9;9;9;9;9,9,9,9,9,9;x+x&}?x9x9x,x|x#x+x*x*![.9$[^x]x!>x^x_x.x9x@x<x-x9|x>#x/x*x9;x{9.x9`&9~x9x~x<x9x\u2026",
+      "score": 7.0
+     },
+     "indicators": "shell_chained_command+shell_dangerous_command",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "path_traversal",
+     "count": 447,
+     "example": {
+      "location": "path",
+      "method": "GET",
+      "path": "/x/x.x",
+      "sample_shape": "/x/x.x",
+      "score": 7.0
+     },
+     "indicators": "restricted_file",
+     "layer": "waf",
+     "location": "path"
+    },
+    {
+     "class": "command_injection",
+     "count": 419,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x9x_x/x9x9x9x/x9x/x/x9x-x",
+      "sample_shape": "9;9;9;9;9,9,9,9,9,9;x9&x>x9x9x-x9x-x9.x9,)x=/x+~x9x|-x([x}x^#x-x^x>x@@x)x(;x9x.x9x<x,x x_x/x|9x)<x9!\u2026",
+      "score": 10.0
+     },
+     "indicators": "shell_chained_command+shell_command_args+shell_command_sequence",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "ssrf",
+     "count": 390,
+     "example": {
+      "location": "body:cd[parameters]",
+      "method": "POST",
+      "path": "/x/",
+      "sample_shape": "[{\"x\":\"9\",\"x\":{\"@x\":\"http://schema.x\",\"@x\":\"x\",\"x\":{\"x\":\"x\"}}},{\"x\":\"9\"",
+      "score": 7.0
+     },
+     "indicators": "url_parser_confusion",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "command_injection",
+     "count": 380,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x9x_x/x9x9x9x/x9x/x/x9x-x",
+      "sample_shape": "9;9;9;9;9,9,9,9,9,9;x&&x@x9x9x_x$x9x#@9%x%9,&^?x9/x]>x_x<x-x!x x^x(x=x/)^x9x9x{x?9$x?x)|x.x9x9x@x;x<\u2026",
+      "score": 10.0
+     },
+     "indicators": "command_substitution+shell_chained_command+shell_command_sequence",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "command_injection",
+     "count": 288,
+     "example": {
+      "location": "query:query",
+      "method": "GET",
+      "path": "/x/x/x/x",
+      "sample_shape": "x x($x: x!, $x: x!, $x: x!, $x: x!, $x: x!, $x: [x]) { x",
+      "score": 7.0
+     },
+     "indicators": "shell_chained_command+shell_command_sequence",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "-",
+     "count": 263,
+     "example": null,
+     "indicators": "-",
+     "layer": "protocol",
+     "location": "-"
+    },
+    {
+     "class": "command_injection",
+     "count": 257,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x/x/x/x9x/x9x9/x9x9x9/x9x/x9x/x9x",
+      "sample_shape": "9;9;9;9;9,9,9,9,9,9;#x9,x9x{x9|x.{x(9x|x9+x[x=9]9x$x%x$x9x;x9x_9x.x{x)-x@]]x=x]x)x)x9:@x&*x_@.x#x,9x\u2026",
+      "score": 9.0
+     },
+     "indicators": "shell_chained_command+unix_shell",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "ssrf",
+     "count": 245,
+     "example": {
+      "location": "query:cd[parameters]",
+      "method": "GET",
+      "path": "/x/",
+      "sample_shape": "[{\"x\":\"9\",\"x\":{\"@x\":\"http://schema.x\",\"@x\":\"x\",\"x\":{\"x\":\"x\"}}},{\"x\":\"9\"",
+      "score": 7.0
+     },
+     "indicators": "url_parser_confusion",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "sql_injection",
+     "count": 229,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x-x9x9x/x9x9x9x/x9x/x/x",
+      "sample_shape": "9;9;9;9;9;x9x9/x9x9x9+9x=;9,9,9,9,9,9;x9x=9x}x_x{x\"x\"x\"x\"x\"9x\"x\"x$&\"x\"x\"^\"|(9x/,9x_x+^x#x]x+x",
+      "score": 10.0
+     },
+     "indicators": "inline_comment+quote_comment+sql_json_operator",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "command_injection",
+     "count": 226,
+     "example": {
+      "location": "body",
+      "method": "POST",
+      "path": "/x/x_x9x",
+      "sample_shape": "x=9&x=-9&x=x&x=x-x&x=x&x=x&x=x_x_x_x&x={}&x={\"x\":{\"x",
+      "score": 10.0
+     },
+     "indicators": "shell_chain+shell_chained_command+shell_command_sequence+shell_dangerous_command",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "sql_injection",
+     "count": 219,
+     "example": {
+      "location": "body",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "xuu=uxu9uuuxuuuuu_u$u$xu$uxuuxuu \"! 9\b9\u0000(xuuuuu\u2026+u!u\u0001x\u0014xu9xuxu\bu x9\u001auu",
+      "score": 10.0
+     },
+     "indicators": "quote_comment+sql_string_breakout",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "protocol_violation",
+     "count": 200,
+     "example": {
+      "location": "body",
+      "method": "POST",
+      "path": "/x",
+      "sample_shape": "x+x",
+      "score": 7.0
+     },
+     "indicators": "body_charset",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "ssrf",
+     "count": 193,
+     "example": {
+      "location": "json:auto_collected_properties.content_data.j\u2026",
+      "method": "POST",
+      "path": "/x/x9/x/x",
+      "sample_shape": "[{\"@x\":\"https://schema.x\",\"@x\":\"x\",\"x\":\"https://x.x.x/\",\"x\":\"https://x.x.x/x/x/x/x.x?x=9*****\u2026",
+      "score": 7.0
+     },
+     "indicators": "url_parser_confusion",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "command_injection",
+     "count": 155,
+     "example": {
+      "location": "body",
+      "method": "POST",
+      "path": "/x",
+      "sample_shape": "uuux#u@xuuu\u0010uuuxux[xux\u0002u-\u0005xuuux\u0014u;uuu#xuuux\u0007xuxuxux9xuu.uuuuu}u[\u000fxuu99x\u0018xuuuxu:\u0005u$uxux\\x\u0005x,`uu~\\!uuu\u2026",
+      "score": 8.0
+     },
+     "indicators": "shell_chained_command+shell_command_args",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 155,
+     "example": {
+      "location": "body:cd[buttonFeatures]",
+      "method": "POST",
+      "path": "/x/",
+      "sample_shape": "{\"x\":\"x x\",\"x\":\"javascript:x(9)\",\"id\":\"\",\"x\":\"\",\"x\":\"uuuu uuuuu\u2026\",\"x\":9,\"x\":\"x\",\"x\":",
+      "score": 10.0
+     },
+     "indicators": "js_uri+js_uri_call",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "nosql_injection",
+     "count": 151,
+     "example": {
+      "location": "json:query",
+      "method": "POST",
+      "path": "/x",
+      "sample_shape": "x x($x: x!, $where: x) { x9(x: $x) { id x(where: $where) { ...x",
+      "score": 8.0
+     },
+     "indicators": "mongo_where",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "command_injection",
+     "count": 149,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x-x9x9x/x9x9x9x/x9x/x/x",
+      "sample_shape": "9;9;9;9;9;x9x9/x9x9x9+9x=;9,9,9,9,9,9;\"\"x\"x\"x^x\"%.x\"-x\"x!\"9\"x=x)x|x!~9x+x?9{x%x9-x|\"x\"@x\"#\"9x\"x",
+      "score": 8.0
+     },
+     "indicators": "shell_chained_command+shell_command_args",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "sql_injection",
+     "count": 141,
+     "example": {
+      "location": "body",
+      "method": "POST",
+      "path": "/9/x/x.x.x.x.x",
+      "sample_shape": "x\":\"x\",\"x\":{\"x\":{\"id\":\"x9x-x9x-xml9x-x9x\",\"x\":\"x9x\",\"x\":\"x\",\"x\":\"x\"},\"x",
+      "score": 7.0
+     },
+     "indicators": "quote_tautology",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "sql_injection",
+     "count": 131,
+     "example": {
+      "location": "json:payload.resource_timing",
+      "method": "POST",
+      "path": "/.x-x/x/x/x9/x",
+      "sample_shape": "\"9x9x9.x.x?x=9\":\"9,x,x9,9x*9x,_,9x9*9\",\"9.x.x?x=9\":\"9,x,x9,9*9x,_,9x*",
+      "score": 7.0
+     },
+     "indicators": "quote_tautology",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "xss",
+     "count": 126,
+     "example": {
+      "location": "query:cd[buttonFeatures]",
+      "method": "GET",
+      "path": "/x/",
+      "sample_shape": "{\"x\":\"x-x\",\"x\":\"javascript:x(9);\",\"id\":\"\",\"x\":\"x(\\\"https://x.x.x/x/src/img/x.x?x=9x9x9x\\\")\",\"x\":\"",
+      "score": 10.0
+     },
+     "indicators": "js_uri+js_uri_call",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "command_injection",
+     "count": 120,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x-x9x9x/x9x9x9x/x9x/x/x",
+      "sample_shape": "9;9;9;9;9;x9x9/x9x9x9+9x=;9,9,9,9,9,9;\"\"x\"x\"x^x\"%.x\"-x\"x!\"9\"x9x#x{!9x9 \"x\"x>x\"x\"9|\"x>x\"x9x\"x\"x\"(x\"9x",
+      "score": 10.0
+     },
+     "indicators": "command_substitution+shell_chained_command+shell_dangerous_command",
+     "layer": "waf",
+     "location": "json"
+    },
+    {
+     "class": "command_injection",
+     "count": 110,
+     "example": {
+      "location": "cookie:s_sq",
+      "method": "GET",
+      "path": "/x/x-x/x/x/x/x.x.x",
+      "sample_shape": "x=&x.&x.&x.&x=x 9x x - x (x)&x=x x - x x - /x-x/ - x - #9&x=x&x",
+      "score": 8.0
+     },
+     "indicators": "shell_chained_command+shell_command_args",
+     "layer": "waf",
+     "location": "cookie"
+    },
+    {
+     "class": "xss",
+     "count": 103,
+     "example": {
+      "location": "query:c",
+      "method": "GET",
+      "path": "/x",
+      "sample_shape": "x9x9x9x9x9x9x9x9x-x9x9x9x9x9x9x9x9x",
+      "score": 8.0
+     },
+     "indicators": "dangerous_tag+html_breakout",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "sql_injection",
+     "count": 96,
+     "example": {
+      "location": "query:cN",
+      "method": "POST",
+      "path": "/x/x/x/9/x-9.9.9/x9",
+      "sample_shape": "x=x \"||x|x\"",
+      "score": 7.0
+     },
+     "indicators": "quote_tautology",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 89,
+     "example": {
+      "location": "body:file",
+      "method": "POST",
+      "path": "/x/9.9/x/x",
+      "sample_shape": "<svg xmlns=\"http://x.x9.x/9/svg\" x=\"9 9 9 9\"> <x x=\"x9,9x9x9,9x9x-9,9x-9x-9-9x-9x\" x=\"#9\" x=\"x\"/> <x\u2026",
+      "score": 8.0
+     },
+     "indicators": "dangerous_tag+html_breakout",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "command_injection",
+     "count": 88,
+     "example": {
+      "location": "json:sensor_data",
+      "method": "POST",
+      "path": "/x9x-x9x9x/x9x9x9x/x9x/x/x",
+      "sample_shape": "9;9;9;9;9;x9x9/x9x9x9+9x=;9,9,9,9,9,9;\"\"x\"x\"x^x\"%.x\"-x\"x!\"9\"x=x)x{x!~9x+x?9{x%x9-x|\"x\"@x\"#\"9x\"",
+      "score": 10.0
+     },
+     "indicators": "command_substitution+shell_chained_command+shell_command_sequence+shell_dangerous_command",
+     "layer": "waf",
+     "location": "json"
+    }
+   ],
+   "class": {
+    "code_injection": 29,
+    "command_injection": 9860,
+    "java_injection": 1658,
+    "malicious_upload": 32,
+    "nosql_injection": 158,
+    "path_traversal": 711,
+    "php_injection": 106,
+    "protocol_violation": 881,
+    "session_fixation": 7136,
+    "sql_injection": 5526,
+    "ssrf": 3878,
+    "template_injection": 20,
+    "xss": 2033
+   },
+   "indicators": {
+    "attribute_breakout_handler": 64,
+    "body_charset": 200,
+    "command_substitution": 1652,
+    "dangerous_tag": 378,
+    "event_handler": 54,
+    "generic_event_handler": 79,
+    "html_breakout": 450,
+    "inline_comment": 330,
+    "inspection_limit": 680,
+    "java_serialized_object": 1658,
+    "js_uri": 1688,
+    "js_uri_call": 1682,
+    "lfi_os_file": 78,
+    "lfi_path_value": 58,
+    "mongo_where": 152,
+    "null_byte": 181,
+    "php_tag_with_execution": 103,
+    "php_variable_function": 62,
+    "quote_block_comment": 136,
+    "quote_comment": 2429,
+    "quote_line_comment_end": 73,
+    "quote_tautology": 526,
+    "restricted_file": 447,
+    "session_id_parameter_foreign_referer": 6580,
+    "session_id_parameter_without_referer": 556,
+    "shell_chain": 513,
+    "shell_chained_command": 9848,
+    "shell_command_args": 1094,
+    "shell_command_sequence": 7162,
+    "shell_dangerous_command": 2975,
+    "shell_leading_separator": 127,
+    "sql_expression": 44,
+    "sql_function": 46,
+    "sql_json_operator": 1868,
+    "sql_numeric_breakout": 2067,
+    "sql_string_breakout": 917,
+    "ssrf_internal_address": 3047,
+    "tag_event_handler": 58,
+    "unix_shell": 265,
+    "url_parser_confusion": 828
+   },
+   "layer": {
+    "protocol": 263,
+    "waf": 32028
+   },
+   "lines": 77749,
+   "location_kind": {
+    "body": 3695,
+    "body-name": 7,
+    "cookie": 5783,
+    "filename": 30,
+    "header": 29,
+    "json": 13845,
+    "param-name": 7136,
+    "path": 463,
+    "query": 1029,
+    "query-name": 11
+   },
+   "locations": {
+    "body": 2810,
+    "body:cd[JSON-LD]": 303,
+    "body:cd[parameters]": 88,
+    "body:data": 53,
+    "body:f.req": 39,
+    "body:file": 56,
+    "body:p": 52,
+    "body:products": 95,
+    "body:restiming": 43,
+    "cookie:CookieConsent": 496,
+    "cookie:FeatureContext": 1658,
+    "cookie:RT": 84,
+    "cookie:SEED": 751,
+    "cookie:_wt.project-N-ta_NewSPCollect": 1312,
+    "cookie:anj": 179,
+    "cookie:cartN": 60,
+    "cookie:s_ppv": 43,
+    "cookie:s_sq": 1136,
+    "json:[N].query": 411,
+    "json:auto_collected_properties.content_data.j\u2026": 206,
+    "json:cs.dct.#N": 46,
+    "json:csp-report.blocked-uri": 66,
+    "json:entries[N].server_ip": 2974,
+    "json:ierr[N].params.stack_trace": 126,
+    "json:payload.resource_timing": 141,
+    "json:query": 3928,
+    "json:req[N].log.stack": 69,
+    "json:sensor_data": 5149,
+    "json:stack": 108,
+    "json:xhr[N].params.pathname": 40,
+    "param-name:session-id": 297,
+    "param-name:session_id": 2919,
+    "param-name:sessionid": 3920,
+    "path": 463,
+    "query:c": 81,
+    "query:cd[buttonFeatures]": 67,
+    "query:cd[parameters]": 218,
+    "query:data": 43,
+    "query:ep.link_url": 49,
+    "query:query": 257
+   },
+   "status": {
+    "400": 21,
+    "403": 32028,
+    "414": 242
+   }
+  },
+  "project_counts": {
+   "category": [
+    {
+     "answered": 618194,
+     "blocked": 20801,
+     "category": "E-Commerce",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 98960,
+     "blocked": 4733,
+     "category": "Travel",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 47400,
+     "blocked": 2068,
+     "category": "Food",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 80117,
+     "blocked": 1367,
+     "category": "Information",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 12457,
+     "blocked": 1002,
+     "category": "Videos",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 19259,
+     "blocked": 563,
+     "category": "Files Uploads",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 29650,
+     "blocked": 378,
+     "category": "Games",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 19732,
+     "blocked": 324,
+     "category": "Content Creation",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 22556,
+     "blocked": 246,
+     "category": "Social Media",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 24300,
+     "blocked": 165,
+     "category": "Search Engines",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 21472,
+     "blocked": 130,
+     "category": "Applications",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 8914,
+     "blocked": 119,
+     "category": "Files Download",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 4171,
+     "blocked": 75,
+     "category": "Technology",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 5076,
+     "blocked": 56,
+     "category": "Streaming",
+     "set": "Legitimate"
+    }
+   ],
+   "fast_mode": false,
+   "methods": [
+    {
+     "answered": 741062,
+     "blocked": 8662,
+     "method": "GET",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 267395,
+     "blocked": 23201,
+     "method": "POST",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 2006,
+     "blocked": 155,
+     "method": "PUT",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 1311,
+     "blocked": 0,
+     "method": "HEAD",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 428,
+     "blocked": 9,
+     "method": "DELETE",
+     "set": "Legitimate"
+    },
+    {
+     "answered": 56,
+     "blocked": 0,
+     "method": "PATCH",
+     "set": "Legitimate"
+    }
+   ],
+   "sets": [
+    {
+     "answered": 1012258,
+     "blocked": 32027,
+     "blocked_pct": 3.164,
+     "no_answer": 27984,
+     "refused_not_blocked": 274,
+     "sent": 1040242,
+     "set": "Legitimate"
+    }
+   ],
+   "status": [
+    {
+     "n": 979957,
+     "set": "Legitimate",
+     "status": 200
+    },
+    {
+     "n": 32027,
+     "set": "Legitimate",
+     "status": 403
+    },
+    {
+     "n": 27984,
+     "set": "Legitimate",
+     "status": 0
+    },
+    {
+     "n": 244,
+     "set": "Legitimate",
+     "status": 414
+    },
+    {
+     "n": 21,
+     "set": "Legitimate",
+     "status": 400
+    },
+    {
+     "n": 9,
+     "set": "Legitimate",
+     "status": 413
+    }
+   ],
+   "tests_with_blocks": [
+    {
+     "answered": 1679,
+     "blocked": 1659,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_opodo_ni"
+    },
+    {
+     "answered": 1511,
+     "blocked": 1380,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_prettylittlething_hl"
+    },
+    {
+     "answered": 3989,
+     "blocked": 1094,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_macys_ni"
+    },
+    {
+     "answered": 1235,
+     "blocked": 754,
+     "category": "Videos",
+     "set": "Legitimate",
+     "test": "browsing_2024_dailymotion_al"
+    },
+    {
+     "answered": 1358,
+     "blocked": 675,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_la-z-boy_al"
+    },
+    {
+     "answered": 2009,
+     "blocked": 571,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_stockx_az"
+    },
+    {
+     "answered": 6572,
+     "blocked": 567,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_asos_al"
+    },
+    {
+     "answered": 1839,
+     "blocked": 545,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_virginatlantic_ni"
+    },
+    {
+     "answered": 876,
+     "blocked": 493,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_kfc_ni"
+    },
+    {
+     "answered": 1222,
+     "blocked": 485,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_redbubble_hl"
+    },
+    {
+     "answered": 1367,
+     "blocked": 361,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_zara_ni"
+    },
+    {
+     "answered": 2271,
+     "blocked": 347,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_shein_log_up_shopping"
+    },
+    {
+     "answered": 2379,
+     "blocked": 347,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_kohls_ni"
+    },
+    {
+     "answered": 2650,
+     "blocked": 345,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_gmarket_hl"
+    },
+    {
+     "answered": 1446,
+     "blocked": 338,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_brooklinen_mu"
+    },
+    {
+     "answered": 1635,
+     "blocked": 337,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_made_ni"
+    },
+    {
+     "answered": 2412,
+     "blocked": 313,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lowe_s"
+    },
+    {
+     "answered": 1993,
+     "blocked": 303,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_framebridge_mu"
+    },
+    {
+     "answered": 2472,
+     "blocked": 303,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_dhgate_ni"
+    },
+    {
+     "answered": 4081,
+     "blocked": 293,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_finishline_hl"
+    },
+    {
+     "answered": 1944,
+     "blocked": 291,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_landsend_hl"
+    },
+    {
+     "answered": 1862,
+     "blocked": 269,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_zalando_al"
+    },
+    {
+     "answered": 1974,
+     "blocked": 265,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ikea"
+    },
+    {
+     "answered": 2497,
+     "blocked": 252,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_easyjet_ni"
+    },
+    {
+     "answered": 1208,
+     "blocked": 248,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ae_hl"
+    },
+    {
+     "answered": 1317,
+     "blocked": 231,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_net-a-porter_hl"
+    },
+    {
+     "answered": 1064,
+     "blocked": 226,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_adobe"
+    },
+    {
+     "answered": 548,
+     "blocked": 225,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_bk_ni"
+    },
+    {
+     "answered": 1169,
+     "blocked": 210,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_jet2_ni"
+    },
+    {
+     "answered": 1208,
+     "blocked": 208,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_shopify_hl"
+    },
+    {
+     "answered": 1287,
+     "blocked": 207,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_coursera_mu"
+    },
+    {
+     "answered": 1353,
+     "blocked": 195,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_lastminute_al"
+    },
+    {
+     "answered": 1206,
+     "blocked": 172,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_levi_hl"
+    },
+    {
+     "answered": 1283,
+     "blocked": 172,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_stickermule_hl"
+    },
+    {
+     "answered": 1963,
+     "blocked": 167,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_aloyoga"
+    },
+    {
+     "answered": 4226,
+     "blocked": 164,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_kohl_s"
+    },
+    {
+     "answered": 1711,
+     "blocked": 163,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_fandom"
+    },
+    {
+     "answered": 4520,
+     "blocked": 161,
+     "category": "Videos",
+     "set": "Legitimate",
+     "test": "browsing_2024_vimeo_al"
+    },
+    {
+     "answered": 2618,
+     "blocked": 154,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_abercrombie_hl"
+    },
+    {
+     "answered": 736,
+     "blocked": 151,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_gap_hl"
+    },
+    {
+     "answered": 7281,
+     "blocked": 149,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_forever21_mu"
+    },
+    {
+     "answered": 1197,
+     "blocked": 148,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_farfetch_hl"
+    },
+    {
+     "answered": 1969,
+     "blocked": 148,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_sephora_hl"
+    },
+    {
+     "answered": 5071,
+     "blocked": 148,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_bulk_mu"
+    },
+    {
+     "answered": 2041,
+     "blocked": 146,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_staples"
+    },
+    {
+     "answered": 1357,
+     "blocked": 146,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_stickermule_mu"
+    },
+    {
+     "answered": 3190,
+     "blocked": 143,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ashleyhomestore"
+    },
+    {
+     "answered": 1534,
+     "blocked": 143,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_agoda_al"
+    },
+    {
+     "answered": 1637,
+     "blocked": 142,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_madewell_hl"
+    },
+    {
+     "answered": 1333,
+     "blocked": 141,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_deliveroo_ni"
+    },
+    {
+     "answered": 1776,
+     "blocked": 137,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_skyscanner"
+    },
+    {
+     "answered": 2186,
+     "blocked": 131,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_adidas"
+    },
+    {
+     "answered": 1532,
+     "blocked": 127,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_doordash_ni"
+    },
+    {
+     "answered": 1470,
+     "blocked": 126,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_costco"
+    },
+    {
+     "answered": 366,
+     "blocked": 124,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_weightwatchers_ni"
+    },
+    {
+     "answered": 283,
+     "blocked": 119,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lush_ni"
+    },
+    {
+     "answered": 3707,
+     "blocked": 119,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_levis"
+    },
+    {
+     "answered": 1078,
+     "blocked": 118,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_airfrance_ni"
+    },
+    {
+     "answered": 1600,
+     "blocked": 118,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_roughtrade_mu"
+    },
+    {
+     "answered": 2880,
+     "blocked": 118,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_amazon_hl"
+    },
+    {
+     "answered": 1038,
+     "blocked": 117,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_snapfish_hl"
+    },
+    {
+     "answered": 5457,
+     "blocked": 115,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_ea_al"
+    },
+    {
+     "answered": 1112,
+     "blocked": 115,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_zappos_az"
+    },
+    {
+     "answered": 3223,
+     "blocked": 115,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_store_al"
+    },
+    {
+     "answered": 3334,
+     "blocked": 113,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_levis"
+    },
+    {
+     "answered": 2896,
+     "blocked": 111,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_walmart"
+    },
+    {
+     "answered": 1733,
+     "blocked": 109,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_wwbw_al"
+    },
+    {
+     "answered": 1677,
+     "blocked": 106,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_nike"
+    },
+    {
+     "answered": 1791,
+     "blocked": 104,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_samsung"
+    },
+    {
+     "answered": 1236,
+     "blocked": 103,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_farfetch_az"
+    },
+    {
+     "answered": 1230,
+     "blocked": 102,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_shutterfly_hl"
+    },
+    {
+     "answered": 1302,
+     "blocked": 102,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_boohoo"
+    },
+    {
+     "answered": 1318,
+     "blocked": 101,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_hungryroot"
+    },
+    {
+     "answered": 8311,
+     "blocked": 101,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_wayfair"
+    },
+    {
+     "answered": 3546,
+     "blocked": 100,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_docs_al"
+    },
+    {
+     "answered": 2461,
+     "blocked": 98,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_massimodutti_hl"
+    },
+    {
+     "answered": 1637,
+     "blocked": 97,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_wix_hl"
+    },
+    {
+     "answered": 654,
+     "blocked": 95,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lego_hl"
+    },
+    {
+     "answered": 1290,
+     "blocked": 94,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_tiffany_hl"
+    },
+    {
+     "answered": 1282,
+     "blocked": 92,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_delta"
+    },
+    {
+     "answered": 2618,
+     "blocked": 92,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_britishairways_ni"
+    },
+    {
+     "answered": 1760,
+     "blocked": 91,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_vans_hl"
+    },
+    {
+     "answered": 2451,
+     "blocked": 90,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_samsung"
+    },
+    {
+     "answered": 1689,
+     "blocked": 89,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_glossier"
+    },
+    {
+     "answered": 1656,
+     "blocked": 88,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_expedia_kayak"
+    },
+    {
+     "answered": 2228,
+     "blocked": 87,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_iherb_mu"
+    },
+    {
+     "answered": 4046,
+     "blocked": 83,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_roblox_al"
+    },
+    {
+     "answered": 1515,
+     "blocked": 82,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_foodnetwork"
+    },
+    {
+     "answered": 1326,
+     "blocked": 82,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_sheraton"
+    },
+    {
+     "answered": 2705,
+     "blocked": 81,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_att"
+    },
+    {
+     "answered": 2875,
+     "blocked": 80,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_forever21"
+    },
+    {
+     "answered": 1670,
+     "blocked": 80,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_tui_ni"
+    },
+    {
+     "answered": 4154,
+     "blocked": 80,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_mako_and_mako_tv"
+    },
+    {
+     "answered": 3087,
+     "blocked": 79,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_crocs"
+    },
+    {
+     "answered": 1712,
+     "blocked": 78,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_trivago_hotels"
+    },
+    {
+     "answered": 2044,
+     "blocked": 77,
+     "category": "Files Download",
+     "set": "Legitimate",
+     "test": "browsing_2024_onedrive_al"
+    },
+    {
+     "answered": 2278,
+     "blocked": 77,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_freshdirect"
+    },
+    {
+     "answered": 1770,
+     "blocked": 74,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_catch"
+    },
+    {
+     "answered": 2619,
+     "blocked": 74,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_argos"
+    },
+    {
+     "answered": 2532,
+     "blocked": 73,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_bodybuilding_mu"
+    },
+    {
+     "answered": 2119,
+     "blocked": 73,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_pcloud_mu"
+    },
+    {
+     "answered": 2751,
+     "blocked": 72,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_dermstore"
+    },
+    {
+     "answered": 1287,
+     "blocked": 71,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_hoodies"
+    },
+    {
+     "answered": 1711,
+     "blocked": 68,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_vans"
+    },
+    {
+     "answered": 3521,
+     "blocked": 67,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_marks_spencer"
+    },
+    {
+     "answered": 1447,
+     "blocked": 66,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_wayfair_az"
+    },
+    {
+     "answered": 3842,
+     "blocked": 66,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_realtor"
+    },
+    {
+     "answered": 2123,
+     "blocked": 66,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_nespresso"
+    },
+    {
+     "answered": 2201,
+     "blocked": 66,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_fashionnova"
+    },
+    {
+     "answered": 2193,
+     "blocked": 65,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lightinthebox"
+    },
+    {
+     "answered": 1877,
+     "blocked": 64,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_theguardian"
+    },
+    {
+     "answered": 887,
+     "blocked": 63,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_blogspot"
+    },
+    {
+     "answered": 999,
+     "blocked": 63,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_sendanywhere"
+    },
+    {
+     "answered": 1117,
+     "blocked": 63,
+     "category": "Applications",
+     "set": "Legitimate",
+     "test": "browsing_2024_houzz_mu"
+    },
+    {
+     "answered": 1854,
+     "blocked": 62,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_next"
+    },
+    {
+     "answered": 507,
+     "blocked": 62,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_medium"
+    },
+    {
+     "answered": 1271,
+     "blocked": 60,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_godaddy_hl"
+    },
+    {
+     "answered": 2600,
+     "blocked": 60,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_tanga_ni"
+    },
+    {
+     "answered": 1303,
+     "blocked": 60,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_renuar"
+    },
+    {
+     "answered": 2033,
+     "blocked": 59,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_homedepot"
+    },
+    {
+     "answered": 2761,
+     "blocked": 58,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_frommer_s"
+    },
+    {
+     "answered": 1609,
+     "blocked": 58,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_nike"
+    },
+    {
+     "answered": 2333,
+     "blocked": 57,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_zalando"
+    },
+    {
+     "answered": 739,
+     "blocked": 57,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_4chef"
+    },
+    {
+     "answered": 2405,
+     "blocked": 56,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_seriouseats"
+    },
+    {
+     "answered": 2878,
+     "blocked": 55,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_potterybarn_hl"
+    },
+    {
+     "answered": 436,
+     "blocked": 55,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_reverb_ni"
+    },
+    {
+     "answered": 3237,
+     "blocked": 54,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_1800flowers_al"
+    },
+    {
+     "answered": 1699,
+     "blocked": 53,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_kayak_united"
+    },
+    {
+     "answered": 709,
+     "blocked": 53,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_zap_rest_mishlohim"
+    },
+    {
+     "answered": 944,
+     "blocked": 52,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_nextdoor"
+    },
+    {
+     "answered": 1291,
+     "blocked": 52,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_agoda"
+    },
+    {
+     "answered": 4391,
+     "blocked": 52,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_forever21_hl"
+    },
+    {
+     "answered": 221,
+     "blocked": 52,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_flannels_az"
+    },
+    {
+     "answered": 1289,
+     "blocked": 50,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_travelocity"
+    },
+    {
+     "answered": 1979,
+     "blocked": 50,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ebay"
+    },
+    {
+     "answered": 2742,
+     "blocked": 50,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_tasty"
+    },
+    {
+     "answered": 1199,
+     "blocked": 49,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_champssports_hl"
+    },
+    {
+     "answered": 1448,
+     "blocked": 49,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_nutrishop"
+    },
+    {
+     "answered": 1854,
+     "blocked": 48,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_theproteinworks_mu"
+    },
+    {
+     "answered": 1046,
+     "blocked": 48,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_mcdonalds_ni"
+    },
+    {
+     "answered": 1004,
+     "blocked": 48,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_travelzoo"
+    },
+    {
+     "answered": 2517,
+     "blocked": 48,
+     "category": "Technology",
+     "set": "Legitimate",
+     "test": "browsing_2024_lenovo"
+    },
+    {
+     "answered": 1762,
+     "blocked": 47,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_justeat"
+    },
+    {
+     "answered": 1483,
+     "blocked": 47,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_amazon"
+    },
+    {
+     "answered": 2787,
+     "blocked": 46,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_epicurious"
+    },
+    {
+     "answered": 1177,
+     "blocked": 46,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ninety-9"
+    },
+    {
+     "answered": 1996,
+     "blocked": 45,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_staples_ni"
+    },
+    {
+     "answered": 1077,
+     "blocked": 45,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_backcountry_ni"
+    },
+    {
+     "answered": 2398,
+     "blocked": 45,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_shutterfly"
+    },
+    {
+     "answered": 1580,
+     "blocked": 45,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_vrbo_al"
+    },
+    {
+     "answered": 756,
+     "blocked": 44,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ellesse"
+    },
+    {
+     "answered": 2506,
+     "blocked": 44,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_usatoday"
+    },
+    {
+     "answered": 1009,
+     "blocked": 44,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_hot-cinema"
+    },
+    {
+     "answered": 1325,
+     "blocked": 44,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_southwest_ni"
+    },
+    {
+     "answered": 1360,
+     "blocked": 44,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_lufthansa_ni"
+    },
+    {
+     "answered": 1522,
+     "blocked": 44,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_hm_ni"
+    },
+    {
+     "answered": 1144,
+     "blocked": 44,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lego"
+    },
+    {
+     "answered": 2248,
+     "blocked": 43,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_best_buy"
+    },
+    {
+     "answered": 1355,
+     "blocked": 43,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_expedia"
+    },
+    {
+     "answered": 1137,
+     "blocked": 43,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_jcrewfactory_az"
+    },
+    {
+     "answered": 1806,
+     "blocked": 41,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ulta"
+    },
+    {
+     "answered": 1454,
+     "blocked": 41,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_weather"
+    },
+    {
+     "answered": 2635,
+     "blocked": 41,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_extrastores"
+    },
+    {
+     "answered": 1918,
+     "blocked": 41,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_mi_hl"
+    },
+    {
+     "answered": 1180,
+     "blocked": 41,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_terminalx"
+    },
+    {
+     "answered": 1427,
+     "blocked": 41,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_mydeal"
+    },
+    {
+     "answered": 2266,
+     "blocked": 41,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_vox"
+    },
+    {
+     "answered": 2368,
+     "blocked": 40,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_allrecipes"
+    },
+    {
+     "answered": 681,
+     "blocked": 40,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_americanairlines"
+    },
+    {
+     "answered": 1510,
+     "blocked": 40,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_volusion_hl"
+    },
+    {
+     "answered": 789,
+     "blocked": 40,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_walgreens"
+    },
+    {
+     "answered": 2047,
+     "blocked": 40,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_marksandspencer"
+    },
+    {
+     "answered": 801,
+     "blocked": 39,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_burgeranch"
+    },
+    {
+     "answered": 2974,
+     "blocked": 39,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_boots_mh"
+    },
+    {
+     "answered": 1483,
+     "blocked": 39,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_samsung_al"
+    },
+    {
+     "answered": 1942,
+     "blocked": 39,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_banggood"
+    },
+    {
+     "answered": 416,
+     "blocked": 39,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_gong"
+    },
+    {
+     "answered": 988,
+     "blocked": 38,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_cafepress_ni"
+    },
+    {
+     "answered": 941,
+     "blocked": 38,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_turbopages"
+    },
+    {
+     "answered": 2321,
+     "blocked": 38,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_jcrew_hl"
+    },
+    {
+     "answered": 1431,
+     "blocked": 38,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_boohoo"
+    },
+    {
+     "answered": 1787,
+     "blocked": 38,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_tripadvisor"
+    },
+    {
+     "answered": 1961,
+     "blocked": 38,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_zaful"
+    },
+    {
+     "answered": 1804,
+     "blocked": 37,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_elcorteingle_s"
+    },
+    {
+     "answered": 2134,
+     "blocked": 36,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_h_m"
+    },
+    {
+     "answered": 1718,
+     "blocked": 36,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_google"
+    },
+    {
+     "answered": 2953,
+     "blocked": 36,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_shutterfly_2"
+    },
+    {
+     "answered": 1872,
+     "blocked": 36,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_euronews"
+    },
+    {
+     "answered": 1145,
+     "blocked": 35,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_booking"
+    },
+    {
+     "answered": 715,
+     "blocked": 35,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_factory_54"
+    },
+    {
+     "answered": 881,
+     "blocked": 35,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_delta"
+    },
+    {
+     "answered": 1366,
+     "blocked": 35,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_postmates_ni"
+    },
+    {
+     "answered": 2103,
+     "blocked": 35,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_jamieoliver"
+    },
+    {
+     "answered": 1399,
+     "blocked": 35,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_opticana"
+    },
+    {
+     "answered": 1749,
+     "blocked": 35,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_crocs"
+    },
+    {
+     "answered": 1032,
+     "blocked": 34,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_guess_file"
+    },
+    {
+     "answered": 987,
+     "blocked": 34,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_gamestop"
+    },
+    {
+     "answered": 1069,
+     "blocked": 34,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_american_eagle_-_shopping"
+    },
+    {
+     "answered": 1454,
+     "blocked": 34,
+     "category": "Applications",
+     "set": "Legitimate",
+     "test": "browsing_2024_writersdigestshop_mu"
+    },
+    {
+     "answered": 1327,
+     "blocked": 34,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_davidjones"
+    },
+    {
+     "answered": 1579,
+     "blocked": 34,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_stradivarius"
+    },
+    {
+     "answered": 1449,
+     "blocked": 34,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_rei_az"
+    },
+    {
+     "answered": 2231,
+     "blocked": 34,
+     "category": "Videos",
+     "set": "Legitimate",
+     "test": "browsing_2024_canva_al"
+    },
+    {
+     "answered": 1421,
+     "blocked": 33,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_shopee_ni"
+    },
+    {
+     "answered": 922,
+     "blocked": 33,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_qantas_ni"
+    },
+    {
+     "answered": 1565,
+     "blocked": 33,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_colourpop"
+    },
+    {
+     "answered": 2182,
+     "blocked": 33,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_fox_home"
+    },
+    {
+     "answered": 1758,
+     "blocked": 32,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_instacart_az"
+    },
+    {
+     "answered": 1265,
+     "blocked": 32,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_vans"
+    },
+    {
+     "answered": 589,
+     "blocked": 32,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_adika_part_1_log_in_shopping"
+    },
+    {
+     "answered": 2288,
+     "blocked": 32,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_footlocker_hl"
+    },
+    {
+     "answered": 3453,
+     "blocked": 32,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_mako"
+    },
+    {
+     "answered": 595,
+     "blocked": 32,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_alm"
+    },
+    {
+     "answered": 2757,
+     "blocked": 32,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_yahoo"
+    },
+    {
+     "answered": 2812,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_netshoes"
+    },
+    {
+     "answered": 1848,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_thehut"
+    },
+    {
+     "answered": 1272,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_alm"
+    },
+    {
+     "answered": 710,
+     "blocked": 31,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_atlassian_ni"
+    },
+    {
+     "answered": 1687,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_namecheap_hl"
+    },
+    {
+     "answered": 644,
+     "blocked": 31,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_rainews"
+    },
+    {
+     "answered": 1808,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_story"
+    },
+    {
+     "answered": 654,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lush"
+    },
+    {
+     "answered": 1013,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_asos"
+    },
+    {
+     "answered": 1240,
+     "blocked": 31,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_365mashbir"
+    },
+    {
+     "answered": 864,
+     "blocked": 30,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_adidas"
+    },
+    {
+     "answered": 1393,
+     "blocked": 30,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ivory"
+    },
+    {
+     "answered": 900,
+     "blocked": 30,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_reserved"
+    },
+    {
+     "answered": 2738,
+     "blocked": 30,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_squarespace"
+    },
+    {
+     "answered": 1805,
+     "blocked": 30,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_cellucor_ni"
+    },
+    {
+     "answered": 1190,
+     "blocked": 30,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_amazonfresh"
+    },
+    {
+     "answered": 922,
+     "blocked": 30,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_hollandia"
+    },
+    {
+     "answered": 2393,
+     "blocked": 29,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_dailymail"
+    },
+    {
+     "answered": 1647,
+     "blocked": 29,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_withings_ni"
+    },
+    {
+     "answered": 1477,
+     "blocked": 29,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_shipt"
+    },
+    {
+     "answered": 2033,
+     "blocked": 29,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ebay"
+    },
+    {
+     "answered": 2517,
+     "blocked": 29,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_thekitchn"
+    },
+    {
+     "answered": 1753,
+     "blocked": 29,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_tripadvisor"
+    },
+    {
+     "answered": 2421,
+     "blocked": 28,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_healthline"
+    },
+    {
+     "answered": 2979,
+     "blocked": 27,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_office_powerpoint_and_clipchamp"
+    },
+    {
+     "answered": 1152,
+     "blocked": 27,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_uniqlo"
+    },
+    {
+     "answered": 652,
+     "blocked": 27,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_topten"
+    },
+    {
+     "answered": 1211,
+     "blocked": 27,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_basecamp_al"
+    },
+    {
+     "answered": 517,
+     "blocked": 27,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_elal_-_searching"
+    },
+    {
+     "answered": 1186,
+     "blocked": 27,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_tokopedia"
+    },
+    {
+     "answered": 720,
+     "blocked": 27,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_sierratradingpost_az"
+    },
+    {
+     "answered": 1435,
+     "blocked": 26,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_nbcnews"
+    },
+    {
+     "answered": 1727,
+     "blocked": 26,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_techcrunch"
+    },
+    {
+     "answered": 2015,
+     "blocked": 26,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_atp"
+    },
+    {
+     "answered": 1218,
+     "blocked": 26,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_carolina_lemke"
+    },
+    {
+     "answered": 1414,
+     "blocked": 26,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_caviar"
+    },
+    {
+     "answered": 637,
+     "blocked": 26,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_naspresso_-_searching"
+    },
+    {
+     "answered": 2082,
+     "blocked": 26,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_bershka_hl"
+    },
+    {
+     "answered": 1275,
+     "blocked": 26,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_uplay"
+    },
+    {
+     "answered": 1338,
+     "blocked": 25,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_asos"
+    },
+    {
+     "answered": 1507,
+     "blocked": 25,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_orgain_ni"
+    },
+    {
+     "answered": 1360,
+     "blocked": 25,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ionos_hl"
+    },
+    {
+     "answered": 1306,
+     "blocked": 25,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_cheapoair"
+    },
+    {
+     "answered": 831,
+     "blocked": 25,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_ubereats_ni"
+    },
+    {
+     "answered": 1418,
+     "blocked": 24,
+     "category": "Files Download",
+     "set": "Legitimate",
+     "test": "browsing_2024_drive_al"
+    },
+    {
+     "answered": 626,
+     "blocked": 24,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_wolt"
+    },
+    {
+     "answered": 669,
+     "blocked": 24,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_wow_-_log_up_and_shopping"
+    },
+    {
+     "answered": 1128,
+     "blocked": 24,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_metrx_ni"
+    },
+    {
+     "answered": 312,
+     "blocked": 24,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_adika_part_2_log_in_shopping"
+    },
+    {
+     "answered": 937,
+     "blocked": 24,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_t-mobile"
+    },
+    {
+     "answered": 963,
+     "blocked": 24,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_home_center"
+    },
+    {
+     "answered": 806,
+     "blocked": 23,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_larepubblica"
+    },
+    {
+     "answered": 1383,
+     "blocked": 23,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_submarino"
+    },
+    {
+     "answered": 755,
+     "blocked": 23,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_rockglam"
+    },
+    {
+     "answered": 1761,
+     "blocked": 23,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_pinterest"
+    },
+    {
+     "answered": 1390,
+     "blocked": 23,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_slimfast_ni"
+    },
+    {
+     "answered": 1495,
+     "blocked": 23,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_kravitz"
+    },
+    {
+     "answered": 348,
+     "blocked": 23,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_leonardo"
+    },
+    {
+     "answered": 2020,
+     "blocked": 23,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_fodor_stravel"
+    },
+    {
+     "answered": 775,
+     "blocked": 23,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_go_mobile"
+    },
+    {
+     "answered": 1193,
+     "blocked": 23,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_jd"
+    },
+    {
+     "answered": 1260,
+     "blocked": 22,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_iconmeals"
+    },
+    {
+     "answered": 1556,
+     "blocked": 22,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_toys_r_us"
+    },
+    {
+     "answered": 1093,
+     "blocked": 22,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_erroca"
+    },
+    {
+     "answered": 1041,
+     "blocked": 22,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_aminach"
+    },
+    {
+     "answered": 1541,
+     "blocked": 22,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_thetimes"
+    },
+    {
+     "answered": 945,
+     "blocked": 22,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_groupon"
+    },
+    {
+     "answered": 938,
+     "blocked": 22,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_gentleman"
+    },
+    {
+     "answered": 1345,
+     "blocked": 22,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_momondo"
+    },
+    {
+     "answered": 1000,
+     "blocked": 22,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_sacara"
+    },
+    {
+     "answered": 860,
+     "blocked": 22,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_chrono24_ni"
+    },
+    {
+     "answered": 586,
+     "blocked": 22,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_toysim"
+    },
+    {
+     "answered": 798,
+     "blocked": 21,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_terminal_x_log_in_shopping"
+    },
+    {
+     "answered": 550,
+     "blocked": 21,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_ryanair"
+    },
+    {
+     "answered": 1166,
+     "blocked": 21,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_coursera"
+    },
+    {
+     "answered": 2603,
+     "blocked": 21,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_pinterest"
+    },
+    {
+     "answered": 3115,
+     "blocked": 21,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ocado_ni"
+    },
+    {
+     "answered": 1457,
+     "blocked": 21,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_etsy"
+    },
+    {
+     "answered": 734,
+     "blocked": 21,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_mango"
+    },
+    {
+     "answered": 846,
+     "blocked": 21,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_blueapron"
+    },
+    {
+     "answered": 1325,
+     "blocked": 21,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_newegg"
+    },
+    {
+     "answered": 1601,
+     "blocked": 21,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_net-a-porter_az"
+    },
+    {
+     "answered": 1750,
+     "blocked": 20,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_el_tiempo"
+    },
+    {
+     "answered": 664,
+     "blocked": 20,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_office_depot"
+    },
+    {
+     "answered": 510,
+     "blocked": 20,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_burgeranch_-_shopping"
+    },
+    {
+     "answered": 367,
+     "blocked": 20,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_googleflights"
+    },
+    {
+     "answered": 2182,
+     "blocked": 20,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_weshoes_-_log_up_and_shopping"
+    },
+    {
+     "answered": 859,
+     "blocked": 20,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_lego"
+    },
+    {
+     "answered": 1159,
+     "blocked": 19,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_kaza"
+    },
+    {
+     "answered": 625,
+     "blocked": 19,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_desertcar"
+    },
+    {
+     "answered": 772,
+     "blocked": 19,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_getit"
+    },
+    {
+     "answered": 2093,
+     "blocked": 19,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_roughguides"
+    },
+    {
+     "answered": 1260,
+     "blocked": 19,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_shutterfly"
+    },
+    {
+     "answered": 847,
+     "blocked": 19,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_tamnoon"
+    },
+    {
+     "answered": 2111,
+     "blocked": 19,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_eluniversal"
+    },
+    {
+     "answered": 1017,
+     "blocked": 19,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_buydig"
+    },
+    {
+     "answered": 1168,
+     "blocked": 19,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_priceline_al"
+    },
+    {
+     "answered": 1527,
+     "blocked": 19,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_bathandbodyworks_ni"
+    },
+    {
+     "answered": 1106,
+     "blocked": 18,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_jumia"
+    },
+    {
+     "answered": 1625,
+     "blocked": 18,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_falabella"
+    },
+    {
+     "answered": 1830,
+     "blocked": 18,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_udemy_mu"
+    },
+    {
+     "answered": 1016,
+     "blocked": 18,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_oneprojectshop"
+    },
+    {
+     "answered": 509,
+     "blocked": 18,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_dominos_pizza_-_searching"
+    },
+    {
+     "answered": 3803,
+     "blocked": 18,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_exce_lsior"
+    },
+    {
+     "answered": 1163,
+     "blocked": 18,
+     "category": "Videos",
+     "set": "Legitimate",
+     "test": "browsing_2024_youtube_al"
+    },
+    {
+     "answered": 1234,
+     "blocked": 18,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_myvega_ni"
+    },
+    {
+     "answered": 530,
+     "blocked": 18,
+     "category": "Streaming",
+     "set": "Legitimate",
+     "test": "browsing_2024_pandora"
+    },
+    {
+     "answered": 914,
+     "blocked": 18,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_tiktok_mu"
+    },
+    {
+     "answered": 2701,
+     "blocked": 18,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_revolve"
+    },
+    {
+     "answered": 777,
+     "blocked": 18,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_egged_-_searching"
+    },
+    {
+     "answered": 1627,
+     "blocked": 18,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_guess"
+    },
+    {
+     "answered": 1916,
+     "blocked": 17,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_thehindu"
+    },
+    {
+     "answered": 1595,
+     "blocked": 17,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_turbopages"
+    },
+    {
+     "answered": 681,
+     "blocked": 17,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_elal"
+    },
+    {
+     "answered": 1325,
+     "blocked": 17,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_huffpost"
+    },
+    {
+     "answered": 1567,
+     "blocked": 17,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_manomano_ni"
+    },
+    {
+     "answered": 1521,
+     "blocked": 17,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_shopclues"
+    },
+    {
+     "answered": 1064,
+     "blocked": 17,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_urbanica"
+    },
+    {
+     "answered": 2234,
+     "blocked": 17,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ebay_hl"
+    },
+    {
+     "answered": 1706,
+     "blocked": 17,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_americanas"
+    },
+    {
+     "answered": 1390,
+     "blocked": 17,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_bloomberg"
+    },
+    {
+     "answered": 1143,
+     "blocked": 16,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_azrielicom-_searching"
+    },
+    {
+     "answered": 770,
+     "blocked": 16,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_terminal_x_2"
+    },
+    {
+     "answered": 728,
+     "blocked": 16,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_pull_and_bear_log_up_shopping"
+    },
+    {
+     "answered": 2637,
+     "blocked": 16,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_alo"
+    },
+    {
+     "answered": 2753,
+     "blocked": 16,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_facebook"
+    },
+    {
+     "answered": 1152,
+     "blocked": 16,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_pinterest_al"
+    },
+    {
+     "answered": 1051,
+     "blocked": 16,
+     "category": "Technology",
+     "set": "Legitimate",
+     "test": "browsing_2024_fnac"
+    },
+    {
+     "answered": 1684,
+     "blocked": 16,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_hotwire_al"
+    },
+    {
+     "answered": 1075,
+     "blocked": 16,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_all_jobs"
+    },
+    {
+     "answered": 1371,
+     "blocked": 16,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_overstock"
+    },
+    {
+     "answered": 758,
+     "blocked": 15,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_scientificamerican"
+    },
+    {
+     "answered": 997,
+     "blocked": 15,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_viator"
+    },
+    {
+     "answered": 1225,
+     "blocked": 15,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_sheraton"
+    },
+    {
+     "answered": 2570,
+     "blocked": 15,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_cdw_ni"
+    },
+    {
+     "answered": 767,
+     "blocked": 15,
+     "category": "Videos",
+     "set": "Legitimate",
+     "test": "browsing_2024_youtube"
+    },
+    {
+     "answered": 1258,
+     "blocked": 15,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_oglobo"
+    },
+    {
+     "answered": 664,
+     "blocked": 15,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_epicgamesstore"
+    },
+    {
+     "answered": 380,
+     "blocked": 15,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_happy_man"
+    },
+    {
+     "answered": 1042,
+     "blocked": 15,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_sabon"
+    },
+    {
+     "answered": 1347,
+     "blocked": 15,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_newbalance_hl"
+    },
+    {
+     "answered": 637,
+     "blocked": 15,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_zabilo"
+    },
+    {
+     "answered": 2013,
+     "blocked": 15,
+     "category": "Applications",
+     "set": "Legitimate",
+     "test": "browsing_2024_dietdoctor_mu"
+    },
+    {
+     "answered": 474,
+     "blocked": 15,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_foot_locker"
+    },
+    {
+     "answered": 988,
+     "blocked": 14,
+     "category": "Streaming",
+     "set": "Legitimate",
+     "test": "browsing_2024_twitch"
+    },
+    {
+     "answered": 1335,
+     "blocked": 14,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_studio_pasha"
+    },
+    {
+     "answered": 2338,
+     "blocked": 14,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_msn"
+    },
+    {
+     "answered": 2598,
+     "blocked": 14,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_bing"
+    },
+    {
+     "answered": 1790,
+     "blocked": 14,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ace"
+    },
+    {
+     "answered": 379,
+     "blocked": 14,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_apple"
+    },
+    {
+     "answered": 1881,
+     "blocked": 14,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_fox_news"
+    },
+    {
+     "answered": 747,
+     "blocked": 13,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_bershka-_log_up_shopping"
+    },
+    {
+     "answered": 1169,
+     "blocked": 13,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_story"
+    },
+    {
+     "answered": 1773,
+     "blocked": 13,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_haaretz"
+    },
+    {
+     "answered": 433,
+     "blocked": 13,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_gmail"
+    },
+    {
+     "answered": 1291,
+     "blocked": 13,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_derspiegel"
+    },
+    {
+     "answered": 2369,
+     "blocked": 13,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_outlook_and_word"
+    },
+    {
+     "answered": 923,
+     "blocked": 13,
+     "category": "Videos",
+     "set": "Legitimate",
+     "test": "browsing_bilibili"
+    },
+    {
+     "answered": 1041,
+     "blocked": 13,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ikea"
+    },
+    {
+     "answered": 1191,
+     "blocked": 13,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_twentyfourseven"
+    },
+    {
+     "answered": 566,
+     "blocked": 13,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_abeectoys"
+    },
+    {
+     "answered": 1255,
+     "blocked": 13,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_foxnews"
+    },
+    {
+     "answered": 981,
+     "blocked": 13,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_issta"
+    },
+    {
+     "answered": 804,
+     "blocked": 13,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_dogpile"
+    },
+    {
+     "answered": 629,
+     "blocked": 13,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_pizza_hut_-_searching"
+    },
+    {
+     "answered": 668,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_tamnoon"
+    },
+    {
+     "answered": 4481,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_alibaba_hl"
+    },
+    {
+     "answered": 1117,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_jbhifi"
+    },
+    {
+     "answered": 1722,
+     "blocked": 12,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_airbnb"
+    },
+    {
+     "answered": 456,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_duckyou"
+    },
+    {
+     "answered": 1219,
+     "blocked": 12,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_globo"
+    },
+    {
+     "answered": 1403,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_gog"
+    },
+    {
+     "answered": 1222,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_atkins_ni"
+    },
+    {
+     "answered": 723,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_fry_selectronics"
+    },
+    {
+     "answered": 1018,
+     "blocked": 12,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_airbnb"
+    },
+    {
+     "answered": 1228,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_joom_ni"
+    },
+    {
+     "answered": 1177,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_fashionnova_hl"
+    },
+    {
+     "answered": 1303,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ellesse"
+    },
+    {
+     "answered": 1310,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_apple_al"
+    },
+    {
+     "answered": 600,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_bug"
+    },
+    {
+     "answered": 666,
+     "blocked": 12,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_apple"
+    },
+    {
+     "answered": 603,
+     "blocked": 11,
+     "category": "Technology",
+     "set": "Legitimate",
+     "test": "browsing_microsoft_-_log_up_and_searching"
+    },
+    {
+     "answered": 1829,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_target"
+    },
+    {
+     "answered": 303,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_hollandia"
+    },
+    {
+     "answered": 3946,
+     "blocked": 11,
+     "category": "Applications",
+     "set": "Legitimate",
+     "test": "browsing_2024_quantum_al"
+    },
+    {
+     "answered": 641,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ku-mi"
+    },
+    {
+     "answered": 686,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_shopbop"
+    },
+    {
+     "answered": 816,
+     "blocked": 11,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_nintendoeshop"
+    },
+    {
+     "answered": 698,
+     "blocked": 11,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_sainsbury_s"
+    },
+    {
+     "answered": 3253,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_rakuten"
+    },
+    {
+     "answered": 604,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ninety-9"
+    },
+    {
+     "answered": 1102,
+     "blocked": 11,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_kraftheinzstore_walmart"
+    },
+    {
+     "answered": 1014,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_amazon_log_in_shopping"
+    },
+    {
+     "answered": 1140,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_home_center"
+    },
+    {
+     "answered": 1266,
+     "blocked": 11,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_snapdeal"
+    },
+    {
+     "answered": 572,
+     "blocked": 11,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_leunardo"
+    },
+    {
+     "answered": 908,
+     "blocked": 10,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_piktochart"
+    },
+    {
+     "answered": 645,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_optica_halperin"
+    },
+    {
+     "answered": 462,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_hot_cinema"
+    },
+    {
+     "answered": 741,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_iherb"
+    },
+    {
+     "answered": 688,
+     "blocked": 10,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_fattal_-_searching"
+    },
+    {
+     "answered": 688,
+     "blocked": 10,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_postmates"
+    },
+    {
+     "answered": 687,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_zara"
+    },
+    {
+     "answered": 1938,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_sonos_al"
+    },
+    {
+     "answered": 1662,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_musiciansfriend_al"
+    },
+    {
+     "answered": 387,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_souq"
+    },
+    {
+     "answered": 840,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_reserved"
+    },
+    {
+     "answered": 1397,
+     "blocked": 10,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_canva"
+    },
+    {
+     "answered": 1183,
+     "blocked": 10,
+     "category": "Streaming",
+     "set": "Legitimate",
+     "test": "browsing_2024_spotify"
+    },
+    {
+     "answered": 933,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_bug"
+    },
+    {
+     "answered": 679,
+     "blocked": 10,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_galita"
+    },
+    {
+     "answered": 1483,
+     "blocked": 9,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_payngo"
+    },
+    {
+     "answered": 1456,
+     "blocked": 9,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_storyonline"
+    },
+    {
+     "answered": 904,
+     "blocked": 9,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_atlassian"
+    },
+    {
+     "answered": 1739,
+     "blocked": 9,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_shoes_online_-_log_up_and_shopping"
+    },
+    {
+     "answered": 2022,
+     "blocked": 9,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_skechers_hl"
+    },
+    {
+     "answered": 440,
+     "blocked": 9,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_lsrotel"
+    },
+    {
+     "answered": 488,
+     "blocked": 9,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_issta"
+    },
+    {
+     "answered": 1122,
+     "blocked": 9,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_fox_home"
+    },
+    {
+     "answered": 1473,
+     "blocked": 9,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_tripadvisor2"
+    },
+    {
+     "answered": 599,
+     "blocked": 9,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_grocerygateway"
+    },
+    {
+     "answered": 953,
+     "blocked": 9,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_skipthedishes"
+    },
+    {
+     "answered": 1227,
+     "blocked": 9,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_semrush"
+    },
+    {
+     "answered": 613,
+     "blocked": 9,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_yelp"
+    },
+    {
+     "answered": 1066,
+     "blocked": 9,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_all_jobs_-_searching"
+    },
+    {
+     "answered": 693,
+     "blocked": 9,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_thenewyorktimes"
+    },
+    {
+     "answered": 1639,
+     "blocked": 9,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_yandex"
+    },
+    {
+     "answered": 3187,
+     "blocked": 8,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_box_mu"
+    },
+    {
+     "answered": 402,
+     "blocked": 8,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_zappa"
+    },
+    {
+     "answered": 1205,
+     "blocked": 8,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_daraz"
+    },
+    {
+     "answered": 1652,
+     "blocked": 8,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_musclepharm_ni"
+    },
+    {
+     "answered": 780,
+     "blocked": 8,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_yandex"
+    },
+    {
+     "answered": 1047,
+     "blocked": 8,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lennylarry_ni"
+    },
+    {
+     "answered": 1318,
+     "blocked": 8,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_expedia"
+    },
+    {
+     "answered": 1425,
+     "blocked": 8,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_ynet"
+    },
+    {
+     "answered": 872,
+     "blocked": 8,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_steimatzky"
+    },
+    {
+     "answered": 649,
+     "blocked": 7,
+     "category": "Files Download",
+     "set": "Legitimate",
+     "test": "browsing_google-_download_photos"
+    },
+    {
+     "answered": 2413,
+     "blocked": 7,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_orbitz_al"
+    },
+    {
+     "answered": 923,
+     "blocked": 7,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_yelp"
+    },
+    {
+     "answered": 328,
+     "blocked": 7,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_burgerim_-_shopping"
+    },
+    {
+     "answered": 478,
+     "blocked": 7,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_easy_-_searching"
+    },
+    {
+     "answered": 1671,
+     "blocked": 7,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_newegg_hl"
+    },
+    {
+     "answered": 1005,
+     "blocked": 7,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ksp"
+    },
+    {
+     "answered": 716,
+     "blocked": 7,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_instagram"
+    },
+    {
+     "answered": 1005,
+     "blocked": 7,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_facebook"
+    },
+    {
+     "answered": 286,
+     "blocked": 7,
+     "category": "Videos",
+     "set": "Legitimate",
+     "test": "browsing_youtube_-_search"
+    },
+    {
+     "answered": 669,
+     "blocked": 7,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_aa_ni"
+    },
+    {
+     "answered": 6166,
+     "blocked": 7,
+     "category": "Applications",
+     "set": "Legitimate",
+     "test": "browsing_2024_planner5d_mu"
+    },
+    {
+     "answered": 422,
+     "blocked": 7,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_walla_shop_-_shopping"
+    },
+    {
+     "answered": 743,
+     "blocked": 7,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_seznam"
+    },
+    {
+     "answered": 441,
+     "blocked": 7,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_cinema-city"
+    },
+    {
+     "answered": 1767,
+     "blocked": 7,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_skyscanner_al"
+    },
+    {
+     "answered": 320,
+     "blocked": 7,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_israel_railways_-_searching"
+    },
+    {
+     "answered": 462,
+     "blocked": 7,
+     "category": "Streaming",
+     "set": "Legitimate",
+     "test": "browsing_2024_youtubemusic"
+    },
+    {
+     "answered": 3776,
+     "blocked": 7,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_pureformulas_mu"
+    },
+    {
+     "answered": 480,
+     "blocked": 7,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_stradivarius_log_up_shopping"
+    },
+    {
+     "answered": 1275,
+     "blocked": 7,
+     "category": "Streaming",
+     "set": "Legitimate",
+     "test": "browsing_2024_bilibili"
+    },
+    {
+     "answered": 667,
+     "blocked": 7,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_norwegian_ni"
+    },
+    {
+     "answered": 1218,
+     "blocked": 7,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_orbitz"
+    },
+    {
+     "answered": 513,
+     "blocked": 7,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_yippy"
+    },
+    {
+     "answered": 3350,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_adobe_hl"
+    },
+    {
+     "answered": 7020,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_superdrug_mu"
+    },
+    {
+     "answered": 2556,
+     "blocked": 6,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_roblox"
+    },
+    {
+     "answered": 532,
+     "blocked": 6,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_ask"
+    },
+    {
+     "answered": 808,
+     "blocked": 6,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_zap_-_searching"
+    },
+    {
+     "answered": 774,
+     "blocked": 6,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_wikipedia"
+    },
+    {
+     "answered": 876,
+     "blocked": 6,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_2024_steam"
+    },
+    {
+     "answered": 1015,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_qoo10"
+    },
+    {
+     "answered": 811,
+     "blocked": 6,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_twitter"
+    },
+    {
+     "answered": 83,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_teespring_hl"
+    },
+    {
+     "answered": 290,
+     "blocked": 6,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_linkedin"
+    },
+    {
+     "answered": 845,
+     "blocked": 6,
+     "category": "Files Download",
+     "set": "Legitimate",
+     "test": "browsing_2024_dropbox_al"
+    },
+    {
+     "answered": 498,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_lee_coren"
+    },
+    {
+     "answered": 570,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_mango_-_searching"
+    },
+    {
+     "answered": 2275,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_patagonia_hl"
+    },
+    {
+     "answered": 812,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_richblissfashion"
+    },
+    {
+     "answered": 268,
+     "blocked": 6,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_superland"
+    },
+    {
+     "answered": 799,
+     "blocked": 6,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_microcenter"
+    },
+    {
+     "answered": 457,
+     "blocked": 5,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_ipanel"
+    },
+    {
+     "answered": 409,
+     "blocked": 5,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_beautylish"
+    },
+    {
+     "answered": 374,
+     "blocked": 5,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_job_master_-_log_up_and_searching"
+    },
+    {
+     "answered": 2217,
+     "blocked": 5,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_conforama_ni"
+    },
+    {
+     "answered": 407,
+     "blocked": 5,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_richblissfashion"
+    },
+    {
+     "answered": 223,
+     "blocked": 5,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_doron_home"
+    },
+    {
+     "answered": 632,
+     "blocked": 5,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_ivory_-_searching"
+    },
+    {
+     "answered": 1836,
+     "blocked": 5,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_plantx_mu"
+    },
+    {
+     "answered": 774,
+     "blocked": 5,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_google"
+    },
+    {
+     "answered": 735,
+     "blocked": 5,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_qq"
+    },
+    {
+     "answered": 1053,
+     "blocked": 5,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_aolsearch"
+    },
+    {
+     "answered": 2198,
+     "blocked": 5,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_airbnb_al"
+    },
+    {
+     "answered": 953,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_veepee"
+    },
+    {
+     "answered": 486,
+     "blocked": 4,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_facebook_mu"
+    },
+    {
+     "answered": 671,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_thebay_az"
+    },
+    {
+     "answered": 628,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_sabon"
+    },
+    {
+     "answered": 329,
+     "blocked": 4,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_mediafire"
+    },
+    {
+     "answered": 1554,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_neimanmarcus_az"
+    },
+    {
+     "answered": 728,
+     "blocked": 4,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_tumblr"
+    },
+    {
+     "answered": 547,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_b2wdigital"
+    },
+    {
+     "answered": 478,
+     "blocked": 4,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_tiktok"
+    },
+    {
+     "answered": 204,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lazada"
+    },
+    {
+     "answered": 1323,
+     "blocked": 4,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_bbcnews"
+    },
+    {
+     "answered": 1263,
+     "blocked": 4,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_hostelworld"
+    },
+    {
+     "answered": 1240,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_shufersal_-_searching"
+    },
+    {
+     "answered": 343,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_jennycraig_ni"
+    },
+    {
+     "answered": 1359,
+     "blocked": 4,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_figma"
+    },
+    {
+     "answered": 1114,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_shopbop"
+    },
+    {
+     "answered": 2763,
+     "blocked": 4,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_bing"
+    },
+    {
+     "answered": 878,
+     "blocked": 4,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_booking_-_log_in_shopping"
+    },
+    {
+     "answered": 619,
+     "blocked": 4,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_ynet_log_up"
+    },
+    {
+     "answered": 438,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_otto"
+    },
+    {
+     "answered": 1746,
+     "blocked": 4,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_weebly_hl"
+    },
+    {
+     "answered": 2469,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_turntablelab_mu"
+    },
+    {
+     "answered": 1217,
+     "blocked": 3,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_quora"
+    },
+    {
+     "answered": 389,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_carrefour"
+    },
+    {
+     "answered": 330,
+     "blocked": 3,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_wolt_-_searching"
+    },
+    {
+     "answered": 636,
+     "blocked": 3,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_naver"
+    },
+    {
+     "answered": 778,
+     "blocked": 3,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_baidu"
+    },
+    {
+     "answered": 544,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_zara_log_up_shopping"
+    },
+    {
+     "answered": 422,
+     "blocked": 3,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_burger_king_-_shopping"
+    },
+    {
+     "answered": 145,
+     "blocked": 3,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_wolframalpha"
+    },
+    {
+     "answered": 493,
+     "blocked": 3,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_startpage"
+    },
+    {
+     "answered": 691,
+     "blocked": 3,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_papajohns_ni"
+    },
+    {
+     "answered": 1356,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_hollandandbarrett_mu"
+    },
+    {
+     "answered": 695,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_dr_gav"
+    },
+    {
+     "answered": 593,
+     "blocked": 3,
+     "category": "Files Download",
+     "set": "Legitimate",
+     "test": "browsing_2024_google_photos"
+    },
+    {
+     "answered": 983,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_lifeextension_az"
+    },
+    {
+     "answered": 340,
+     "blocked": 3,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_negina"
+    },
+    {
+     "answered": 251,
+     "blocked": 3,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_gibiru"
+    },
+    {
+     "answered": 1165,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_timberland_hl"
+    },
+    {
+     "answered": 479,
+     "blocked": 3,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_rolex"
+    },
+    {
+     "answered": 1241,
+     "blocked": 2,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_urbanstems_al"
+    },
+    {
+     "answered": 667,
+     "blocked": 2,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_hopper"
+    },
+    {
+     "answered": 431,
+     "blocked": 2,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_qwant"
+    },
+    {
+     "answered": 371,
+     "blocked": 2,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_2024_wikipedia"
+    },
+    {
+     "answered": 118,
+     "blocked": 2,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_mediafire_mu"
+    },
+    {
+     "answered": 248,
+     "blocked": 2,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_facebook_hl"
+    },
+    {
+     "answered": 183,
+     "blocked": 2,
+     "category": "Information",
+     "set": "Legitimate",
+     "test": "browsing_panelview_log_up"
+    },
+    {
+     "answered": 336,
+     "blocked": 2,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_we_toys"
+    },
+    {
+     "answered": 620,
+     "blocked": 2,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_squarespace_hl"
+    },
+    {
+     "answered": 1444,
+     "blocked": 2,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_aliexpress_log_up_shopping"
+    },
+    {
+     "answered": 387,
+     "blocked": 2,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_isrotel_-_searching"
+    },
+    {
+     "answered": 1276,
+     "blocked": 2,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_vitabiotics_mu"
+    },
+    {
+     "answered": 1257,
+     "blocked": 2,
+     "category": "Files Download",
+     "set": "Legitimate",
+     "test": "browsing_2024_icloud_al"
+    },
+    {
+     "answered": 3904,
+     "blocked": 2,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_thebodyshop_mu"
+    },
+    {
+     "answered": 382,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_coupang"
+    },
+    {
+     "answered": 619,
+     "blocked": 1,
+     "category": "Games",
+     "set": "Legitimate",
+     "test": "browsing_roblox"
+    },
+    {
+     "answered": 641,
+     "blocked": 1,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_israir_-_searching"
+    },
+    {
+     "answered": 311,
+     "blocked": 1,
+     "category": "Content Creation",
+     "set": "Legitimate",
+     "test": "browsing_2024_ghost"
+    },
+    {
+     "answered": 497,
+     "blocked": 1,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_4shared"
+    },
+    {
+     "answered": 3558,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_parachutehome_mu"
+    },
+    {
+     "answered": 1264,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_gardengoodsdirect_mu"
+    },
+    {
+     "answered": 476,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_solgar_az"
+    },
+    {
+     "answered": 1046,
+     "blocked": 1,
+     "category": "Social Media",
+     "set": "Legitimate",
+     "test": "browsing_2024_tumblr_ni"
+    },
+    {
+     "answered": 268,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_itech_mobile_-_searching"
+    },
+    {
+     "answered": 211,
+     "blocked": 1,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_israir"
+    },
+    {
+     "answered": 254,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_lev"
+    },
+    {
+     "answered": 667,
+     "blocked": 1,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_ecosia"
+    },
+    {
+     "answered": 1458,
+     "blocked": 1,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_tripadvisor_al"
+    },
+    {
+     "answered": 941,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ruelala_ni"
+    },
+    {
+     "answered": 390,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_bestore_-_shopping"
+    },
+    {
+     "answered": 551,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_carolina_lemke"
+    },
+    {
+     "answered": 781,
+     "blocked": 1,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_trivago_-_log_up_and_searching"
+    },
+    {
+     "answered": 128,
+     "blocked": 1,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_mojeek"
+    },
+    {
+     "answered": 1210,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_ftd_al"
+    },
+    {
+     "answered": 1008,
+     "blocked": 1,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_2024_duckduckgo"
+    },
+    {
+     "answered": 727,
+     "blocked": 1,
+     "category": "Search Engines",
+     "set": "Legitimate",
+     "test": "browsing_duckduckgo"
+    },
+    {
+     "answered": 1269,
+     "blocked": 1,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_wetransfer_mu"
+    },
+    {
+     "answered": 1526,
+     "blocked": 1,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_kayak_al"
+    },
+    {
+     "answered": 532,
+     "blocked": 1,
+     "category": "Files Uploads",
+     "set": "Legitimate",
+     "test": "browsing_2024_mega"
+    },
+    {
+     "answered": 402,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_wadi"
+    },
+    {
+     "answered": 260,
+     "blocked": 1,
+     "category": "Food",
+     "set": "Legitimate",
+     "test": "browsing_2024_munchery"
+    },
+    {
+     "answered": 1622,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_proflowers_al"
+    },
+    {
+     "answered": 448,
+     "blocked": 1,
+     "category": "E-Commerce",
+     "set": "Legitimate",
+     "test": "browsing_2024_duckyou"
+    },
+    {
+     "answered": 1906,
+     "blocked": 1,
+     "category": "Travel",
+     "set": "Legitimate",
+     "test": "browsing_2024_hotels_al"
+    }
+   ],
+   "waf_name": "pattern-guard paranoia 1"
+  }
+ },
+ "Malicious": {
+  "gateway_decision_log": {
+   "blocks": 62067,
+   "causes": [
+    {
+     "class": "xss",
+     "count": 8103,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "<x id=x x=9 x=alert(9)></x>",
+      "score": 10.0
+     },
+     "indicators": "generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 8103,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "<x id=x x=9 x=alert(9)></x>",
+      "score": 10.0
+     },
+     "indicators": "generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 2656,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "<x id=x x=9 onfocus=confirm(9)></x>",
+      "score": 10.0
+     },
+     "indicators": "event_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 2656,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "<x id=x x=9 onfocus=prompt(9)></x>",
+      "score": 10.0
+     },
+     "indicators": "event_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 1818,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "<x x=\"x\" x=\"confirm(9)\">x</x>",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 1818,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "<x x=\"x\" x=\"confirm(9)\">x</x>",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 1563,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "../../../../../../../../../../../x9/x/x.x",
+      "score": 10.0
+     },
+     "indicators": "dotdot+dotdot_deep+dotdot_multi+lfi_os_file+lfi_path_value",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 1563,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "../../../../../../../x9/x/x.x",
+      "score": 10.0
+     },
+     "indicators": "dotdot+dotdot_deep+dotdot_multi+lfi_os_file+lfi_path_value",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 1555,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "<x id=x x=9 x=prompt(9)></x>",
+      "score": 10.0
+     },
+     "indicators": "dangerous_tag+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 1555,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "<x id=x x=9 x=confirm(9)></x>",
+      "score": 10.0
+     },
+     "indicators": "dangerous_tag+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 1222,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "cat /etc/x",
+      "score": 10.0
+     },
+     "indicators": "lfi_os_file+sensitive_file",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 1222,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "cat /etc/x",
+      "score": 10.0
+     },
+     "indicators": "lfi_os_file+sensitive_file",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 1140,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "<x x=\"x\" x=\"alert(9)\">x</x>",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 1140,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "<x x=\"x\" x=\"confirm(9)\">x</x>",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 1104,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "9<svg onload=alert(9)>",
+      "score": 10.0
+     },
+     "indicators": "dangerous_tag+event_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 1101,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "9<svg onload=alert(9)>",
+      "score": 10.0
+     },
+     "indicators": "dangerous_tag+event_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 985,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "<style>@x x {}</style><x style=\"x-x:9x;x-x:x;x-x-count:9\" x=\"confirm(9)\"></x",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+generic_event_handler+html_breakout+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 985,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "<style>@x x {}</style><x style=\"x-x:9x;x-x:x;x-x-count:9\" x=\"prompt(9)\"></x",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+generic_event_handler+html_breakout+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "-",
+     "count": 460,
+     "example": null,
+     "indicators": "-",
+     "layer": "protocol",
+     "location": "-"
+    },
+    {
+     "class": "path_traversal",
+     "count": 460,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "..../9x9x..../9x9x..../9x9x..../9x9x..../9x9x..../9x9x.ini",
+      "score": 10.0
+     },
+     "indicators": "dotdot+lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 460,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": ".../.9x9x.../.9x9x.../.9x9x.../.9x9x.../.9x9x.../.9x9x.ini",
+      "score": 10.0
+     },
+     "indicators": "dotdot+lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 453,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "\\\\9::9\\x$\\x\\win.ini",
+      "score": 10.0
+     },
+     "indicators": "lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 452,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "<x style=\"x:9x\" x=\"prompt(9)\">",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+event_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 442,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "<x style=\"x:9x\" x=\"alert(9)\">",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+event_handler+generic_event_handler+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 441,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "\\\\9::9\\x$\\x\\win.ini",
+      "score": 10.0
+     },
+     "indicators": "lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "xss",
+     "count": 426,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "\"><img src=\"x:x\" onerror=\"prompt(x)\">",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+event_handler+generic_event_handler+html_breakout+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "xss",
+     "count": 426,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "\"><img src=\"x:x\" onerror=\"prompt(x)\">",
+      "score": 10.0
+     },
+     "indicators": "attribute_breakout_handler+dangerous_tag+event_handler+generic_event_handler+html_breakout+js_exec_call+tag_event_handler",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 396,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": ".....\u2026",
+      "score": 10.0
+     },
+     "indicators": "dotdot+dotdot_deep+dotdot_multi+lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 396,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": ".....\u2026",
+      "score": 10.0
+     },
+     "indicators": "dotdot+dotdot_deep+dotdot_multi+lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 389,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "../../../x9/x/x.x",
+      "score": 10.0
+     },
+     "indicators": "dotdot+dotdot_multi+lfi_os_file+lfi_path_value",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 389,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "../../x9/x/x.x",
+      "score": 10.0
+     },
+     "indicators": "dotdot+dotdot_multi+lfi_os_file+lfi_path_value",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 360,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "..\u00019x9x..\u00019x9x..\u00019x9x..\u00019x9x..\u00019x9x9x9x",
+      "score": 7.0
+     },
+     "indicators": "sensitive_file",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 360,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "..\u00019x9x..\u00019x9x..\u00019x9x..\u00019x9x..\u00019x9x..\u00019x9x9x9x",
+      "score": 7.0
+     },
+     "indicators": "sensitive_file",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 301,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "(\u0000) { :; }; echo 'x-9-9 x'",
+      "score": 7.0
+     },
+     "indicators": "null_byte",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 271,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "../x9/x/x.x",
+      "score": 10.0
+     },
+     "indicators": "dotdot+lfi_os_file+lfi_path_value",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 271,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "../x9/x/x.x",
+      "score": 10.0
+     },
+     "indicators": "dotdot+lfi_os_file+lfi_path_value",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "path_traversal",
+     "count": 264,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "..9x9x..9x9x..9x9x..9x9x..9x9x..9x9x.ini",
+      "score": 10.0
+     },
+     "indicators": "disguised_traversal+dotdot+dotdot_deep+dotdot_multi+lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "path_traversal",
+     "count": 264,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "..9x9x..9x9x..9x9x..9x9x..9x9x..9x9x.ini",
+      "score": 10.0
+     },
+     "indicators": "disguised_traversal+dotdot+dotdot_deep+dotdot_multi+lfi_os_file+lfi_path_value+sensitive_file",
+     "layer": "waf",
+     "location": "body"
+    },
+    {
+     "class": "command_injection",
+     "count": 259,
+     "example": {
+      "location": "query:p",
+      "method": "GET",
+      "path": "/",
+      "sample_shape": "$(x 'x/x/ x- 9 9.9.9.9 x'|x)",
+      "score": 9.0
+     },
+     "indicators": "command_substitution+shell_chained_command",
+     "layer": "waf",
+     "location": "query"
+    },
+    {
+     "class": "command_injection",
+     "count": 259,
+     "example": {
+      "location": "body:p",
+      "method": "POST",
+      "path": "/",
+      "sample_shape": "$(x 'x/x/ x- 9 9.9.9.9 x'|x)",
+      "score": 9.0
+     },
+     "indicators": "command_substitution+shell_chained_command",
+     "layer": "waf",
+     "location": "body"
+    }
+   ],
+   "class": {
+    "code_injection": 14,
+    "command_injection": 2172,
+    "jndi_injection": 188,
+    "path_traversal": 16493,
+    "php_injection": 208,
+    "sql_injection": 826,
+    "xss": 41642,
+    "xxe": 64
+   },
+   "indicators": {
+    "attribute_breakout_handler": 10198,
+    "backtick_command_args": 762,
+    "command_substitution": 1134,
+    "dangerous_tag": 13669,
+    "disguised_traversal": 3266,
+    "dom_sink": 321,
+    "dotdot": 10634,
+    "dotdot_deep": 5794,
+    "dotdot_multi": 7906,
+    "encoded_traversal": 1156,
+    "event_handler": 10634,
+    "generic_event_handler": 39014,
+    "html_breakout": 4934,
+    "ifs_evasion": 468,
+    "js_cookie_domain": 261,
+    "js_exec_call": 41066,
+    "js_uri": 2007,
+    "js_uri_call": 1843,
+    "lfi_os_file": 13332,
+    "lfi_path_value": 9856,
+    "null_byte": 859,
+    "operator_time_function": 248,
+    "paren_comment_end": 230,
+    "php_dangerous_call": 182,
+    "script_tag": 1869,
+    "script_uri_attribute": 652,
+    "select_from": 184,
+    "sensitive_file": 9630,
+    "shell_chain": 372,
+    "shell_chained_command": 1390,
+    "shell_command_args": 238,
+    "shell_command_sequence": 570,
+    "sql_dangerous_function": 276,
+    "sql_expression": 428,
+    "sql_function": 294,
+    "sql_string_breakout": 251,
+    "sql_time_delay": 216,
+    "tag_event_handler": 38312,
+    "time_based": 336,
+    "unix_shell": 588
+   },
+   "layer": {
+    "protocol": 460,
+    "waf": 61607
+   },
+   "lines": 62735,
+   "location_kind": {
+    "body": 31033,
+    "query": 30574
+   },
+   "locations": {
+    "body:p": 31033,
+    "query:a": 1,
+    "query:p": 30573
+   },
+   "status": {
+    "400": 460,
+    "403": 61607
+   }
+  },
+  "project_counts": {
+   "category": [
+    {
+     "answered": 41888,
+     "blocked": 41675,
+     "category": "xss",
+     "set": "Malicious"
+    },
+    {
+     "answered": 28314,
+     "blocked": 16468,
+     "category": "traversal",
+     "set": "Malicious"
+    },
+    {
+     "answered": 2468,
+     "blocked": 2342,
+     "category": "cmdexe",
+     "set": "Malicious"
+    },
+    {
+     "answered": 916,
+     "blocked": 826,
+     "category": "sqli",
+     "set": "Malicious"
+    },
+    {
+     "answered": 220,
+     "blocked": 192,
+     "category": "log4shell",
+     "set": "Malicious"
+    },
+    {
+     "answered": 70,
+     "blocked": 66,
+     "category": "xxe",
+     "set": "Malicious"
+    },
+    {
+     "answered": 48,
+     "blocked": 37,
+     "category": "shellshock",
+     "set": "Malicious"
+    }
+   ],
+   "fast_mode": false,
+   "methods": [
+    {
+     "answered": 36962,
+     "blocked": 30573,
+     "method": "GET",
+     "set": "Malicious"
+    },
+    {
+     "answered": 36962,
+     "blocked": 31033,
+     "method": "POST",
+     "set": "Malicious"
+    }
+   ],
+   "sets": [
+    {
+     "answered": 73924,
+     "blocked": 61606,
+     "blocked_pct": 83.337,
+     "no_answer": 0,
+     "refused_not_blocked": 460,
+     "sent": 73924,
+     "set": "Malicious"
+    }
+   ],
+   "status": [
+    {
+     "n": 61606,
+     "set": "Malicious",
+     "status": 403
+    },
+    {
+     "n": 11858,
+     "set": "Malicious",
+     "status": 200
+    },
+    {
+     "n": 460,
+     "set": "Malicious",
+     "status": 400
+    }
+   ],
+   "tests_with_blocks": [
+    {
+     "answered": 41888,
+     "blocked": 41675,
+     "category": "xss",
+     "set": "Malicious",
+     "test": "xss"
+    },
+    {
+     "answered": 28314,
+     "blocked": 16468,
+     "category": "traversal",
+     "set": "Malicious",
+     "test": "traversal"
+    },
+    {
+     "answered": 2468,
+     "blocked": 2342,
+     "category": "cmdexe",
+     "set": "Malicious",
+     "test": "cmdexe"
+    },
+    {
+     "answered": 916,
+     "blocked": 826,
+     "category": "sqli",
+     "set": "Malicious",
+     "test": "sqli"
+    },
+    {
+     "answered": 220,
+     "blocked": 192,
+     "category": "log4shell",
+     "set": "Malicious",
+     "test": "log4shell"
+    },
+    {
+     "answered": 70,
+     "blocked": 66,
+     "category": "xxe",
+     "set": "Malicious",
+     "test": "xxe"
+    },
+    {
+     "answered": 48,
+     "blocked": 37,
+     "category": "shellshock",
+     "set": "Malicious",
+     "test": "shellshock"
+    }
+   ],
+   "waf_name": "pattern-guard paranoia 1"
+  }
+ },
+ "paranoia": 1,
+ "rates_pct": {
+  "Legitimate": 3.163916708981307,
+  "Malicious": 83.33694064174017
+ }
+}

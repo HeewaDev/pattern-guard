@@ -1,0 +1,8 @@
+# Behavioural engine for the open-appsec benchmark: the client (127.0.0.1) is a trusted
+# actor, so the engine always answers Allow for it (it is still observed). Only what the
+# gateway does per request is graded. (Not named guard.toml: .gitignore ignores that name.)
+[guard]
+mode = "hybrid"
+
+[guard.actors."ip:127.0.0.1"]
+trusted = true
