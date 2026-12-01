@@ -13,8 +13,13 @@ Rules:
 
 ## Deployment A: a production API (mobile app, supplier webhooks, staff portals)
 
-Detect mode, WAF + behavioural engine + session scoring (log). `[bans]` is enabled in the
-config but records nothing in detect mode (A-5). Gateway at commit `395b45b`.
+Detect mode. Running: the WAF with `[waf.near_duplicate]`, the behavioural engine and
+`[sessions]` (log). Also running, because they are on by default and act in detect mode too
+([what detect mode still does](GATEWAY.md#what-detect-mode-still-does)): `[protocol]` (judged,
+not enforced), `max_body_bytes` and `[limits]` (refusals before any layer: 413, 408, 503,
+400, 429) and the API inventory. `[bans]` is enabled in the config but records nothing in
+detect mode on the deployed build (A-5). Gateway at commit `b3c537c` since 2026-11-30
+22:09 UTC (`395b45b` before).
 
 ### Review 1: first 22 hours (2026-11-29 22:02 to 2026-11-30 20:30 UTC)
 
@@ -102,5 +107,7 @@ Found on the way:
 
 Decisions since the upgrade: 6 033 allowed, 9 would have been mitigated (7 WAF blocks: 6 on
 paths answered 404 and 1 on the deployment's own self-test; 2 delays on probes for an admin
-login that does not exist). None wrong. No 413, 502, 503 or 504 in the decision log in either
-period.
+login that does not exist). None wrong. No 502, 503 or 504 in the decision log in either period.
+The gateway's own refusals never reach the decision log; its counters since the upgrade
+(read 2026-12-01): 0 bodies too large (413), 0 body timeouts, 0 over the body budget, 0 over
+the in-flight limit, 0 upstream errors.

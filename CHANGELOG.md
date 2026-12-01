@@ -1039,6 +1039,23 @@ Gateway issues found in the same review:
 
 ### Fixed
 
+- **Docs: detect mode is documented as it behaves.** It enforces no layer's decision, but
+  it is not a pass-through. Before any layer runs it still refuses bodies over
+  `max_body_bytes` (413), slow bodies (408), the body budget (503), broken framing (400)
+  and `[limits]` (429, dropped connections). It still rewrites headers
+  (`[response_headers]`, `forward_scores`), records trap and decoy bans, and lets
+  `[deception]` inject decoys. New GATEWAY.md section "What detect mode still does"; the
+  README, DEPLOYMENT.md, the `Mode::Detect` doc comment and the example config no longer
+  say it blocks nothing or never interferes. Found on a live deployment: an upload larger
+  than `max_body_bytes` would get a 413 in detect mode.
+- Docs: `[challenge] enabled = false` lists every challenge that becomes a block (a
+  `[[logins]]` lockout then answers 429, fake crawlers, CrowdSec `captcha`, `[bola]`).
+  Also documented: `[response_inspection] action` defaults to `block`, `[bola] enabled`,
+  and trap and decoy bans are made even with `[bans] enabled = false`.
+- Docs: GATEWAY.md lists all 17 `pattern_guard.layer` values (`challenge_list` was
+  missing); HTTP/2 to an `https://` upstream is described where the docs said HTTP/1.1
+  only; FEATURES.md and ROADMAP.md statuses match the code.
+
 - **Nightly fuzzing never ran**: the prebuilt cargo-fuzz in CI is a musl build, which
   builds for `x86_64-unknown-linux-musl` by default, a target nightly has no standard
   library for. `fuzz.yml` now passes `--target x86_64-unknown-linux-gnu`.

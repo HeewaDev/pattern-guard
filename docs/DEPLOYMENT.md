@@ -345,7 +345,10 @@ Failing open trades protection for availability while the gateway is down: alert
 ## 8. Shadow deployment on a live site (detect mode first)
 
 The first weeks in front of a real application: the gateway inspects, scores and logs
-everything and blocks nothing, so a false positive costs a log line, not a customer.
+everything and enforces no layer's decision, so a false positive costs a log line, not a
+customer. It still refuses what it can't take in (a body over `max_body_bytes` gets 413),
+rewrites some headers and records trap bans: see
+[GATEWAY.md](GATEWAY.md#what-detect-mode-still-does).
 This is how a real false-block rate gets measured before anything is enforced.
 
 **Before you start**

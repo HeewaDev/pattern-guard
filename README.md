@@ -29,7 +29,7 @@ Version 0.3. Three levels of evidence, kept apart on purpose:
 
 | Level | What it means | What is at this level |
 |---|---|---|
-| **Live** | Running in front of a production API, in detect mode (it logs what it would do and blocks nothing) | The gateway itself, the WAF, the behavioural engine, session scoring |
+| **Live** | Running in front of a production API, in detect mode (it logs what each layer would do and enforces none of it) | The gateway itself, the WAF, the behavioural engine, session scoring |
 | **Tested by us** | Unit tests, end-to-end tests over real TCP, our own simulator and red-team harness. No real traffic, no outside grader | Everything else in [docs/FEATURES.md](docs/FEATURES.md) |
 | **Independently verified** | Graded by someone else's tool or review | The WAF, by one public benchmark: **GoTestWAF 66.4 of 100 (grade D)**, 65 % of its attacks blocked, none of its 141 legitimate requests. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 
@@ -103,7 +103,8 @@ Prometheus metrics, a JSON decision log for your SIEM, a web console on the admi
 
 ## Quick start
 
-It starts in `mode = "detect"`: it logs what it would do and blocks nothing.
+It starts in `mode = "detect"`: it logs what each layer would do and enforces none of it
+([what it still does](docs/GATEWAY.md#what-detect-mode-still-does), such as refusing a body over `max_body_bytes`).
 
 With Docker (the gateway in front of a demo application):
 

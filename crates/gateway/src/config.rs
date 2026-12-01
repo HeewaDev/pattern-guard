@@ -11,7 +11,13 @@ use crate::ipnet::Cidr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// Log what would happen, never interfere (shadow mode).
+    /// Log what each layer would do and enforce none of it (shadow mode). Not a
+    /// pass-through: requests the gateway can't take in are still refused before any
+    /// layer runs (a body over `max_body_bytes` gets 413, a slow one 408, one over the
+    /// body budget 503, broken framing 400, `[limits]` 429 or a dropped connection),
+    /// response and forwarded headers are still rewritten (`[response_headers]`,
+    /// `forward_scores`), trap and decoy hits still record bans, and `[deception]` still
+    /// injects decoys. See docs/GATEWAY.md#what-detect-mode-still-does.
     Detect,
     /// Enforce: block, challenge, delay.
     #[default]
@@ -38,7 +44,7 @@ pub struct GatewayConfig {
     /// Pattern-Guard engine config (behavioural ML). Relative to this file.
     #[serde(default)]
     pub guard_config: Option<PathBuf>,
-    /// Largest request body accepted (bytes); larger → 413.
+    /// Largest request body accepted (bytes); larger → 413, in detect mode too.
     #[serde(default = "d_max_body")]
     pub max_body_bytes: usize,
     #[serde(default = "d_upstream_timeout")]
@@ -58,7 +64,8 @@ pub struct GatewayConfig {
     /// Not with `[websocket]`: upgrades need HTTP/1.1. Restart to change.
     #[serde(default)]
     pub upstream_http2: bool,
-    /// Add `x-pattern-guard-*` headers (risk, bot score, decision) to upstream requests.
+    /// Add `x-pattern-guard-*` headers (request id, bot score, risk) to upstream requests,
+    /// in detect mode too.
     #[serde(default = "d_true")]
     pub forward_scores: bool,
     #[serde(default)]
@@ -199,6 +206,9 @@ pub enum Sensitivity {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BolaConfig {
+    /// `false` turns the section off and keeps its endpoints: nothing is judged or
+    /// learned, and `[identity]` is not required. On by default; without endpoints it
+    /// does nothing either way.
     #[serde(default = "d_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -812,6 +822,12 @@ fn d_nd_max_clients() -> usize {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChallengeConfig {
+    /// `false`: no proof-of-work page is served. A challenge an operator configured (a
+    /// `challenge` rule, `access.challenge`, `[geo]`, a rate limit, an operation or a
+    /// `[[logins]]` lockout, a reputation entry, a fake crawler, `[bola]`) becomes a block
+    /// with the same layer and status; the behavioural engine's unsure verdict is delayed
+    /// on a browser route and forwarded on an app or server route (`proxy::verdict::Unsure`);
+    /// `[deception]` subnet and fingerprint marks challenge no one (they would block).
     #[serde(default = "d_true")]
     pub enabled: bool,
     /// Leading zero bits required (16 ≈ 65k hashes, well under a second in a browser).
@@ -1067,6 +1083,11 @@ pub struct RuleConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BanConfig {
+    /// `false`: no repeat-offender ban (nor its `would ban` note), and none of the bans
+    /// other layers make through this section (near-duplicates, exploit success,
+    /// sessions). Trap hits and decoy
+    /// touches still ban, for `[traps] ban_secs` with this section's `escalation` and
+    /// `max_ban_secs`.
     #[serde(default = "d_true")]
     pub enabled: bool,
     #[serde(default = "d_ban_threshold")]
@@ -1659,6 +1680,8 @@ pub struct ResponseInspectionConfig {
     /// Content-type prefixes to inspect.
     #[serde(default = "d_leak_types")]
     pub content_types: Vec<String>,
+    /// `block` (the default): in prevent mode a leaking answer is replaced by a generic
+    /// 500 page, unless `data_leak` is in `detect_layers`. `log`: passed on and logged.
     #[serde(default)]
     pub action: LeakAction,
 }

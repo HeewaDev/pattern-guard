@@ -9,7 +9,11 @@ upstream = "http://127.0.0.1:3000"     # your application: http:// or https://
 # upstream_ca_file = "internal-ca.pem" # trust a private CA too (restart to change)
 # upstream_http2 = true                # offer HTTP/2 over TLS (not with [websocket])
 
-# "detect": log what would happen, never interfere (start here).
+# "detect": log what each layer would do, enforce none of it (start here). Not a
+#   pass-through: a body over max_body_bytes still gets 413 (raise it for uploads), slow
+#   bodies 408, [limits] 429 / 503, headers are still rewritten ([response_headers],
+#   forward_scores), and trap and decoy hits still record bans. See
+#   docs/GATEWAY.md#what-detect-mode-still-does
 # "prevent": block, challenge and delay.
 mode = "detect"
 # With "prevent": layers that only watch, logged as detect mode logs them and never
@@ -68,6 +72,7 @@ header = "x-forwarded-for"
 # independent of mode: "log" (default) records only; "challenge" / "block" apply in
 # prevent mode (never towards IP bans). See docs/GATEWAY.md#bola-detection.
 # [bola]
+# enabled = true                         # false: off, endpoints kept ([identity] not needed)
 # action = "log"
 # window_secs = 900
 # unowned = 5                            # distinct objects neither theirs nor shared
@@ -150,7 +155,10 @@ remember = 8                           # blocked payloads per client (1–64)
 max_clients = 10000                    # clients remembered (LRU)
 
 [challenge]
-enabled = true
+enabled = true                         # false: a configured challenge (rules, lists, geo, rate
+                                       # limits, operations, [[logins]], reputation, fake
+                                       # crawlers, [bola]) becomes a block; the engine's
+                                       # unsure verdict: see [clients] below
 difficulty = 16                        # leading zero bits; ~0.1–0.5 s in a browser
 ttl_secs = 3600
 secret = ""                            # 64 hex chars; set it when running several instances
@@ -287,10 +295,10 @@ mask = true                            # mask card numbers, IBANs, e-mails, secr
 
 # ---- Automatic bans for repeat offenders (fail2ban-style). Banned IPs are refused
 # outright; each repeat ban lasts `escalation` times longer. List / lift bans on the
-# admin port: GET /bans, POST /bans/unban?ip=<address>. In detect mode nothing is banned:
-# the decision log notes the ban it would make ("would ban for 600s").
+# admin port: GET /bans, POST /bans/unban?ip=<address>. In detect mode no repeat offender
+# is banned: the decision log notes the ban it would make ("would ban for 600s").
 [bans]
-enabled = true
+enabled = true            # false: no repeat-offender bans; trap and decoy hits still ban
 threshold = 10            # blocks ...
 window_secs = 60          # ... within this many seconds
 ban_secs = 600
@@ -298,8 +306,9 @@ escalation = 2.0
 max_ban_secs = 86400
 
 # ---- Honeypot traps: paths real visitors never request on *this* site.
-# Requesting one bans the client immediately, unless a browser fetched it for a page or a
-# link previewer did (an <img src=/wp-login.php> a third party posted): that is logged.
+# Requesting one bans the client immediately (in detect mode too, enforced in prevent mode;
+# also with [bans] enabled = false), unless a browser fetched it for a page or a link
+# previewer did (an <img src=/wp-login.php> a third party posted): that is logged.
 # Only list paths your app doesn't serve.
 [traps]
 paths = []                # e.g. ["/wp-login.php", "/xmlrpc.php", "/.env", "/phpmyadmin"]
@@ -369,7 +378,8 @@ remove = ["server", "x-powered-by", "x-aspnet-version", "x-aspnetmvc-version"]
 
 # ---- Data-leak blocking on responses (opt-in: buffers text responses up to max_bytes).
 # Catches SQL errors, PHP/Java/Python/.NET/Node stack traces, directory listings,
-# private keys and AWS access keys. action = "block" (generic 500 page) | "log".
+# private keys and AWS access keys. action = "block" (the default when omitted: a generic
+# 500 page in prevent mode) | "log".
 [response_inspection]
 enabled = false
 max_bytes = 262144

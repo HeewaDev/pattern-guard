@@ -27,12 +27,15 @@ client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► upstrea
          /metrics /healthz /inventory(/openapi.json) /bans
 ```
 
-- TLS ends **in front of** the gateway (Caddy, nginx, a CDN). The gateway only speaks
-  HTTP/1.1 to clients and to the upstream (`upstream` must be `http://`).
+- TLS ends **in front of** the gateway (Caddy, nginx, a CDN), or at the gateway itself with
+  `[tls]` (HTTP/1.1 and HTTP/2 to clients). The upstream is `http://` or `https://`, spoken
+  to in HTTP/1.1, or in HTTP/2 when an `https://` upstream accepts it and `upstream_http2`
+  is set.
 - Learned state lives in memory. With `[persistence] path` set, the behavioural engine's
   tables, the reputation store (bans, CrowdSec, feeds), a generated clearance key and the
-  API inventory are saved periodically and at a graceful shutdown (three files, each
-  versioned on its own), and loaded at startup (`crates/gateway/src/persistence.rs`).
+  API inventory are saved periodically and at a graceful shutdown (three files, a fourth
+  for `[bola]`'s owned objects while it judges endpoints, each versioned on its own), and
+  loaded at startup (`crates/gateway/src/persistence.rs`).
   Rate-limit buckets, the `[bans]` escalation history and operation and login caches still
   start empty.
 
@@ -84,8 +87,11 @@ needs an explicit decision.
 5. **Learn from outcomes.** The upstream's status code is fed back into the behavioural
    engine (`observe_response`). Failure ratios are among the strongest abuse signals,
    and only the application knows whether a login failed.
-6. **Detect before prevent.** Detect mode computes everything and enforces nothing, so a
-   deployment can be validated on real traffic before it can hurt anyone.
+6. **Detect before prevent.** Detect mode computes everything and enforces no layer's
+   decision, so a deployment can be validated on real traffic before it can hurt anyone.
+   It is not a pass-through: what the gateway can't take in (a body over `max_body_bytes`,
+   a slow body, `[limits]`) is still refused, headers are still rewritten and trap bans
+   still recorded ([GATEWAY.md](../GATEWAY.md#what-detect-mode-still-does)).
 7. **Integrate, don't rebuild.** Packet inspection (Suricata), host monitoring (Wazuh) and
    a global reputation network (CrowdSec) are consumed, not reimplemented.
 8. **Measured, not claimed.** Detection numbers come from runnable tools (`tools/eval`),

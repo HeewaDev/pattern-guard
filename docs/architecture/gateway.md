@@ -177,7 +177,7 @@ The stages below are in code order.
 | 10 | Reputation | `intel.lookup(ip)` (the strongest live entry) and `access.deny` |
 | 11 | Fuse | See [Fusion](#fusion) |
 | 12 | Adjust | Challenge with `challenge.enabled = false` → Block. The engine's own Challenge never gets here: `Verdict::raise_behaviour` already raised it as what the route's clients can answer (see [Fusion](#fusion)). A valid clearance cookie turns Challenge or Delay (never Block) into Allow |
-| 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`; an unsure engine forwarded on an app or server route counts as `warn`). A Block or Challenge (in either mode) keeps the request's `[bola]` window out of the endpoint's baseline (`bola_ticket.refused`). In prevent mode, a Block not caused by `reputation`, `trap` or `bola`, nor by the WAF for `inspection_limit` alone, counts towards an escalating ban |
+| 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`; an unsure engine forwarded on an app or server route counts as `warn`). A Block or Challenge (in either mode) keeps the request's `[bola]` window out of the endpoint's baseline (`bola_ticket.refused`). An enforced Block not caused by `reputation`, `trap`, `bola`, `session`, `crawler` or `api` (`Layer::counts_towards_bans`), nor by the WAF for `inspection_limit` alone, counts towards an escalating ban (`bans.record_block`); one that isn't enforced (detect mode, a layer in `detect_layers`) counts apart towards the ban it would make (`bans.would_ban`, noted `would ban for <n>s`) |
 | 14 | Enforce | Prevent mode only. See [Enforcement](#enforcement) |
 | 15 | Forward | `forward` (see [Forwarding](#forwarding)) |
 | 16 | Settle | `op_ticket.complete(status)`, `bola_ticket.settle(status, response)` (counts 403 / 404, records sharers, learns ids from the `Location` of a 201 and wraps a 2xx JSON body to read its ids as it streams, unless the request was for someone else's object or flagged), `guard.observe_response(status)`, `discovery::record` (inventory; the spec match outside the lock; confirmation, parameters and shadow / change alert lines only from evidence: a clean request that isn't a probe, answered 2xx / 304), decision log. The allow list and `allow` rules forward at step 2 and only mark a documented operation as used (`record_trusted`) |
@@ -209,7 +209,9 @@ therefore the tie-break order, is:
 | 10 | `reputation` | Block (ban), Challenge | `<source>: <reason>`; decoy marks after it: `gateway:decoy: account=<hash>` (Block), `gateway:decoy: subnet <net>` / `fingerprint` (Challenge) |
 | 10b | `session` | Block | `session:account blocked after <chain>`: the request's account (`[sessions]`) a decision blocked |
 | 11 | `waf` | Block when top score ≥ `block_score` (7); then, from `near_duplicate::apply`, Block for a near-duplicate of a payload this client had blocked (suspicious, same class) or for the `ban_after`-th other one | `waf:<class> at <location> (score N)`, `waf:near_duplicate at <location> (…)` |
-| 12 | `behaviour` | Block, Challenge (a browser route with the challenge enabled), Delay, Allow (log) | `ml:<reason>,<reason>,…`; after an eased challenge `unsure:delayed (challenge disabled)` or `unsure:not-challenged (<kind> route)` |
+| 11b | `crawler` | Challenge (`fake_action`, the default) or Block; with `fake_action = "log"` only a note | `crawler:<name> claimed from outside its published ranges` (`[verified_bots]`) |
+| 12 | `behaviour` | Block, Challenge (a browser route with the challenge enabled), Delay, Allow (log) | `ml:<reason>,<reason>,…`; after an eased challenge `unsure:delayed (challenge disabled)` or `unsure:not-challenged (<kind> route)`; skipped for a verified crawler (a note instead) |
+| 12b | `api` | Block (status 400) with `[api] enforce = "block"`; with `log` only a note | `api:undocumented <METHOD> <path> (not in the OpenAPI spec)`, `api:undeclared <param> on <METHOD> <path> (…)` (`[api] enforce`, under `enforce_paths`) |
 | 13 | `bola` | Block, Challenge, Allow (log, the default) | `bola:<endpoint>:<signal>+<signal> user=<hash> object=<hash>` |
 | 14 | `session` | Block (`action = "block"`, prevent mode), Allow (logged) | `session:<stage>><stage>><stage> (<why>, …)`: this request completed the session's chain (`[sessions]`); also recorded after the answer (404, exploit, another user's object), banning for the requests that follow |
 
@@ -238,10 +240,17 @@ disabled. An eased challenge still counts as the engine's suspicion for
 (`Verdict::watching`); `Verdict::decide` enforces the other layers' decision and logs a
 watched-only one as detect mode does. Every enforcement gate is `Compiled::enforces(layer)`.
 
-**Detect mode** computes everything, logs `would-mitigate`, and forwards every request.
-Side effects that remain in detect mode: trap hits and decoy touches (not the logged ones a browser made) still create ban entries and marks (they appear
-in `/bans` and as `reputation` reasons, but are not enforced). Repeat-offender bans and
-leak blocking happen only in prevent mode.
+**Detect mode** computes everything, logs `would-mitigate`, and forwards every request that
+reaches the fuse. Not every request does: the answers of steps 3–4 (the verify path, 413,
+408, 503, 400, the in-flight 429), a WebSocket upgrade over `max_tunnels` (503) and the
+connection caps in `server.rs` don't look at the mode.
+Side effects that remain in detect mode: trap hits and decoy touches (not the logged ones a
+browser made) still create ban entries and marks through `bans.ban_now`, which also ignores
+`[bans] enabled` (they appear in `/bans` and as `reputation` reasons, but are not enforced);
+forwarding still rewrites headers (`[response_headers]`, `forward_scores`, the client-IP
+headers) and `[deception]` still injects decoys. Repeat-offender bans are only counted and
+noted (`would ban for <n>s`); leak and exploit blocking happen only in prevent mode. The
+user-facing list is in [GATEWAY.md](../GATEWAY.md#what-detect-mode-still-does).
 
 ### Forwarding (`proxy/forward.rs`)
 
@@ -396,7 +405,8 @@ A request that reaches the fuse takes these locks:
 | decision log | `mpsc` (10 000 lines) + a byte budget (`decision_log_queue_bytes`, 16 MiB) | `try_send`, never blocks | lines are dropped (and counted) if the writer falls behind; client values truncated, ≤ 16 findings per line |
 | `waf` (`Inspector`) | immutable | none | the `RegexSet` lazy DFA cache is per thread |
 
-Runtime: tokio multi-threaded, hyper 1 HTTP/1.1 server and pooled client. WAF inspection
+Runtime: tokio multi-threaded, hyper 1 server (HTTP/1.1; HTTP/2 too with `[tls]`) and
+pooled client (HTTP/1.1; HTTP/2 offered to an `https://` upstream with `upstream_http2`). WAF inspection
 costs ~17–20 µs per typical request. The whole gateway was measured at ~28 000 requests per second, p99 ≈ 3.4 ms,
 on 4 vCPUs shared with the client and the upstream (`examples/loadtest.rs`).
 

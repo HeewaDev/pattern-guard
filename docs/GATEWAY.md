@@ -30,9 +30,13 @@ cp config/gateway.toml.example gateway.toml          # set `upstream` to your ap
 ./target/release/pattern-guard-gateway --config gateway.toml
 ```
 
-Start with `mode = "detect"`: everything is inspected and logged (`decisions.jsonl`,
-`/metrics`), nothing is blocked. Review what *would* have been stopped, add exclusions,
-then switch to `mode = "prevent"`.
+Start with `mode = "detect"`: every layer inspects and logs what it would do
+(`decisions.jsonl`, `/metrics`), and no layer's block, challenge or delay is enforced.
+Detect mode is not a pass-through, though: the gateway still refuses what it can't take in
+(a body over `max_body_bytes` gets 413, so raise it for uploads first), rewrites some
+headers and records trap and decoy bans. See
+[What detect mode still does](#what-detect-mode-still-does). Review what *would* have been
+stopped, add exclusions, then switch to `mode = "prevent"`.
 
 The gateway speaks plain HTTP/1.1, or HTTPS with HTTP/2 itself with `[tls]` (see
 [TLS, HTTP/2 and JA4](#tls-http2-and-ja4)). Otherwise terminate TLS (and HTTP/2/3) in
@@ -66,9 +70,68 @@ preserve_host = false
 | Challenge | 403 page that solves a SHA-256 proof-of-work in the browser (~0.1–0.5 s at difficulty 16), then sets an HttpOnly, IP-bound clearance cookie for `ttl_secs`. A browser that reports being driven by automation (`navigator.webdriver`, set by Chrome's automation mode: Selenium's and Puppeteer's default) fails it with `[challenge] reject_automation` (on by default; counted in `pattern_guard_challenges_automation_total`); tools that hide the flag (stealth plugins, some Playwright setups) still pass, so this stops default automation, not a determined one. Turn it off, or allow-list them, for your own browser tests. A challenged form `POST` from your own pages (same-origin, URL-encoded) is sent again automatically once solved, so a login isn't lost; other browser POSTs return to the form page. Non-HTML clients get `{"error":"challenge_required"}` | neutral (humans aren't punished for meeting a challenge) |
 | Block | 403 page / JSON with a request id (429 for rate limits, the protocol and operation statuses); see [Block responses](#block-responses) for other answers | the decided status (repeated attempts escalate) |
 
-A valid clearance cookie lifts Challenge and Delay, never Block. With `[challenge] enabled =
-false` a challenge becomes a block, except the behavioural engine's: see
-[Client kinds](#client-kinds).
+A valid clearance cookie lifts Challenge and Delay, never Block.
+
+**With `[challenge] enabled = false`** no proof-of-work page is served, and every challenge
+an operator configured becomes a block, with the same layer and the status that layer
+blocks with: a `challenge` rule, `access.challenge`, `[geo] challenge_countries`, a rate
+limit or operation with `action = "challenge"` (429 for a rate limit), a `[[logins]]`
+lockout (its default action is `challenge`, so the account is then refused with 429 until
+the window ends, as with `action = "block"`), a reputation entry that challenges (CrowdSec
+`captcha`, a feed), a fake crawler under `[verified_bots] fake_action = "challenge"` (the
+default) and `[bola] action = "challenge"`. The log then shows `block`, not `challenge`.
+Two exceptions: the behavioural engine's unsure verdict is delayed or forwarded instead
+(see [Client kinds](#client-kinds)), and `[deception]` subnet and fingerprint marks challenge
+no one (they would block the neighbours).
+
+## What detect mode still does
+
+In detect mode no layer's decision is enforced: a request any layer would block, challenge
+or delay is forwarded at once, and its decision-log line says what would have happened
+(`"enforced": false`, counted in `pattern_guard_would_mitigate_total`). That makes detect
+mode safe to run on real traffic, not invisible. The gateway still:
+
+- **Refuses, before any layer runs**, what it can't take in. These answers are the same in
+  both modes and are not in the decision log; all but the 400 and the header timeout are
+  counted in metrics (see [Connection-level protection](#connection-level-protection)):
+  - **413** for a body over `max_body_bytes` (default 10 MiB; a `Content-Length` over it is
+    refused before the body is read). An upload larger than that never reaches your
+    application: raise `max_body_bytes` to your largest legitimate body before you deploy;
+  - **408** for a body that doesn't keep arriving (`limits.body_read_timeout_secs`,
+    `limits.body_min_bytes_per_sec`);
+  - **503** when buffering the body would take all bodies being buffered over
+    `limits.max_buffered_body_bytes`;
+  - **400** when the client breaks the body's framing or disconnects;
+  - **429** over `limits.max_requests_in_flight_per_ip` requests in progress per client IP;
+  - no answer at all: a connection over `limits.max_connections_per_ip` from one peer
+    address (trusted proxies exempt) is closed at once, and so is one whose headers don't
+    arrive within `limits.header_read_timeout_secs`.
+- **Answers some requests itself:** 503 for a WebSocket upgrade over `[websocket]
+  max_tunnels`, 503 when handling a request fails inside the gateway (a bug), 502 / 504
+  when the upstream fails or times out, and `/.pattern-guard/verify` (the challenge's own
+  endpoint), which is never forwarded.
+- **Changes headers** on what it forwards:
+  - `[response_headers]` (on by default) adds `X-Content-Type-Options`, `X-Frame-Options`
+    and `Referrer-Policy` to answers that lack them and removes `Server`, `X-Powered-By`,
+    `X-AspNet-Version` and `X-AspNetMvc-Version` (see [Security headers](#security-headers));
+  - `forward_scores` (on by default) adds `x-pattern-guard-request-id`, `-bot-score` and
+    `-risk` to requests; any `x-pattern-guard-*` header a client sent is removed in any
+    case;
+  - `X-Forwarded-For` and `X-Real-IP` (and your `client_ip.header`) are replaced by what
+    the gateway resolved (see [Client IP](#client-ip)); hop-by-hop headers are removed;
+    `preserve_host = false` replaces `Host`; `[origin_auth]` adds its secret.
+- **Records bans it doesn't enforce yet.** A trap hit or a decoy touch bans the client at
+  once (also with `[bans] enabled = false`; not when a browser made it for a page), and a
+  decoy touch leaves its account, subnet and fingerprint marks as configured. The bans show
+  in `/bans`, and bans and marks are enforced once the gateway runs in prevent mode, for as
+  long as they have left. Nothing reaches `[crowdsec] push`. Repeat offenders,
+  near-duplicates and sessions are only noted (`would ban for <n>s`, `near-duplicates: would
+  ban`, `session: would block`).
+- **Changes answers, where you turned that on:** `[deception]` injects its decoys into HTML
+  pages and robots.txt, and serves a robots.txt your application lacks. With `[origin_auth]`
+  and `[response_inspection]` both on, the origin secret is overwritten in the buffered part
+  of text answers. `[response_inspection]` buffers text answers up to `max_bytes` before
+  passing them on, but replaces none in detect mode.
 
 ## Watching some layers
 
@@ -160,10 +223,12 @@ limits, bans and the engine's other signals apply as everywhere.
 | an `app` or `server` route | forwarded, reason `unsure:not-challenged (app route)` or `(server route)` | the same |
 
 - **Only the engine's unsure verdict changes.** A challenge an operator configured (a
-  `challenge` rule, `access.challenge`, `[geo]`, a rate limit, an operation, reputation, a
-  fake crawler, `[bola]`) is served as before on every kind of route, and with the
-  challenge disabled it still becomes a block. Blocks from every layer, the engine's own
-  (from the client's own evidence) included, and its delays are unchanged.
+  `challenge` rule, `access.challenge`, `[geo]`, a rate limit, an operation, a
+  `[[logins]]` lockout, reputation, a fake crawler, `[bola]`) is served as before on every
+  kind of route, and with the challenge disabled it still becomes a block (see
+  [What each decision does](#what-each-decision-does-mode--prevent)). Blocks from every
+  layer, the engine's own (from the client's own evidence) included, and its delays are
+  unchanged.
 - **Logged and counted.** A forwarded request is logged even without
   `log.include_allowed`: action `allow`, layer `behaviour`, the engine's reasons and the one
   above. It counts as `pattern_guard_requests_total{action="warn"}`, like the engine's own
@@ -285,15 +350,17 @@ pipeline (413, 408, 503, the in-flight 429) are unchanged.
 
 Precedence: an `allow` list entry or `allow` rule skips everything; otherwise the most
 severe layer wins (Block > Challenge > Delay > Allow). The deciding layer appears as
-`layer` in the decision log and in `pattern_guard_blocked_total{layer=...}`:
-`deny_list`, `rule`, `geo`, `protocol`, `trap`, `rate_limit`, `operation`, `reputation`,
-`waf`, `behaviour`, `data_leak`, `bola` (new in this release, with
-[BOLA detection](#bola-detection)), `exploit` (new in this release, with
-[exploit-success detection](#exploit-success-detection)), `session` (new in this release,
-with [session-sequence scoring](#session-sequence-scoring)), `crawler` (new in this release,
-with [verified crawlers](#verified-crawlers)), `api` (new in this release, with
-[enforcing the spec](#enforcing-the-spec)). Enforced blocks from any layer except
-`reputation`, `trap`, `bola`, `session`, `crawler` and `api` count towards automatic bans.
+`pattern_guard.layer` in the decision log and in `pattern_guard_blocked_total{layer=...}`.
+There are 17 values: `deny_list`, `protocol`, `trap`, `rule`, `geo`, `rate_limit`,
+`operation`, `challenge_list`, `reputation`, `waf`, `behaviour`, `data_leak`, `bola`,
+`exploit`, `session`, `crawler`, `api` (the order ties are broken in:
+[Fusion](architecture/gateway.md#fusion)). New in this release: `bola`
+([BOLA detection](#bola-detection)), `exploit`
+([exploit-success detection](#exploit-success-detection)), `session`
+([session-sequence scoring](#session-sequence-scoring)), `crawler`
+([verified crawlers](#verified-crawlers)) and `api` ([enforcing the spec](#enforcing-the-spec)).
+Enforced blocks from any layer except `reputation`, `trap`, `bola`, `session`, `crawler`
+and `api` (and WAF blocks for `inspection_limit` alone) count towards automatic bans.
 
 ## Client IP
 
@@ -567,7 +634,9 @@ User names are compared without regard to case.
 **A lockout can be turned against your users.** Failures count per account from any
 IP, so anyone who knows a user name can fail `max_failures` times on it and lock it
 for the rest of `window_secs`. With `action = "block"`, the owner is refused too (429)
-until the window ends. Keep the default `challenge` unless that is acceptable: the real
+until the window ends, and so is the owner with the default `challenge` while
+`[challenge] enabled = false` (a disabled challenge is a block). Keep the default
+`challenge`, with challenges on, unless that is acceptable: the real
 user's browser solves the proof-of-work and its login form is sent again automatically
 (same-origin, URL-encoded forms), or it returns to the login page; a browser that already
 holds a clearance cookie goes straight through. Scripts and API clients without a cookie
@@ -584,6 +653,7 @@ touch other people's:
 
 ```toml
 [bola]
+# enabled = true                 # the default; false: off, with the endpoints kept
 action = "log"                   # default: record only; "challenge" / "block" (prevent mode)
 window_secs = 900                # the counts below are per user and endpoint in this window
 
@@ -595,6 +665,10 @@ name = "orders"                  # in reasons, the log and the state file; defau
 # sensitivity = "high"           # halves this endpoint's thresholds
 # unowned = 3                    # per-endpoint thresholds override the section's
 ```
+
+`[bola]` acts only with endpoints listed, and then needs `[identity]` (the config is refused
+without it). `enabled = false` (the default is `true`) turns it off and keeps the endpoints in
+the file: nothing is judged or learned, and `[identity]` is not required.
 
 **Ownership is learned, not configured.** Every 2xx JSON answer to a verified user (any
 route, not only the endpoints) is read for ids as it streams to the client: the values of
@@ -786,8 +860,9 @@ a provider's crawler is:
   Googlebot takes a site out of search. The WAF, custom rules, rate limits, bans and traps
   still apply.
 * **fake** when it isn't, once those ranges are loaded: `fake_action` (`challenge` by
-  default, `log` or `block`), layer `crawler` (`crawler:google claimed from outside its
-  published ranges`). A real crawler never claims to be another; scanners often do.
+  default, a block while `[challenge] enabled = false`; `log` or `block`), layer `crawler`
+  (`crawler:google claimed from outside its published ranges`). A real crawler never
+  claims to be another; scanners often do.
   These blocks don't count towards a ban.
 * neither while the provider's ranges aren't loaded: a failed fetch never makes the real
   crawler look fake.
@@ -822,18 +897,24 @@ last good list stays when a fetch fails. Metrics: `pattern_guard_crawlers_total{
 
 - `[bans]` (on by default): `threshold` enforced blocks within `window_secs` ban the IP for
   `ban_secs`. Each repeat ban lasts `escalation`× longer, up to `max_ban_secs`.
-  In detect mode nothing is banned, and the ban is noted instead: the block that would
-  have triggered it carries the reason `would ban for <n>s` in the decision log, and for
+  In detect mode no repeat offender is banned, and the ban is noted instead: the block
+  that would have triggered it carries the reason `would ban for <n>s` in the decision log, and for
   as long as that ban would have lasted the client's further blocks count towards
   nothing, as they would under a real ban. So `grep "would ban"` over a detect-mode log
   lists the clients prevent mode would ban; look for a real user among them before
   switching. Nothing reaches `/bans` or `[crowdsec] push`, and what detect mode counted
   never lengthens a later real ban. A block by a layer in `detect_layers` is counted the
   same way, apart from the enforced blocks (see [Watching some layers](#watching-some-layers)).
+  `enabled = false` turns off these bans, their `would ban` notes and the bans other
+  layers make through `[bans]` (near-duplicates, exploit success, sessions); it doesn't
+  turn off trap and decoy bans (below).
 - `[traps]`: path prefixes your site never serves, e.g. `/wp-login.php` on a
-  non-WordPress site. One request to a trap bans the client for `traps.ban_secs`, unless a
-  browser made it for a page or a link previewer fetched it (the signs in
-  [Who touched it](#who-touched-it)): a third party can make that happen to anyone (an
+  non-WordPress site. One request to a trap bans the client for `traps.ban_secs` (longer
+  for a client banned before: `[bans] escalation`, up to `max_ban_secs` or `traps.ban_secs`,
+  whichever is longer), in detect mode too (enforced only in prevent mode) and whatever
+  `[bans] enabled` says, unless a browser made it for a page or a link previewer fetched
+  it (the signs in [Who touched it](#who-touched-it)): a third party can make that happen
+  to anyone (an
   `<img src=/wp-login.php>` in a comment is fetched by every viewer's browser). Such a hit
   is forwarded and logged (action `allow`, reason `trap-log:<prefix> (<why>)`), and bans
   nobody. A scanner sending those signs walks past the trap; it still shows in the log.
@@ -981,7 +1062,8 @@ signal, and those touches stay visible.
   of them, and an API or mobile client can't solve a challenge.
 
 Like traps, a touch records the bans in detect mode too (they show up in `/bans` and are
-enforced once you switch to prevent mode). Decoys are injected in both modes.
+enforced once you switch to prevent mode), and also with `[bans] enabled = false`. Decoys
+are injected in both modes.
 `POST /bans/unban?ip=…` also lifts the subnet, fingerprint and account marks that this
 client's touches left. The marks are bounded (100 000 per kind) and, with
 `[persistence]`, saved with the bans (hashes only, as held in memory) and restored for
@@ -1157,17 +1239,26 @@ should never reach a visitor:
 - directory listings;
 - private keys and AWS access keys.
 
-In prevent mode with `action = "block"`, the response is replaced by a generic 500 page,
-unless `data_leak` is in `detect_layers`; otherwise it is passed through and logged (layer
-`data_leak`). Responses larger than
-`max_bytes` are inspected at the start and the rest is streamed unchanged.
+```toml
+[response_inspection]
+enabled = true
+action = "block"     # the default when omitted; "log" passes leaks on and logs them
+max_bytes = 262144   # bytes of each response inspected (256 KiB)
+content_types = ["text/html", "text/plain", "application/json", "application/xml", "text/xml"]
+```
+
+`action` defaults to `block`: in prevent mode a leaking response is replaced by a generic
+500 page, unless `data_leak` is in `detect_layers`. With `action = "log"`, in detect mode or
+with `data_leak` watched, it is passed through and logged (layer `data_leak`). Responses
+larger than `max_bytes` are inspected at the start and the rest is streamed unchanged.
 
 ## Exploit-success detection
 
 An attacker, or an agent, iterates until a payload works, and the WAF misses the one that
 does. The answer shows it worked. `[exploit_detection]` (off by default, `action = "log"`
-when on) reads the answers `[response_inspection]` buffers (it needs it enabled; with
-`response_inspection.action = "log"` leaks are still only logged) and flags two kinds of
+when on) reads the answers `[response_inspection]` buffers (it needs it enabled, and that
+section's own `action` defaults to `block`, so leaks are then blocked in prevent mode; set
+`response_inspection.action = "log"` to only log them) and flags two kinds of
 answers, layer `exploit`, reason `exploit:<kind> on <METHOD /template> (…)`:
 
 * **Exploit output** to a request that asked for it: `/etc/passwd` lines (`unix_passwd`),
@@ -1213,6 +1304,7 @@ admin console that shows system files. Metrics
 ```toml
 [response_inspection]
 enabled = true
+action = "block"     # the default: prevent mode replaces leaking answers; "log" only logs
 
 [exploit_detection]
 enabled = true
@@ -1862,8 +1954,9 @@ http_service:
 `[tls]` (off by default) makes `listen` an HTTPS listener: the gateway terminates TLS
 itself (rustls with the ring provider; TLS 1.2 and 1.3, or 1.3 only with `min_version =
 "1.3"`) and speaks HTTP/2 to clients that offer it (ALPN `h2`; `http2 = false` keeps
-HTTP/1.1). The upstream is still spoken to in HTTP/1.1; an HTTP/2 request's `:authority`
-becomes its `Host` header.
+HTTP/1.1). `[tls]` doesn't change how the upstream is spoken to: HTTP/1.1, or HTTP/2 with
+`upstream_http2` for an `https://` upstream that accepts it (see [Quick start](#quick-start)).
+An HTTP/2 request's `:authority` becomes its `Host` header.
 
 On every connection the gateway reads the client's ClientHello before the handshake and
 computes its **JA4** fingerprint (FoxIO's JA4, BSD 3-Clause; not the JA4+ family):
@@ -1926,7 +2019,9 @@ max_tunnels = 10000
 
 ## Connection-level protection
 
-* `limits.max_connections_per_ip`: concurrent connections per client IP (trusted proxies exempt).
+* `limits.max_connections_per_ip`: concurrent connections per peer address (trusted
+  proxies exempt); a connection over it is closed without an answer
+  (`pattern_guard_connections_rejected_total`).
 * `limits.max_requests_in_flight_per_ip` (default 256, 0 = unlimited): requests in
   progress (body upload, inspection, waiting for the upstream) per client IP *after*
   `client_ip.trusted_proxies` is applied; more get **429** with `Retry-After: 1`. Behind a
@@ -1960,7 +2055,8 @@ max_tunnels = 10000
 
 Refusals are counted in `pattern_guard_requests_rejected_total{reason="body_timeout" |
 "body_budget" | "in_flight_per_ip"}` (and 413s in `pattern_guard_body_too_large_total`).
-They happen before inspection, so they are not in the decision log.
+They happen before inspection, so they are not in the decision log, and they apply in
+detect mode too (see [What detect mode still does](#what-detect-mode-still-does)).
 
 Volumetric L3/L4 floods must be absorbed upstream (ISP / CDN / cloud scrubbing). No
 software on your server can absorb more traffic than its uplink carries.
@@ -2290,9 +2386,10 @@ linear scan; keep CrowdSec range decisions to a few thousand.
 
 ## Limits of this version
 
-* HTTP/1.1 towards the upstream; HTTP/1.1, and HTTP/2 with `[tls]`, towards clients (no
-  HTTP/3); WebSocket upgrades only with `[websocket]`,
-  frames not inspected.
+* HTTP/1.1 towards the upstream, or HTTP/2 to an `https://` upstream with `upstream_http2`
+  (not over plain `http://`, and not with `[websocket]`); HTTP/1.1, and HTTP/2 with `[tls]`,
+  towards clients (no HTTP/3); WebSocket upgrades only with `[websocket]`, frames not
+  inspected.
 * Request bodies are buffered (up to `max_body_bytes` each, `limits.max_buffered_body_bytes`
   in total) for inspection; responses are streamed.
 * CrowdSec local API over `http://` only (it normally runs on localhost).
