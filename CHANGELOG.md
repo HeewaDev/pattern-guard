@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Slow-read protection** (`limits.write_timeout_secs`, gateway, default 60, 0 = never): a
+  client that takes none of the bytes waiting for it for that long is disconnected
+  (`pattern_guard_requests_rejected_total{reason="write_timeout"}`). It is about progress,
+  not a deadline, like nginx's `send_timeout`: a slow download that keeps moving is never
+  cut, and an idle keep-alive connection or WebSocket tunnel is never waiting on a write.
+  slowhttptest -X, 1 000 connections from 250 addresses on localhost: held for the whole
+  90 s run before, 59 s after (memory while held unchanged, about 0.8 MiB each). Not yet
+  measured on live traffic.
+- **Slowloris shows in the metrics:** `pattern_guard_requests_rejected_total{reason=
+  "header_timeout"}` counts connections the header timeout closed with part of a head.
+  Idle keep-alive connections and connections that never sent a byte are closed by the same
+  timeout and not counted. slowhttptest -H from 250 addresses: 0 before, 1 000 after.
+- **Slow-connection benchmark** (`tools/eval/slowhttp/run.sh`, `docs/BENCHMARKS.md`):
+  slowhttptest 1.8.2 against the release gateway at default limits, with memory, file
+  descriptors and availability from another address sampled.
 - **WAF: CRLF, mail and LDAP injection and scanner classes**, for the five weakest sets of
   the GoTestWAF run. Four new `AttackClass` names (logged and used as metric labels; none
   renamed):
@@ -87,6 +102,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- With `[response_inspection]`, the part of an answer read for inspection must arrive
+  within `upstream_timeout_secs`, as the head must. What has arrived by then is scanned and
+  passed on, and the rest streams. Before, an answer the upstream stalled in held its share
+  of `limits.max_buffered_response_bytes`, and its client got nothing, for as long as the
+  stall (tested by us only).
+- `pattern_guard_requests_rejected_total` also counts connections closed by a limit
+  (`write_timeout`, `header_timeout`). No existing name or label changed.
 - **Gateway bans:** blocks that are not enforced (detect mode, `detect_layers`) are counted
   in a window of their own. After a reload from detect to prevent mode, the first real ban
   needs `threshold` enforced blocks.
