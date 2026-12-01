@@ -24,6 +24,7 @@ use crate::hardening::classify::Sample;
 use crate::hardening::decoys::inject;
 use crate::hardening::exploit::{Observed, Watch};
 use crate::hardening::leaks::LeakInspector;
+use crate::server::{BodyReservation, Buffered, Held};
 use crate::state::{Compiled, State};
 use crate::util::header_str;
 
@@ -268,16 +269,7 @@ pub(super) async fn forward_to(
             let (resp, status, leak) = match c.leaks.as_ref().filter(|_| scan_leaks || for_exploit)
             {
                 None => {
-                    // not buffered: sizes from `Content-Length`, statuses and delays
-                    let size = header_str(&rp.headers, "content-length")
-                        .and_then(|v| v.trim().parse::<usize>().ok());
-                    let seen = Observed {
-                        status,
-                        latency,
-                        size,
-                        body: None,
-                    };
-                    let flag = watch.and_then(|(w, _)| exploit_check(state, c, w, &seen));
+                    let flag = judge_unread(state, c, watch, &rp.headers, status);
                     if flag.as_ref().is_some_and(|f| f.blocked) {
                         return (error_page(c, html, id), 500, flag);
                     }
@@ -304,8 +296,8 @@ pub(super) async fn forward_to(
                 Some((d, method, path)) if !leak.as_ref().is_some_and(|f| f.blocked) => {
                     let decoys = d.decoys(&c.challenger);
                     let max = d.cfg.max_body_bytes;
-                    let metrics = &state.runtime.metrics;
-                    let resp = inject(decoys, max, &method, &path, resp, metrics).await;
+                    let (metrics, budget) = (&state.runtime.metrics, c.cfg.response_budget());
+                    let resp = inject(decoys, max, &method, &path, resp, metrics, budget).await;
                     // a robots.txt the app doesn't have is served (200)
                     let status = resp.status().as_u16();
                     (resp, status, leak)
@@ -353,6 +345,26 @@ fn strip_hop_by_hop(h: &mut HeaderMap) {
             h.remove(n);
         }
     }
+}
+
+/// `[exploit_detection]` on an answer whose body is not read: what needs no body (its
+/// status, its latency, its size from `Content-Length`).
+fn judge_unread(
+    state: &State,
+    c: &Compiled,
+    watch: Option<(&Watch, Duration)>,
+    headers: &HeaderMap,
+    status: u16,
+) -> Option<ResponseFlag> {
+    let (w, latency) = watch?;
+    let size = header_str(headers, "content-length").and_then(|v| v.trim().parse::<usize>().ok());
+    let seen = Observed {
+        status,
+        latency,
+        size,
+        body: None,
+    };
+    exploit_check(state, c, w, &seen)
 }
 
 /// `[exploit_detection]` on one answer: a probe's answer judged, a clean one learned.
@@ -412,7 +424,10 @@ fn error_page(c: &Compiled, html: bool, id: &str) -> Response<Body> {
 /// Buffers up to `max_bytes` of a text response, scans it for data leaks (and, with
 /// `watch`, for an exploit success) and either replaces it (block, prevent mode) or
 /// passes it on unchanged (prefix + rest of stream). A sampled response is classified
-/// from the same prefix.
+/// from the same prefix. The bytes read count against
+/// `limits.max_buffered_response_bytes` until they are handed on; an answer that doesn't
+/// fit is passed on unread (the part already read first), as an answer the gateway
+/// doesn't buffer, and counted.
 async fn inspect_response(
     state: &State,
     c: &Compiled,
@@ -429,6 +444,9 @@ async fn inspect_response(
         sample,
         watch,
     } = to;
+    let metrics = &state.runtime.metrics;
+    let budget = c.cfg.response_budget();
+    let mut held = BodyReservation::new(metrics.clone(), Buffered::Responses, budget);
     let mut chunks: VecDeque<Bytes> = VecDeque::new();
     let mut total = 0usize;
     let mut complete = false;
@@ -436,8 +454,23 @@ async fn inspect_response(
         match body.frame().await {
             Some(Ok(frame)) => {
                 if let Ok(data) = frame.into_data() {
+                    let fits = held.try_reserve(data.len() as u64);
                     total += data.len();
                     chunks.push_back(data);
+                    if !fits {
+                        // no room: not inspected (nor sampled), passed on as it comes
+                        metrics.unread_inspection.fetch_add(1, Relaxed);
+                        let flag = judge_unread(state, c, watch, &rp.headers, status);
+                        if flag.as_ref().is_some_and(|f| f.blocked) {
+                            return (error_page(c, html, id), 500, flag);
+                        }
+                        let unread = Rejoin {
+                            prefix: chunks,
+                            rest: body,
+                        };
+                        let resp = Response::from_parts(rp, Held::new(unread, held).boxed());
+                        return (resp, status, flag);
+                    }
                     if total >= insp.max_bytes {
                         break;
                     }
@@ -466,11 +499,15 @@ async fn inspect_response(
     for c in &chunks {
         buf.extend_from_slice(c);
     }
+    // the copy takes their place (and their reservation) while the answer is scanned
+    drop(chunks);
     // an application that echoes request headers in the body (a debug page) must not
     // reveal the origin secret: overwritten in what was buffered, and reported
     let echoed = c.origin_auth.as_ref().is_some_and(|a| a.redact(&mut buf));
     if let Some(s) = sample {
-        s.finish(Bytes::copy_from_slice(&buf));
+        s.finish(Bytes::copy_from_slice(
+            &buf[..buf.len().min(insp.max_bytes)],
+        ));
     }
     let leak = (scan_leaks)
         .then(|| insp.scan(&buf[..buf.len().min(insp.max_bytes)]))
@@ -507,32 +544,31 @@ async fn inspect_response(
             if f.blocked {
                 return (error_page(c, html, id), 500, Some(f));
             }
-            return (rejoin(rp, buf, complete, body), status, Some(f));
+            return (rejoin(rp, buf, complete, body, held), status, Some(f));
         }
     }
     let leak = leak.or(echoed.then_some("origin_auth_secret"));
     (
-        rejoin(rp, buf, complete, body),
+        rejoin(rp, buf, complete, body, held),
         status,
         leak.map(|s| ResponseFlag::leak(s, false, watched)),
     )
 }
 
-/// The answer from what was buffered and the rest of the stream.
+/// The answer from what was buffered and the rest of the stream; `held` (the buffered
+/// bytes' reservation) is given back once they are handed on.
 fn rejoin(
     rp: hyper::http::response::Parts,
     buf: Vec<u8>,
     complete: bool,
     rest: Incoming,
+    held: BodyReservation,
 ) -> Response<Body> {
     let out: Body = if complete {
-        full(Bytes::from(buf))
+        Held::new(full(Bytes::from(buf)), held).boxed()
     } else {
-        Rejoin {
-            prefix: VecDeque::from([Bytes::from(buf)]),
-            rest,
-        }
-        .boxed()
+        let prefix = VecDeque::from([Bytes::from(buf)]);
+        Held::new(Rejoin { prefix, rest }, held).boxed()
     };
     Response::from_parts(rp, out)
 }

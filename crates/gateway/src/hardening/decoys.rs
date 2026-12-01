@@ -32,9 +32,10 @@
 //!   In Astro pages the link gets `data-astro-prefetch="false"`, which Astro's
 //!   `prefetchAll` honours (it prefetches every link on load);
 //! * only complete bodies: a response is buffered until it ends, at most
-//!   `max_body_bytes` and [`WAIT`]; a longer or slower one (a streamed page) is passed
-//!   on unchanged, the buffered part first. `Content-Length` is set to the new length,
-//!   and a strong `ETag` becomes weak;
+//!   `max_body_bytes` and [`WAIT`]; a longer or slower one (a streamed page), or one that
+//!   would take the answers being read over `limits.max_buffered_response_bytes`, is
+//!   passed on unchanged, the buffered part first. `Content-Length` is set to the new
+//!   length, and a strong `ETag` becomes weak;
 //! * never `HEAD`, partial content, compressed bodies (any `Content-Encoding`), JSON or
 //!   anything else that is not `text/html`, nor a response the application marked
 //!   `Cache-Control: no-transform` or sent as a download (`Content-Disposition:
@@ -42,6 +43,7 @@
 
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -55,6 +57,7 @@ use hyper::{Method, Response, StatusCode};
 use crate::observability::metrics::Metrics;
 use crate::policy::deception::{CommentAt, Decoys};
 use crate::proxy::{Body, full};
+use crate::server::{BodyReservation, Buffered, Held};
 
 /// How long a response may take to arrive in full before it is passed on unchanged, so a
 /// streamed page is never held back for long.
@@ -506,14 +509,18 @@ fn new_robots(parts: &mut hyper::http::response::Parts) {
 }
 
 /// The response with the decoys in it, when it is one that gets them (see the module
-/// docs); otherwise unchanged. `path` and `method` are the request's.
+/// docs); otherwise unchanged. `path` and `method` are the request's. The bytes read
+/// count against `budget` (`limits.max_buffered_response_bytes`, `None` = unlimited) until
+/// they are handed on; a page that doesn't fit is passed on unchanged, the part already
+/// read first, and counted.
 pub async fn inject(
     d: &Decoys,
     max: usize,
     method: &Method,
     path: &str,
     resp: Response<Body>,
-    metrics: &Metrics,
+    metrics: &Arc<Metrics>,
+    budget: Option<usize>,
 ) -> Response<Body> {
     let h = resp.headers();
     let has = |name: header::HeaderName, word: &str| {
@@ -560,17 +567,23 @@ pub async fn inject(
     if declared.is_some_and(|n| n > max as u64) {
         return Response::from_parts(parts, body);
     }
-    let text = match collect(body, max, WAIT).await {
+    let mut held = BodyReservation::new(metrics.clone(), Buffered::Responses, budget);
+    let text = match collect(body, max, WAIT, &mut held).await {
         Ok(bytes) => bytes,
-        Err(replay) => return Response::from_parts(parts, replay),
+        Err((replay, over_budget)) => {
+            if over_budget {
+                metrics.unread_deception.fetch_add(1, Relaxed);
+            }
+            return Response::from_parts(parts, Held::new(replay, held).boxed());
+        }
     };
     let Ok(s) = std::str::from_utf8(&text) else {
-        return Response::from_parts(parts, full(text));
+        return Response::from_parts(parts, Held::new(full(text), held).boxed());
     };
     let new = match what {
         Rewrite::Html => match inject_page(s, d, speculation) {
             Some(new) => new,
-            None => return Response::from_parts(parts, full(text)),
+            None => return Response::from_parts(parts, Held::new(full(text), held).boxed()),
         },
         // an app that answers every path with its HTML page has no robots.txt
         _ if s.trim_start().starts_with('<') => {
@@ -595,7 +608,11 @@ pub async fn inject(
             }
         }
     }
-    finish(parts, new)
+    // the page read takes its place until it is handed on
+    drop(text);
+    let resp = finish(parts, new);
+    let (parts, body) = resp.into_parts();
+    Response::from_parts(parts, Held::new(body, held).boxed())
 }
 
 fn finish(mut parts: hyper::http::response::Parts, body: String) -> Response<Body> {
@@ -605,9 +622,15 @@ fn finish(mut parts: hyper::http::response::Parts, body: String) -> Response<Bod
     Response::from_parts(parts, full(body))
 }
 
-/// The whole body, if it ends within `max` bytes and `wait`; otherwise a body that
-/// replays what was read and goes on with the rest (or the error that stopped it).
-async fn collect(mut body: Body, max: usize, wait: Duration) -> Result<Bytes, Body> {
+/// The whole body, if it ends within `max` bytes and `wait`, and each frame read fits in
+/// `held`'s budget; otherwise a body that replays what was read and goes on with the rest
+/// (or the error that stopped it), and whether the budget was what stopped it.
+async fn collect(
+    mut body: Body,
+    max: usize,
+    wait: Duration,
+    held: &mut BodyReservation,
+) -> Result<Bytes, (Body, bool)> {
     let deadline = tokio::time::Instant::now() + wait;
     let mut chunks: VecDeque<Bytes> = VecDeque::new();
     let mut total = 0usize;
@@ -621,15 +644,16 @@ async fn collect(mut body: Body, max: usize, wait: Duration) -> Result<Bytes, Bo
     };
     loop {
         match tokio::time::timeout_at(deadline, body.frame()).await {
-            Err(_) => return Err(replay(chunks, Some(body), None)),
+            Err(_) => return Err((replay(chunks, Some(body), None), false)),
             Ok(None) => break,
-            Ok(Some(Err(e))) => return Err(replay(chunks, None, Some(e))),
+            Ok(Some(Err(e))) => return Err((replay(chunks, None, Some(e)), false)),
             Ok(Some(Ok(frame))) => {
                 if let Ok(data) = frame.into_data() {
+                    let fits = held.try_reserve(data.len() as u64);
                     total += data.len();
                     chunks.push_back(data);
-                    if total > max {
-                        return Err(replay(chunks, Some(body), None));
+                    if !fits || total > max {
+                        return Err((replay(chunks, Some(body), None), !fits));
                     }
                 }
             }
@@ -970,8 +994,8 @@ mod tests {
         r: Response<Body>,
         max: usize,
     ) -> (Response<()>, Vec<u8>) {
-        let m = Metrics::default();
-        let out = super::inject(decoys(), max, &method, path, r, &m).await;
+        let m = Arc::new(Metrics::default());
+        let out = super::inject(decoys(), max, &method, path, r, &m, None).await;
         let (parts, body) = out.into_parts();
         let bytes = body.collect().await.unwrap().to_bytes().to_vec();
         (Response::from_parts(parts, ()), bytes)
@@ -1160,12 +1184,53 @@ mod tests {
     async fn a_slow_stream_is_passed_on_after_the_wait() {
         let body = Stalled(Some(Bytes::from_static(b"<!doctype html><body>shell"))).boxed();
         let started = std::time::Instant::now();
-        let Err(mut replay) = collect(body, 4096, Duration::from_millis(20)).await else {
+        let mut held =
+            BodyReservation::new(Arc::new(Metrics::default()), Buffered::Responses, None);
+        let Err((mut replay, _)) = collect(body, 4096, Duration::from_millis(20), &mut held).await
+        else {
             panic!("a stalled body is never complete");
         };
         assert!(started.elapsed() < Duration::from_secs(1));
         let first = replay.frame().await.unwrap().unwrap().into_data().unwrap();
         assert_eq!(first, Bytes::from_static(b"<!doctype html><body>shell"));
+    }
+
+    #[tokio::test]
+    async fn a_page_over_the_response_budget_is_passed_on_unchanged_and_counted() {
+        let m = Arc::new(Metrics::default());
+        let used = || m.buffered_response_bytes.load(Relaxed);
+        let page = format!("<!doctype html><body><p>{}</p></body>", "x".repeat(3000));
+        let chunks: Vec<&[u8]> = page.as_bytes().chunks(1000).collect();
+        let html = [("content-type", HTML)];
+        // other answers being read hold 8 500 bytes of a 10 000-byte budget
+        let mut others = BodyReservation::new(m.clone(), Buffered::Responses, None);
+        assert!(others.try_reserve(8_500));
+        let r = response(200, &html, &chunks);
+        let out = super::inject(decoys(), 4096, &Method::GET, "/", r, &m, Some(10_000)).await;
+        assert_eq!(m.unread_deception.load(Relaxed), 1);
+        assert_eq!(
+            used(),
+            9_500,
+            "the first frame fitted; held until handed on"
+        );
+        assert!(out.headers().get("content-length").is_none());
+        let body = out.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, page.as_bytes(), "unchanged, the part read first");
+        assert_eq!(used(), 8_500);
+        // with room, the same page gets the decoys; its bytes are given back once sent
+        drop(others);
+        let r = response(200, &html, &chunks);
+        let out = super::inject(decoys(), 4096, &Method::GET, "/", r, &m, Some(10_000)).await;
+        assert_eq!(used(), page.len() as u64, "held until handed on");
+        let len = out.headers()["content-length"]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let body = out.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.len() > page.len(), "decoys added");
+        assert_eq!(len, body.len().to_string());
+        assert_eq!(used(), 0);
+        assert_eq!(m.unread_deception.load(Relaxed), 1);
     }
 
     #[tokio::test]

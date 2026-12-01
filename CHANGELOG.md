@@ -1039,6 +1039,19 @@ Gateway issues found in the same review:
 
 ### Fixed
 
+- **Answers read for inspection have a memory budget** (gateway): `[response_inspection]`
+  and `[exploit_detection]` (up to `max_bytes` each) and `[deception]` pages and
+  robots.txt (up to `max_body_bytes`) read answers before passing them on, with no cap in
+  total, so that memory grew with the number of answers in progress (computed, not
+  measured: about 8 GiB at a 65 536-descriptor limit). New
+  `limits.max_buffered_response_bytes` (default 256 MiB, 0 = unlimited, never below one
+  answer's cap, reloadable): bytes are reserved as they are read and given back once
+  handed to the connection. An answer that would go over it is passed on unread, the part
+  already read first: no leak check, origin-secret redaction, body-based exploit check or
+  decoys; status, latency and `Content-Length` are still judged. New metric
+  `pattern_guard_unread_responses_total{reader="inspection"|"deception"}`. No log field
+  or layer changed. Tested by us only (unit and end-to-end), not on live traffic.
+
 - **Docs: detect mode is documented as it behaves.** It enforces no layer's decision, but
   it is not a pass-through. Before any layer runs it still refuses bodies over
   `max_body_bytes` (413), slow bodies (408), the body budget (503), broken framing (400)

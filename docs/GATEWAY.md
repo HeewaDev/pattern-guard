@@ -2052,6 +2052,17 @@ max_tunnels = 10000
   your site takes many large uploads at once. `pattern_guard_buffered_body_bytes` shows the
   current use. Without it, 40 connections each withholding the last byte of a 10 MiB body
   held 405 MiB.
+* `limits.max_buffered_response_bytes` (default 256 MiB, 0 = unlimited, never less than
+  `response_inspection.max_bytes` or `deception.max_body_bytes` of a section that is on):
+  answer bytes read before they are passed on, by all answers together
+  (`[response_inspection]`, `[exploit_detection]`, `[deception]`). Bytes are reserved as
+  they are read and released once handed to the connection. An answer that would go over
+  it is passed on unread, the part already read first: no leak check or redaction, no
+  decoys; its status, latency and `Content-Length` are still judged. It is counted in
+  `pattern_guard_unread_responses_total{reader="inspection"|"deception"}`: a value that
+  grows means inspection is being skipped. At the default
+  `max_requests_in_flight_per_ip` one client can hold at most a quarter of the budget with
+  256 KiB answers.
 
 Refusals are counted in `pattern_guard_requests_rejected_total{reason="body_timeout" |
 "body_budget" | "in_flight_per_ip"}` (and 413s in `pattern_guard_body_too_large_total`).
@@ -2343,10 +2354,12 @@ attacker-sized value:
 | Table | Cap | Per entry |
 |---|---|---|
 | Request bodies being buffered | `limits.max_buffered_body_bytes` in total (default 256 MiB), `max_body_bytes` each | the body bytes received so far |
+| Answers being read before they are passed on (`[response_inspection]` and `[exploit_detection]`; `[deception]` pages and robots.txt) | `limits.max_buffered_response_bytes` in total (default 256 MiB, 0 = unlimited, never less than one answer's cap), `response_inspection.max_bytes` (256 KiB) or `deception.max_body_bytes` (512 KiB) each, plus the last frame read (at most ~408 KiB, hyper's read buffer) | the bytes read so far, until they are handed to the connection. An answer that would go over the total is passed on unread, the part already read first: no leak check, origin-secret redaction or exploit check of its body (status, latency and `Content-Length` are still judged), no decoys; counted in `pattern_guard_unread_responses_total` (`reader`: `inspection`, `deception`) |
 | Rate-limit buckets | 200 000 (least recently used evicted) | fixed: keyed by a keyed 64-bit hash of the IP, route or header value, never the value itself |
 | Reputation store: gateway bans (traps, decoys, repeat offenders) | `limits.max_bans` (default 100 000); the ban closest to expiry is dropped; IPv6 bans of one `/64` merged after 16 | ~350 bytes; 100 000 bans plus the offender history ≈ 50 MiB |
 | Decoy marks: subnets, fingerprints and accounts touched (`[deception]`) | 100 000 per table (least recently used evicted; expired marks dropped when met) | fixed: a /24 or /64 prefix, or a 64-bit hash, and an expiry |
-| HTML pages and robots.txt being rewritten (`[deception]`) | `deception.max_body_bytes` each (default 512 KiB), for at most one second | the response body |
+| HTML pages and robots.txt being rewritten (`[deception]`) | `deception.max_body_bytes` each (default 512 KiB), for at most one second, within `limits.max_buffered_response_bytes` (see above) | the response body |
+| Sandbox answers (`[block_response]` `shadow`) | `shadow_max` (64) at a time, 512 KiB each, read whole within `shadow_timeout_secs` | the sandbox's answer: ≤ 32 MiB in all |
 | Reputation store: each external source (every CrowdSec origin, Suricata, Wazuh) | `limits.max_intel_entries_per_source` (default 500 000); the source's entry closest to expiry is dropped, entries without expiry last | ~350 bytes (≈ 170 MiB for a full source) |
 | API inventory | 10 000 confirmed and 10 000 probation routes (each the least recently seen first out); 32 parameters per route and 100 000 in all (confirmed routes only); 16 status codes per route; 16 client hashes per probation route; 20 000 tracked spec operations; the template collapser: 4 096 parents (least recently used out) of 64 child hashes (the root 256), 16 segments deep; 4 096 cached spec matches; 1 024 labels waiting for their route | method + template, cut at 512 bytes; parameter names of at most 128 bytes with 11 type counters, never a value; `[protocol]` rejects are not recorded; `/inventory` copies the table 256 routes per hold of its lock and serialises it afterwards. Full: ~37 MiB confirmed, a few MiB more on probation |
 | Responses being classified (`[api] classify_one_in`) | 64 at a time; more are not sampled | the first `response_inspection.max_bytes` (256 KiB) of the body: ≤ 16 MiB in all |

@@ -40,6 +40,15 @@ pub struct Metrics {
     pub rejected_body_timeout: AtomicU64,
     /// Requests refused with 503: buffering the body would exceed the budget.
     pub rejected_body_budget: AtomicU64,
+    /// Answer bytes read ahead right now, before they are passed on (`[response_inspection]`,
+    /// `[exploit_detection]`, `[deception]`): the counter `limits.max_buffered_response_bytes`
+    /// is enforced on (`server::BodyReservation`). Not exported.
+    pub buffered_response_bytes: AtomicU64,
+    /// Answers passed on unread because reading them would have taken the answers being
+    /// read over `limits.max_buffered_response_bytes`: not inspected (leaks, exploits), or
+    /// not given the decoys.
+    pub unread_inspection: AtomicU64,
+    pub unread_deception: AtomicU64,
     /// Requests refused with 429: the client already had `limits.max_requests_in_flight_per_ip`
     /// requests in progress.
     pub rejected_in_flight: AtomicU64,
@@ -405,6 +414,21 @@ impl Metrics {
             let _ = writeln!(
                 s,
                 "pattern_guard_requests_rejected_total{{reason=\"{reason}\"}} {}",
+                v.load(Relaxed)
+            );
+        }
+        c(
+            &mut s,
+            "pattern_guard_unread_responses_total",
+            "Answers passed on unread because the answers being read held limits.max_buffered_response_bytes, by reader (inspection: no leak or exploit check of the body; deception: no decoys).",
+        );
+        for (reader, v) in [
+            ("inspection", &self.unread_inspection),
+            ("deception", &self.unread_deception),
+        ] {
+            let _ = writeln!(
+                s,
+                "pattern_guard_unread_responses_total{{reader=\"{reader}\"}} {}",
                 v.load(Relaxed)
             );
         }

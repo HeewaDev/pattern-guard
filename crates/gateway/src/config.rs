@@ -547,6 +547,12 @@ pub struct LimitsConfig {
     /// request that would go over it gets 503. Never less than `max_body_bytes`.
     #[serde(default = "d_buffered_bodies")]
     pub max_buffered_body_bytes: usize,
+    /// Answer bytes read ahead at once across all answers (`[response_inspection]`,
+    /// `[exploit_detection]`, `[deception]`; 0 = unlimited). An answer that would go over
+    /// it is passed on unread, the part already read first. Never less than one answer's
+    /// cap (`response_inspection.max_bytes`, `deception.max_body_bytes`).
+    #[serde(default = "d_buffered_bodies")]
+    pub max_buffered_response_bytes: usize,
     /// Bytes of decision-log lines that may wait in memory for a slow or stalled disk;
     /// further lines are dropped and counted.
     #[serde(default = "d_log_queue_bytes")]
@@ -579,6 +585,19 @@ impl GatewayConfig {
         match self.limits.max_buffered_body_bytes {
             0 => None,
             b => Some(b.max(self.max_body_bytes)),
+        }
+    }
+
+    /// The effective `limits.max_buffered_response_bytes`: `None` = unlimited, and never
+    /// below the most one answer is read ahead for by a section that is on, so a lone
+    /// answer is read as it would be without a budget.
+    pub fn response_budget(&self) -> Option<usize> {
+        let leaks = (self.response_inspection.enabled)
+            .then(|| self.response_inspection.max_bytes.max(1024));
+        let decoys = (self.deception.enabled).then_some(self.deception.max_body_bytes);
+        match self.limits.max_buffered_response_bytes {
+            0 => None,
+            b => Some(b.max(leaks.unwrap_or(0)).max(decoys.unwrap_or(0))),
         }
     }
 }
@@ -2851,6 +2870,33 @@ mod tests {
         assert_eq!(c.limits.shutdown_grace_secs, 7);
         assert!(!bad("shutdown_grace_secs = 0"));
         assert!(bad("shutdown_grace_secs = 3601"));
+    }
+
+    #[test]
+    fn response_budget() {
+        let cfg = |extra: &str| {
+            GatewayConfig::from_toml_str(&format!("upstream = \"http://x\"\n{extra}\n")).unwrap()
+        };
+        let c = cfg("");
+        assert_eq!(c.limits.max_buffered_response_bytes, 256 * 1024 * 1024);
+        assert_eq!(c.response_budget(), Some(256 * 1024 * 1024));
+        assert_eq!(
+            cfg("[limits]\nmax_buffered_response_bytes = 0").response_budget(),
+            None
+        );
+        // never below what one answer is read ahead for, by the sections that are on
+        let small = "[limits]\nmax_buffered_response_bytes = 6000\n";
+        assert_eq!(cfg(small).response_budget(), Some(6000));
+        let leaks = format!("{small}[response_inspection]\nenabled = true\nmax_bytes = 9000\n");
+        assert_eq!(cfg(&leaks).response_budget(), Some(9000));
+        let tiny = format!("{small}[response_inspection]\nenabled = true\nmax_bytes = 10\n");
+        assert_eq!(
+            cfg(&tiny).response_budget(),
+            Some(6000),
+            "max_bytes is ≥ 1024"
+        );
+        let decoys = format!("{small}[deception]\nenabled = true\n");
+        assert_eq!(cfg(&decoys).response_budget(), Some(512 * 1024));
     }
 
     #[test]

@@ -3,17 +3,21 @@
 //! one task per connection, stopped by the graceful shutdown in `shutdown.rs`), the
 //! in-flight request cap per resolved client IP, and the
 //! request-body reader (minimum rate / stall timeout, global budget for buffered body
-//! bytes).
+//! bytes). The global budget for answers read before they are passed on
+//! ([`Buffered::Responses`], [`Held`]) works the same way.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
-use hyper::body::{Body as _, Incoming};
+use hyper::body::{Body as _, Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Response, StatusCode, header};
@@ -27,23 +31,49 @@ use crate::proxy;
 use crate::shutdown::{self, Token};
 use crate::state::{Compiled, State};
 
-/// Request-body bytes reserved against `limits.max_buffered_body_bytes`; released when
-/// dropped (keep it alive as long as the buffered body is).
+/// The buffered bytes a [`BodyReservation`] counts, each kind against its own budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Buffered {
+    /// Request bodies: `limits.max_buffered_body_bytes`, `Metrics::buffered_body_bytes`.
+    Requests,
+    /// Answers read before they are passed on (`[response_inspection]`,
+    /// `[exploit_detection]`, `[deception]`): `limits.max_buffered_response_bytes`,
+    /// `Metrics::buffered_response_bytes`.
+    Responses,
+}
+
+/// Body bytes reserved against a global budget (`None`: unlimited); released when
+/// dropped (keep it alive as long as the buffered bytes are).
 pub(crate) struct BodyReservation {
     metrics: Arc<Metrics>,
+    buffered: Buffered,
+    budget: Option<u64>,
     bytes: u64,
 }
 
 impl BodyReservation {
-    fn new(metrics: Arc<Metrics>) -> Self {
-        Self { metrics, bytes: 0 }
+    pub(crate) fn new(metrics: Arc<Metrics>, buffered: Buffered, budget: Option<usize>) -> Self {
+        Self {
+            metrics,
+            buffered,
+            budget: budget.map(|b| b as u64),
+            bytes: 0,
+        }
     }
 
-    /// Reserves `n` more bytes unless that would take the total over `budget`.
-    fn try_reserve(&mut self, n: u64, budget: Option<u64>) -> bool {
-        let before = self.metrics.buffered_body_bytes.fetch_add(n, Relaxed);
-        if budget.is_some_and(|b| before + n > b) {
-            self.metrics.buffered_body_bytes.fetch_sub(n, Relaxed);
+    fn counter(&self) -> &AtomicU64 {
+        match self.buffered {
+            Buffered::Requests => &self.metrics.buffered_body_bytes,
+            Buffered::Responses => &self.metrics.buffered_response_bytes,
+        }
+    }
+
+    /// Reserves `n` more bytes unless that would take the total over the budget.
+    pub(crate) fn try_reserve(&mut self, n: u64) -> bool {
+        let counter = self.counter();
+        let before = counter.fetch_add(n, Relaxed);
+        if self.budget.is_some_and(|b| before + n > b) {
+            counter.fetch_sub(n, Relaxed);
             return false;
         }
         self.bytes += n;
@@ -53,9 +83,66 @@ impl BodyReservation {
 
 impl Drop for BodyReservation {
     fn drop(&mut self) {
-        self.metrics
-            .buffered_body_bytes
-            .fetch_sub(self.bytes, Relaxed);
+        self.counter().fetch_sub(self.bytes, Relaxed);
+    }
+}
+
+/// An answer's body that holds the reservation of the bytes read ahead for it until they
+/// have been handed on (its first bytes, as many as were reserved), the body ends or
+/// fails, or it is dropped (the client went away).
+pub(crate) struct Held<B> {
+    inner: B,
+    held: Option<BodyReservation>,
+    left: u64,
+}
+
+impl<B> Held<B> {
+    pub(crate) fn new(inner: B, held: BodyReservation) -> Self {
+        let left = held.bytes;
+        Self {
+            inner,
+            held: (left > 0).then_some(held),
+            left,
+        }
+    }
+}
+
+impl<B> hyper::body::Body for Held<B>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+{
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.inner).poll_frame(cx);
+        if this.held.is_some() {
+            let handed_on = match &polled {
+                Poll::Ready(Some(Ok(frame))) => {
+                    let n = frame.data_ref().map_or(0, |d| d.len() as u64);
+                    this.left = this.left.saturating_sub(n);
+                    this.left == 0 || this.inner.is_end_stream()
+                }
+                Poll::Ready(_) => true,
+                Poll::Pending => false,
+            };
+            if handed_on {
+                this.held = None;
+            }
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
     }
 }
 
@@ -108,10 +195,10 @@ pub(crate) async fn read_body(
         ));
     }
     let lim = &c.cfg.limits;
-    let budget = c.cfg.body_budget().map(|b| b as u64);
     let period = Duration::from_secs(lim.body_read_timeout_secs.max(1));
     let per_period = lim.body_min_bytes_per_sec.saturating_mul(period.as_secs());
-    let mut reservation = BodyReservation::new(metrics.clone());
+    let mut reservation =
+        BodyReservation::new(metrics.clone(), Buffered::Requests, c.cfg.body_budget());
     let mut chunks: Vec<Bytes> = Vec::new();
     let mut total = 0usize;
     let mut deadline = tokio::time::Instant::now() + period;
@@ -142,7 +229,7 @@ pub(crate) async fn read_body(
                 "request body too large",
             ));
         }
-        if !reservation.try_reserve(data.len() as u64, budget) {
+        if !reservation.try_reserve(data.len() as u64) {
             metrics.rejected_body_budget.fetch_add(1, Relaxed);
             return Err(refused(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -497,5 +584,142 @@ mod guard_tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    fn answers(m: &Metrics) -> u64 {
+        m.buffered_response_bytes.load(Relaxed)
+    }
+
+    #[test]
+    fn a_response_budget_reserves_refuses_past_its_cap_and_releases_on_drop() {
+        let m = Arc::new(Metrics::default());
+        let new = || BodyReservation::new(m.clone(), Buffered::Responses, Some(100));
+        let (mut a, mut b) = (new(), new());
+        assert!(a.try_reserve(60));
+        assert!(!b.try_reserve(50), "60 + 50 is over 100");
+        assert_eq!(answers(&m), 60, "a refusal reserves nothing");
+        assert!(b.try_reserve(40));
+        assert!(!a.try_reserve(1), "exactly full");
+        assert_eq!(answers(&m), 100);
+        assert_eq!(
+            m.buffered_body_bytes.load(Relaxed),
+            0,
+            "request bodies have their own budget"
+        );
+        drop(a);
+        assert_eq!(answers(&m), 40);
+        let mut c = new();
+        assert!(c.try_reserve(60), "what was released can be reserved again");
+        drop((b, c));
+        assert_eq!(answers(&m), 0);
+        // no budget: anything fits, and is still counted and given back
+        let mut free = BodyReservation::new(m.clone(), Buffered::Responses, None);
+        assert!(free.try_reserve(u64::from(u32::MAX)));
+        assert_eq!(answers(&m), u64::from(u32::MAX));
+        drop(free);
+        assert_eq!(answers(&m), 0);
+        // the request side counts on its own counter
+        let mut body = BodyReservation::new(m.clone(), Buffered::Requests, Some(10));
+        assert!(body.try_reserve(10) && !body.try_reserve(1));
+        assert_eq!((m.buffered_body_bytes.load(Relaxed), answers(&m)), (10, 0));
+        drop(body);
+        assert_eq!(m.buffered_body_bytes.load(Relaxed), 0);
+    }
+
+    /// A body of these frames; `Err` frames fail it.
+    struct Frames(VecDeque<Result<Bytes, std::io::Error>>);
+
+    impl hyper::body::Body for Frames {
+        type Data = Bytes;
+        type Error = std::io::Error;
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+            Poll::Ready(self.get_mut().0.pop_front().map(|r| r.map(Frame::data)))
+        }
+        fn is_end_stream(&self) -> bool {
+            self.0.is_empty()
+        }
+    }
+
+    fn frames(sizes: &[usize]) -> Frames {
+        Frames(
+            sizes
+                .iter()
+                .map(|&n| Ok(Bytes::from(vec![b'x'; n])))
+                .collect(),
+        )
+    }
+
+    /// A body holding `reserved` bytes of `m`'s response budget.
+    fn held(m: &Arc<Metrics>, body: Frames, reserved: u64) -> Held<Frames> {
+        let mut r = BodyReservation::new(m.clone(), Buffered::Responses, None);
+        assert!(r.try_reserve(reserved));
+        Held::new(body, r)
+    }
+
+    #[tokio::test]
+    async fn held_bytes_are_released_once_handed_on_and_on_every_other_end() {
+        let m = Arc::new(Metrics::default());
+        // the buffered part (20 bytes) is handed on in two frames, then the stream goes on
+        let mut b = held(&m, frames(&[10, 10, 500, 500]), 20);
+        assert_eq!(answers(&m), 20);
+        assert_eq!(
+            b.frame().await.unwrap().unwrap().into_data().unwrap().len(),
+            10
+        );
+        assert_eq!(answers(&m), 20, "half of it is still here");
+        b.frame().await.unwrap().unwrap();
+        assert_eq!(
+            answers(&m),
+            0,
+            "handed on: not held for the rest of the stream"
+        );
+        let rest = b.collect().await.unwrap().to_bytes();
+        assert_eq!(rest.len(), 1000);
+        assert_eq!(answers(&m), 0);
+
+        // the client goes away before anything was sent
+        let b = held(&m, frames(&[30]), 30);
+        assert_eq!(answers(&m), 30);
+        drop(b);
+        assert_eq!(answers(&m), 0);
+
+        // the body fails half way
+        let body = Frames(VecDeque::from([
+            Ok(Bytes::from_static(b"0123456789")),
+            Err(std::io::Error::other("upstream gone")),
+        ]));
+        let mut b = held(&m, body, 40);
+        b.frame().await.unwrap().unwrap();
+        assert_eq!(answers(&m), 40, "held as a whole until handed on");
+        assert!(b.frame().await.unwrap().is_err());
+        assert_eq!(answers(&m), 0, "released on the error");
+        drop(b);
+        assert_eq!(answers(&m), 0, "and not given back twice");
+
+        // the body ends before as many bytes as were reserved (a rewritten page is shorter)
+        let mut b = held(&m, frames(&[5]), 50);
+        b.frame().await.unwrap().unwrap();
+        assert_eq!(answers(&m), 0, "released at its end");
+        assert!(b.frame().await.is_none());
+
+        // a complete answer keeps its exact length (`Content-Length` towards the client)
+        let mut r = BodyReservation::new(m.clone(), Buffered::Responses, None);
+        assert!(r.try_reserve(7));
+        let mut b = Held::new(http_body_util::Full::new(Bytes::from_static(b"1234567")), r);
+        assert_eq!(b.size_hint().exact(), Some(7));
+        assert!(!b.is_end_stream());
+        assert_eq!(answers(&m), 7);
+        b.frame().await.unwrap().unwrap();
+        assert!(b.is_end_stream());
+        assert_eq!(answers(&m), 0);
     }
 }
