@@ -60,7 +60,7 @@ re-verified line by line.
 
 | # | Capability | Pattern-Guard | Notes |
 |---|---|---|---|
-| 2.1 | WAF with managed signatures | 🧪 `crates/waf` scoring engine, 17 attack classes, ~110 indicators + OWASP CRS word lists + SQL / shell / URL / multipart analysers · ⬜ optional Coraza + OWASP CRS second opinion | |
+| 2.1 | WAF with managed signatures | 🧪 `crates/waf` scoring engine, 21 attack classes, ~115 indicators + OWASP CRS word lists + SQL / shell / URL / multipart / line-protocol (CRLF, SMTP / IMAP / POP3) / LDAP-filter analysers, scanner user agents · ⬜ optional Coraza + OWASP CRS second opinion | GoTestWAF 70.15 of 100 ([BENCHMARKS.md](BENCHMARKS.md)) |
 | 2.2 | Custom security rules | ✅ `[[rules]]`: path, method, host, IP, country, UA, query, header conditions; allow / block / challenge / delay / log / skip_waf. Paths matched raw and canonical (`%61dmin`, `..;`, `//`, case): protections fire on either, exemptions need both | |
 | 2.3 | Virtual patching | ✅ via `[[rules]]` (block a vulnerable route / parameter pattern until patched) | |
 | 2.4 | Advanced bot protection | 🧪 behaviour ML, fingerprints · ✅ proof-of-work challenge (as 1.8 and 2c.5: solved in a real headless Chromium, curl stays blocked) · 🧪 verified good bots (published ranges, `[verified_bots]`), headless-browser signals | |

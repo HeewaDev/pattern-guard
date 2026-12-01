@@ -8,6 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **WAF: CRLF, mail and LDAP injection and scanner classes**, for the five weakest sets of
+  the GoTestWAF run. Four new `AttackClass` names (logged and used as metric labels; none
+  renamed):
+  - `crlf_injection`: a line break (CR, LF, or a character servers writing headers as
+    Latin-1 truncate to one) followed by a header only a server sends, a status or request
+    line, or `Location:` / `Refresh:` / `Content-Type:` with a value of its form
+    (`/x%0d%0aSet-Cookie:a=1`).
+  - `mail_injection`: SMTP, IMAP and POP3 commands (`RCPT TO:<…>`, `A1 FETCH 1:*`) or mail
+    headers (`Bcc: …`) appended after a line break.
+  - `ldap_injection`: an LDAP filter breakout (`admin)(|(uid=*`), a filter glued to a value,
+    assertions on password attributes. A complete, valid filter, as directory admin
+    consoles send it, is logged, not blocked (as in OWASP CRS 921200).
+  - `scanner`: a scanner's own name in the User-Agent (sqlmap, Nuclei, ffuf, OpenVAS, Nessus,
+    Nikto, … after CRS 913100) and an interactsh / Burp Collaborator callback host in any
+    value. HTTP libraries (curl, Wget, python-requests, okhttp, Dart, Go, Apache HttpClient)
+    are not scanners.
+  Lines and filters are recognised by their protocol's grammar; in bodies and JSON strings
+  a protocol line counts only in an injection's shape, so e-mails, pasted headers and
+  documentation stay below `block_score`. A security team's own scanner, or an application
+  that takes LDAP filters on purpose, needs a `[[waf.exclusions]]` entry with
+  `classes = ["scanner"]` or `["ldap_injection"]`.
+- **WAF: NoSQL injection in JavaScript syntax**: query operators as unquoted or
+  single-quoted keys (`{ $ne: 1 }`), Mongo shell writes (`db.x.insert({…})`,
+  `db.dropDatabase()`) and loops that wait on the clock. Analytics keys (`$set`) and JSON
+  Schema's `$ref` are not operators.
+- GoTestWAF rerun: 66.39 → 70.15 of 100 (grade D → C-), 438 → 537 of 671 attacks blocked,
+  141 of 141 legitimate requests passed before and after. Its crlf, LDAP, mail, NoSQL and
+  scanner user-agent sets are development data from now on. On the live deployment's own
+  traffic (7 772 allowed requests: 18 user agents, 481 paths, 19 query values) the new
+  rules block nothing. WAF inspection is 2 to 8 % slower (`inspect_bench`).
 - **Layers that only watch in prevent mode** (`detect_layers`, gateway): with
   `mode = "prevent"`, the listed layers decide as before and nothing they decide is
   enforced, so prevent mode can be earned layer by layer (live findings A-1 to A-3: enforce

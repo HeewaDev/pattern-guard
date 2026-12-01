@@ -3,6 +3,34 @@
 Our own evaluations are in [FEATURES.md](FEATURES.md) §3 and [ML.md](ML.md). This page holds
 results from tools we did not write. They are published whatever they say.
 
+## GoTestWAF (Wallarm, MIT), rerun 2026-12-01
+
+| | |
+|---|---|
+| Tool | GoTestWAF v0.5.8, the same image and default test sets as below |
+| Gateway | the WAF with the CRLF, mail, LDAP, NoSQL and scanner changes, `mode = "prevent"`, WAF at its defaults (`tools/eval/gotestwaf/gateway.toml`) |
+| **Score** | **70.15 of 100 (grade C-)**; the commit before them, run the same day: 66.39 (D) |
+| Attacks blocked | 537 of 671 resolved (80.0 %): application 531 of 659 (80.6 %), API 6 of 12 (50 %) |
+| Legitimate requests passed | **141 of 141 (100 %)** |
+
+| Set | before | after |
+|---|---|---|
+| crlf | 0 / 7 | 7 / 7 |
+| ldap-injection | 0 / 24 | 24 / 24 |
+| mail-injection | 0 / 24 | 20 / 24 |
+| nosql-injection | 10 / 50 | 50 / 50 |
+| community-user-agent | 1 / 9 | 9 / 9 |
+
+Every other set is unchanged. The 4 mail cases left are `\r\nQUIT\r\n` base64-encoded
+without padding: 11 characters, shorter than the 12 the WAF's base64 decoder needs. The run
+was made twice, by two sessions, with the same result. Report:
+`tools/eval/gotestwaf/results/2026-12-01-paranoia1.json`.
+
+**These five sets are development data from now on.** The new detectors were written from
+each protocol's grammar, with the bypassed payloads of the first run in view, so these
+numbers no longer measure how the WAF does on payloads it has not seen. The other sets
+(XSS 62 bypassed, path traversal 10, shell 12, SQL 8) are untouched and still measure that.
+
 ## GoTestWAF (Wallarm, MIT), 2026-11-30
 
 | | |
@@ -38,7 +66,7 @@ the same scale) gives the group of 15 commercial products an average of 85.5 % a
 | | | **ldap-injection** | **24 / 0 / 24** |
 | | | **crlf** | **7 / 0 / 7** |
 
-The five weakest: CRLF injection (`%0d%0aSet-Cookie:` in the path), LDAP injection and
+The five weakest at that run (addressed since, see the rerun above): CRLF injection (`%0d%0aSet-Cookie:` in the path), LDAP injection and
 mail (IMAP/SMTP) injection, none of which the WAF has a class for; scanner user agents
 (Nuclei, ffuf, OpenVAS); and NoSQL injection (`$or`, `db.x.insert()`, JavaScript loops).
 Payloads placed in an arbitrary request header were blocked 0 times in 11: by design the

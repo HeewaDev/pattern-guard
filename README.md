@@ -18,7 +18,7 @@ client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your application
    lists · rules · country policy · protocol checks · traps and decoys
    rate limits · business operations · login protection · verified users · BOLA
    IP reputation (bans · CrowdSec · Suricata · Wazuh)
-   WAF (17 attack classes) · behavioural engine · session scoring
+   WAF (21 attack classes) · behavioural engine · session scoring
         ▼
    allow · delay · challenge · block       (or log only: detect mode)
 ```
@@ -31,7 +31,7 @@ Version 0.3. Three levels of evidence, kept apart on purpose:
 |---|---|---|
 | **Live** | Running in front of a production API, in detect mode (it logs what each layer would do and enforces none of it) | The gateway itself, the WAF, the behavioural engine, session scoring |
 | **Tested by us** | Unit tests, end-to-end tests over real TCP, our own simulator and red-team harness. No real traffic, no outside grader | Everything else in [docs/FEATURES.md](docs/FEATURES.md) |
-| **Independently verified** | Graded by someone else's tool or review | The WAF, by one public benchmark: **GoTestWAF 66.4 of 100 (grade D)**, 65 % of its attacks blocked, none of its 141 legitimate requests. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
+| **Independently verified** | Graded by someone else's tool or review | The WAF, by one public benchmark: **GoTestWAF 70.2 of 100 (grade C-)**, 80 % of its attacks blocked, none of its 141 legitimate requests (66.4 before five of its test sets were worked on; those five no longer count as unseen). [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 
 ### Live results so far
 

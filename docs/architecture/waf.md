@@ -24,7 +24,7 @@ Detection results and their history are in [../FEATURES.md](../FEATURES.md) and
 | `HttpRequest { path_and_query, headers, content_type, body }` | What the inspector needs. Borrowed; pass the whole body, the inspector keeps to `max_body_len` itself |
 | `Finding { class, score, location, indicators, sample }` | `score` is 0–10; `sample` is the decoded value, truncated to 160 bytes |
 | `Inspection::{max_score, top}` | Helpers |
-| `AttackClass` + `as_str()` | 17 classes. The names are logged and used as metric labels |
+| `AttackClass` + `as_str()` | 21 classes. The names are logged and used as metric labels |
 | `decode(raw, form)` | The normaliser on its own |
 
 Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaults, `waf.log_score` and `waf.block_score`.
