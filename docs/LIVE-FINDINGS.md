@@ -44,6 +44,7 @@ about false negatives. The WAF saw no payload attack, only path probes.
 | A-3 | 2 | The fallback for uncertain behaviour is a proof-of-work challenge, which neither a mobile app nor a server can solve. With the challenge enabled, A-1 and A-2 would still fail | design | The engine has one idea of a legitimate client: a browser | fixed: `[clients]` declares each route's clients (browser, app, server), and an engine that is only unsure never blocks. Deployed 2026-11-30 22:09 UTC with every route `app` and the webhook routes `server`. Closes after 7 clean live days |
 | A-4 | 2 | False negatives can't be measured on this deployment | observability | `log.include_allowed` was off | turned on 2026-11-30 20:44 UTC; closes at the first review that reads allowed lines |
 | A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | open |
+| A-6 | 1 | A supplier's webhook carries its secret as a path segment (that supplier does not sign its deliveries), and the decision log wrote it in clear: 3 lines in the first day. Turning on `log.include_allowed` would have written it on every delivery | log masking | `mask_url` masked a token only in the segment right after a credential word (`/webhooks/<token>`); here a provider name sits between (`/webhooks/<provider>/<token>`) | fixed (`b3c537c`): past `/webhooks/` or `/hooks/` a token is masked wherever it sits. Deployed 2026-11-30 22:09 UTC; a made-up secret sent afterwards was logged masked. The old lines were rewritten with the segment removed on 2026-12-01. Closes after 7 clean live days |
 
 ### What the reproduction shows
 
@@ -67,3 +68,39 @@ logged masked. The seven clean days start here; the earliest close is 2026-12-07
 
 - The behavioural engine must not be enforced on this deployment until A-1 to A-3 are closed.
 - Every later review adds a section here, with the same table.
+
+### Log audit and day 1 after the upgrade (2026-12-01, to 18:19 UTC)
+
+Asked for by the owner after A-6: no secret in any log. Every line of both logs was read by a
+script that prints counts and shapes only, never a value.
+
+| | Decision log since the upgrade | Decision log before it | Reverse proxy's access log |
+|---|---|---|---|
+| Lines | 6 161 | 1 200 | 21 962 |
+| Webhook path secrets in clear | 0 | 4 (3 real, 1 made up), now removed | 0 |
+| Signed tokens, e-mail addresses, SIM numbers in a path, query, user agent, reason or WAF sample | 0 | 0 | 0 |
+| Token-like values left | 0 | order references (2 paths, 2 searches) | file names of static assets, framework cache keys, order references |
+
+Where this application's secrets travel, from its code: one webhook path segment, the token of
+a delivery link (a path segment on the API and on the website; whoever holds it can install the
+product for 24 hours), query parameters named `token` and the like, and request bodies. A
+made-up value of each was run through `mask_url`: all masked. No customer opened a
+delivery link in the period.
+
+Found on the way:
+
+- The reverse proxy's own access log (not ours) masked the webhook segment and the query
+  parameters but not the delivery token's path segment. Nothing was written, because no link
+  was opened. The deployment's filter covers it since 2026-12-01 18:27 UTC: a made-up
+  token sent to the API and to the website afterwards was written masked in both logs.
+- Not masked, by design so far: a phone number or a SIM number typed into a staff search
+  (`?q=`, `?search=`). None occurred. No change until one does.
+- A-1 happened once more on the old build, five minutes before the upgrade: a payment
+  provider's callback (answered 200) would have been blocked, risk 0.937, the same reasons.
+  The same provider's next callback, on the new build, scored 0.021 and was allowed. This is
+  the first live answer to A-1; the path-secret supplier has not delivered since the upgrade.
+
+Decisions since the upgrade: 6 033 allowed, 9 would have been mitigated (7 WAF blocks: 6 on
+paths answered 404 and 1 on the deployment's own self-test; 2 delays on probes for an admin
+login that does not exist). None wrong. No 413, 502, 503 or 504 in the decision log in either
+period.
