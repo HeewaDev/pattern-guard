@@ -464,6 +464,7 @@ impl Shell {
         let mut globbed = false;
         let mut glob_file = false;
         let mut commands = 0;
+        let mut shell_like = 0;
         let mut rest = norm.as_str();
         let mut first = true;
         loop {
@@ -498,6 +499,11 @@ impl Shell {
                 .chain(in_backticks)
             {
                 commands += 1;
+                // a command that reads like one: shell arguments, none at all, or a
+                // name spelt to hide it (not `cat and dog`, `echo of the past`)
+                if c.has_args || c.bare || c.globbed || c.after_empty {
+                    shell_like += 1;
+                }
                 if at_value_start {
                     at_start = true;
                 } else {
@@ -555,7 +561,10 @@ impl Shell {
         if wrapped_dangerous {
             out.push(("shell_wrapped_command", 2.0));
         }
-        if commands >= 3 {
+        // three commands that read like commands: `;id;uname -a;ls /`, not a sentence
+        // with clauses that start with command words (`cat and dog; echo of the past |
+        // more`)
+        if shell_like >= 3 {
             out.push(("shell_command_sequence", 2.0));
         }
         // Nobody types `/u?r/b?n/i?` for `id` or `/e*c/pa*wd` for `/etc/passwd` except to
@@ -945,6 +954,8 @@ mod tests {
             "a;{cat,/etc/passwd}",
             "x|c$()at /et$@c/pa[s]swd",
             "x;cat${ifs}/etc/passwd",
+            // three bare commands in a row
+            "x;id;whoami;uname",
         ] {
             assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
         }
@@ -1116,6 +1127,8 @@ mod tests {
             "entering the `ls` command in your shell:",
             "yacybot (/global; amd64 linux 3.12.1; java 1.7.0_65; europe/en) http://yacy.net/bot.html",
             "busybox -c \"echo hi\"",
+            "cat and dog; echo of the past | more",
+            "top dogs; watch the game | more news later",
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
         }

@@ -275,6 +275,8 @@ const BENIGN: &[&str] = &[
     // Windows tools named in prose, links after a separator
     "use certutil to check a certificate; it ships with Windows",
     "great post; read https://example.com/post for more",
+    // clauses that start with command words
+    "cat and dog; echo of the past | more",
     // recursive code and arrow functions
     "function fib(){ return fib(n-1) + fib(n-2) }",
     "const f = () => { return 1 }",
