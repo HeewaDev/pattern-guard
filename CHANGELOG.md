@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Layers that only watch in prevent mode** (`detect_layers`, gateway): with
+  `mode = "prevent"`, the listed layers decide as before and nothing they decide is
+  enforced, so prevent mode can be earned layer by layer (live findings A-1 to A-3: enforce
+  the WAF and keep the behavioural engine watching). A decision only a watched layer would
+  make is forwarded and logged as detect mode logs it (`"enforced": false`,
+  `"mode": "detect"`, counted in `pattern_guard_would_mitigate_total`). Next to an enforced
+  decision it is noted: `detect_layers: behaviour would block`. Watched blocks ban no one:
+  they count, apart from enforced blocks, towards the ban they would make
+  (`would ban for <n>s`), and nothing reaches `/bans` or `[crowdsec] push`. A watched
+  `data_leak` passes the answer on. `trap`, `reputation`, `exploit`, `session`, `crawler`
+  and `api` can't be listed; the error says why. Ignored in detect mode, reloadable. No log
+  field, layer or metric is new. Tested by us only (unit and end-to-end), not yet on live
+  traffic.
 - **A first benchmark by someone else's tool** (`docs/BENCHMARKS.md`): GoTestWAF v0.5.8
   scores the WAF 66.39 of 100 (grade D): 438 of 671 attacks blocked, 141 of 141
   legitimate requests passed. Weakest: CRLF, LDAP and mail injection (no class for them),
@@ -44,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Gateway bans:** blocks that are not enforced (detect mode, `detect_layers`) are counted
+  in a window of their own. After a reload from detect to prevent mode, the first real ban
+  needs `threshold` enforced blocks.
 - **Detect mode notes the ban it would make** (`[bans]`, live finding A-5). Before, the
   repeat-offender count ran only in prevent mode, so a detect-mode log showed a scanner's
   hundred would-be blocks and no ban, and a would-be ban of a real user could not be seen

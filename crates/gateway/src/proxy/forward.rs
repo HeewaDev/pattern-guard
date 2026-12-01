@@ -19,7 +19,7 @@ use super::client_ip::forwarding_chain;
 use super::responses::{full, respond};
 use super::tunnel::{self, Upgrade};
 use super::{Body, Layer};
-use crate::config::{LeakAction, Mode};
+use crate::config::LeakAction;
 use crate::hardening::classify::Sample;
 use crate::hardening::decoys::inject;
 use crate::hardening::exploit::{Observed, Watch};
@@ -64,14 +64,18 @@ pub(super) struct ResponseFlag {
     /// `data_leak:<signature>`, `exploit:<kind> on <route> (…)`.
     pub reason: String,
     pub blocked: bool,
+    /// Prevent mode would have replaced the answer, but the layer is in `detect_layers`:
+    /// it was passed on.
+    pub watched: bool,
 }
 
 impl ResponseFlag {
-    fn leak(signature: &str, blocked: bool) -> Self {
+    fn leak(signature: &str, blocked: bool, watched: bool) -> Self {
         Self {
             layer: Layer::DataLeak,
             reason: format!("data_leak:{signature}"),
             blocked,
+            watched,
         }
     }
 }
@@ -362,7 +366,7 @@ fn exploit_check(state: &State, c: &Compiled, w: &Watch, o: &Observed<'_>) -> Op
         return None;
     };
     state.runtime.metrics.inc_exploit(d.metric_kind());
-    let blocked = x.cfg.action == LeakAction::Block && c.cfg.mode == Mode::Prevent;
+    let blocked = x.cfg.action == LeakAction::Block && c.enforces(Layer::Exploit);
     if blocked {
         state.runtime.metrics.exploit_blocked.fetch_add(1, Relaxed);
         state
@@ -378,6 +382,7 @@ fn exploit_check(state: &State, c: &Compiled, w: &Watch, o: &Observed<'_>) -> Op
         layer: Layer::Exploit,
         reason: format!("exploit:{} on {} ({}{probe})", d.kind, w.route, d.detail),
         blocked,
+        watched: false,
     })
 }
 
@@ -470,8 +475,11 @@ async fn inspect_response(
     let leak = (scan_leaks)
         .then(|| insp.scan(&buf[..buf.len().min(insp.max_bytes)]))
         .flatten();
+    // `detect_layers`: a leak block only watched is passed on, and logged as it would be
+    let watched =
+        leak.is_some() && insp.action == LeakAction::Block && c.watched.contains(Layer::DataLeak);
     if let Some(sig) = leak {
-        if insp.action == LeakAction::Block && c.cfg.mode == Mode::Prevent {
+        if insp.action == LeakAction::Block && c.enforces(Layer::DataLeak) {
             state
                 .runtime
                 .metrics
@@ -479,7 +487,7 @@ async fn inspect_response(
             return (
                 error_page(c, html, id),
                 500,
-                Some(ResponseFlag::leak(sig, true)),
+                Some(ResponseFlag::leak(sig, true, false)),
             );
         }
     }
@@ -506,7 +514,7 @@ async fn inspect_response(
     (
         rejoin(rp, buf, complete, body),
         status,
-        leak.map(|s| ResponseFlag::leak(s, false)),
+        leak.map(|s| ResponseFlag::leak(s, false, watched)),
     )
 }
 

@@ -234,6 +234,10 @@ disabled. An eased challenge still counts as the engine's suspicion for
 | **Delay** | Sleep `min(engine delay, delay_max_secs)` for the engine's Delay and an unsure verdict delayed instead of challenged, `delay_max_secs` for another layer's, then forward | the upstream status |
 | **Allow** | Forward | the upstream status |
 
+**`detect_layers`** (prevent mode): the listed layers' signals are fused apart
+(`Verdict::watching`); `Verdict::decide` enforces the other layers' decision and logs a
+watched-only one as detect mode does. Every enforcement gate is `Compiled::enforces(layer)`.
+
 **Detect mode** computes everything, logs `would-mitigate`, and forwards every request.
 Side effects that remain in detect mode: trap hits and decoy touches (not the logged ones a browser made) still create ban entries and marks (they appear
 in `/bans` and as `reputation` reasons, but are not enforced). Repeat-offender bans and
@@ -378,7 +382,7 @@ A request that reaches the fuse takes these locks:
 | `learned.guard` (engine) | one `Mutex` inside `Guard` | 2× (`assess`, `observe_response`) | **the main serialisation point**; ~2 µs held |
 | `learned.rate_buckets` | `Mutex<LruCache>` (200 000) | 1× if any limit is configured | all limits are checked under one lock |
 | `learned.operations` | several `Mutex<LruCache>` | only on matching routes | settled again in `Ticket::complete` |
-| `learned.offenders` | `Mutex<LruCache>` (100 000) | on a Block in prevent mode | |
+| `learned.offenders` | `Mutex<LruCache>` (100 000) | on a Block: enforced ones in `recent`, unenforced ones (detect mode, `detect_layers`) in `would_recent` | |
 | `learned.decoy_marks` | one `Mutex` over three `LruCache`s (100 000 each) | 1× with `[deception]` (2× when an account is marked, 3× on a touch) | |
 | `learned.bola` | one `Mutex` (owned sets, windows, sharers, baselines) | verified users only: 1× on a `[bola]` endpoint, 1× more when the answer is settled, 1× per 2xx JSON answer read for ids | a few lookups held; the JSON is parsed outside the lock |
 | `learned.near_duplicates` | `Mutex<LruCache>` (`max_clients`, 10 000) | 1× (copy the client's fingerprints and last values), again when a value was blocked or counted, or a client with blocks sent a parameter (its last value, for typing) | matching runs outside the lock |

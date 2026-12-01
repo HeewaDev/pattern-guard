@@ -12,6 +12,11 @@ upstream = "http://127.0.0.1:3000"     # your application: http:// or https://
 # "detect": log what would happen, never interfere (start here).
 # "prevent": block, challenge and delay.
 mode = "detect"
+# With "prevent": layers that only watch, logged as detect mode logs them and never
+# enforced (no ban either), while the others are enforced: earn prevent mode layer by
+# layer, e.g. ["behaviour"]. Any of deny_list, protocol, rule, geo, rate_limit, operation,
+# challenge_list, waf, behaviour, data_leak, bola. Ignored with "detect".
+detect_layers = []
 
 admin_listen = "127.0.0.1:9901"        # web UI at /, /metrics, /healthz, /events, /bans, /inventory — keep private
 

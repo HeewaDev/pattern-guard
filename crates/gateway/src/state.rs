@@ -29,7 +29,7 @@ use pattern_guard::Guard;
 use pattern_guard::waf::Inspector;
 
 use crate::challenge::Challenger;
-use crate::config::GatewayConfig;
+use crate::config::{GatewayConfig, Mode};
 use crate::geo::{GeoDb, GeoPolicy};
 use crate::hardening::classify::Classifier;
 use crate::hardening::exploit::{Baselines, ExploitDetector};
@@ -52,6 +52,7 @@ use crate::policy::operations::{OperationCaches, Operations};
 use crate::policy::protocol::Protocol;
 use crate::policy::rate_limit::{Buckets, Limits};
 use crate::policy::rules::RuleSet;
+use crate::proxy::{Layer, LayerSet};
 
 pub struct State {
     compiled: RwLock<Arc<Compiled>>,
@@ -138,6 +139,9 @@ pub struct Compiled {
     pub identity: Option<Identity>,
     /// `[bola]`: the object endpoints and thresholds.
     pub bola: Bola,
+    /// `detect_layers` in prevent mode: the layers that only watch (empty in detect
+    /// mode, and when the key is absent).
+    pub watched: LayerSet,
 }
 
 impl Compiled {
@@ -210,8 +214,16 @@ impl Compiled {
                 .map(|i| Identity::compile(i).map(|id| id.with_remote(jwks.clone())))
                 .transpose()?,
             bola: Bola::compile(&cfg.bola, cfg.identity.is_some())?,
+            watched: cfg.watched_layers(),
             cfg,
         })
+    }
+
+    /// Whether `layer`'s decisions are enforced: prevent mode, and the layer is not in
+    /// `detect_layers`. Every enforcement and its side effects (a ban, a replaced answer)
+    /// keys on this.
+    pub fn enforces(&self, layer: Layer) -> bool {
+        self.cfg.mode == Mode::Prevent && !self.watched.contains(layer)
     }
 }
 

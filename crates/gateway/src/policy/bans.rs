@@ -27,32 +27,31 @@ pub const SOURCE: &str = "gateway:ban";
 struct Offender {
     recent: VecDeque<Instant>,
     bans: u32,
-    /// Detect mode: the bans that would have been made, and until when the last of them
-    /// would have lasted. Kept apart from `bans`, so what detect mode saw never lengthens
-    /// a real ban.
+    /// Blocks that were not enforced (detect mode, a layer in `detect_layers`): their
+    /// recent ones, the bans they would have made, and until when the last of them would
+    /// have lasted. Kept apart from `recent` and `bans`, so an unenforced block never
+    /// brings a real ban closer or makes one longer. (At most `threshold` entries each.)
+    would_recent: VecDeque<Instant>,
     would_bans: u32,
     would_until: Option<Instant>,
 }
 
-impl Offender {
-    /// Counts a block at `now`; whether it is the `threshold`-th within the window (the
-    /// count then starts again).
-    fn counts(&mut self, now: Instant, cfg: &BanConfig) -> bool {
-        let window = Duration::from_secs(cfg.window_secs.max(1));
-        while self
-            .recent
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > window)
-        {
-            self.recent.pop_front();
-        }
-        self.recent.push_back(now);
-        if (self.recent.len() as u32) < cfg.threshold {
-            return false;
-        }
-        self.recent.clear();
-        true
+/// Counts a block at `now` in `recent`; whether it is the `threshold`-th within the
+/// window (the count then starts again).
+fn counts(recent: &mut VecDeque<Instant>, now: Instant, cfg: &BanConfig) -> bool {
+    let window = Duration::from_secs(cfg.window_secs.max(1));
+    while recent
+        .front()
+        .is_some_and(|t| now.duration_since(*t) > window)
+    {
+        recent.pop_front();
     }
+    recent.push_back(now);
+    if (recent.len() as u32) < cfg.threshold {
+        return false;
+    }
+    recent.clear();
+    true
 }
 
 /// The ban and trap policy (compiled; rebuilt on reload).
@@ -116,7 +115,7 @@ impl Bans {
         }
         let mut g = offenders.lock();
         let o = g.get_or_insert_mut(ip, Offender::default);
-        if !o.counts(now, &self.cfg) {
+        if !counts(&mut o.recent, now, &self.cfg) {
             return None;
         }
         let secs = self.duration_for(o.bans, self.cfg.ban_secs);
@@ -130,10 +129,11 @@ impl Bans {
         Some(Duration::from_secs(secs))
     }
 
-    /// Detect mode: counts a block that would have been enforced, and returns the length
-    /// of the ban it would have triggered. Nothing is banned: no entry reaches the intel
-    /// store or `[crowdsec] push`, so nothing is enforced here or elsewhere, now or after a
-    /// switch to prevent mode. While that ban would have lasted, further blocks count
+    /// A block that is not enforced (detect mode, or a layer in `detect_layers`): counts
+    /// it, and returns the length of the ban it would have triggered. Nothing is banned:
+    /// no entry reaches the intel store or `[crowdsec] push`, so nothing is enforced here
+    /// or elsewhere, now or after a switch to prevent mode, and the count is kept apart
+    /// from the enforced blocks'. While that ban would have lasted, further blocks count
     /// towards nothing, as a banned client's requests are refused by the ban itself.
     pub fn would_ban(&self, offenders: &Offenders, ip: IpAddr) -> Option<Duration> {
         self.would_ban_at(offenders, ip, Instant::now())
@@ -148,7 +148,7 @@ impl Bans {
         if o.would_until.is_some_and(|until| now < until) {
             return None;
         }
-        if !o.counts(now, &self.cfg) {
+        if !counts(&mut o.would_recent, now, &self.cfg) {
             return None;
         }
         let secs = self.duration_for(o.would_bans, self.cfg.ban_secs);
@@ -324,6 +324,22 @@ mod tests {
             60
         );
         assert!(intel.lookup(ip).is_some());
+        // `detect_layers`: one client's watched blocks and enforced blocks, interleaved,
+        // count apart: two of each make neither ban, the third enforced one bans
+        let mixed: IpAddr = "203.0.113.10".parse().unwrap();
+        for s in [400, 401] {
+            assert!(b.would_ban_at(&o, mixed, at(s)).is_none());
+            assert!(b.record_block_at(&o, mixed, &intel, at(s)).is_none());
+        }
+        assert!(intel.lookup(mixed).is_none());
+        assert_eq!(
+            b.record_block_at(&o, mixed, &intel, at(402))
+                .unwrap()
+                .as_secs(),
+            60
+        );
+        assert!(intel.lookup(mixed).is_some());
+        assert_eq!(b.would_ban_at(&o, mixed, at(402)).unwrap().as_secs(), 60);
         // disabled: nothing is counted
         let off = bans("[bans]\nenabled = false\n");
         for _ in 0..50 {

@@ -336,6 +336,36 @@ mod tests {
     }
 
     #[test]
+    fn detect_layers_reload_with_the_mode() {
+        use crate::proxy::Layer;
+        let st = state("mode = \"prevent\"\ndetect_layers = [\"behaviour\"]\n");
+        let c = st.compiled();
+        assert!(!c.enforces(Layer::Behaviour) && c.enforces(Layer::Waf));
+        // the engine is enforced too, once taken off the list
+        reload(&st, cfg("mode = \"prevent\"\n")).unwrap();
+        assert!(st.compiled().enforces(Layer::Behaviour));
+        // the WAF watched instead
+        reload(&st, cfg("mode = \"prevent\"\ndetect_layers = [\"waf\"]\n")).unwrap();
+        let c = st.compiled();
+        assert!(c.enforces(Layer::Behaviour) && !c.enforces(Layer::Waf));
+        // detect mode enforces nothing, whatever the list
+        reload(&st, cfg("mode = \"detect\"\ndetect_layers = [\"waf\"]\n")).unwrap();
+        let c = st.compiled();
+        assert!(c.watched.is_empty());
+        assert!(Layer::ALL.iter().all(|l| !c.enforces(*l)));
+        // a refused name keeps the running config
+        let before = st.compiled();
+        let refused = GatewayConfig::from_toml_str(&format!(
+            "{BASE}mode = \"prevent\"\ndetect_layers = [\"trap\"]\n"
+        ));
+        assert!(refused.is_err());
+        let mut sneaked = cfg("mode = \"prevent\"\n");
+        sneaked.detect_layers = vec!["reputation".into()];
+        assert!(reload(&st, sneaked).unwrap_err().contains("detect_layers"));
+        assert!(Arc::ptr_eq(&before, &st.compiled()));
+    }
+
+    #[test]
     fn an_invalid_change_keeps_the_running_config() {
         let st = state("[[rules]]\nname = \"admin\"\npath = \"/admin\"\naction = \"block\"\n");
         let before = st.compiled();

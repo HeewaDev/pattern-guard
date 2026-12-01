@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use lru::LruCache;
 use pattern_guard::waf::{AttackClass, ValueView};
 
-use crate::config::{Mode, NearDuplicateConfig};
+use crate::config::NearDuplicateConfig;
 use crate::proxy::{Action, Layer, Signal, Verdict};
 use crate::state::{Compiled, State};
 
@@ -312,7 +312,7 @@ impl Matcher<'_> {
 /// Settles one request's near-duplicates into its verdict, right after the WAF's own
 /// signal (so it keeps the WAF's place in the raise order): blocks a suspicious one, and
 /// when the client reached `ban_after`, blocks the request and bans the client through
-/// `[bans]` (prevent mode; detect mode only notes it).
+/// `[bans]` (prevent mode; detect mode, or `waf` in `detect_layers`, only notes it).
 pub(crate) fn apply(
     state: &State,
     c: &Compiled,
@@ -351,7 +351,8 @@ pub(crate) fn apply(
         format!("waf:near_duplicate at {at} ({reason})"),
     ));
     metrics.near_duplicate_bans.fetch_add(1, Relaxed);
-    if c.cfg.mode != Mode::Prevent {
+    // detect mode, or `waf` in `detect_layers`: the ban is only noted
+    if !c.enforces(Layer::Waf) {
         verdict.note("near-duplicates: would ban");
     } else if let Some(d) =
         (c.bans).ban_offender(&state.learned.offenders, ip, &state.learned.intel, reason)

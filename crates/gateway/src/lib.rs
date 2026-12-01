@@ -168,8 +168,15 @@ pub async fn run_until(
     #[cfg(not(unix))]
     let _ = config_path;
     let c = state.compiled();
+    // `detect_layers`: named only when some layer only watches
+    let watching = if c.watched.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<&str> = c.watched.iter().map(|l| l.as_str()).collect();
+        format!(", detect_layers: {}", names.join(" "))
+    };
     eprintln!(
-        "pattern-guard-gateway: listening on {listen} → {} (mode: {:?}, model: {})",
+        "pattern-guard-gateway: listening on {listen} → {} (mode: {:?}{watching}, model: {})",
         c.cfg.upstream,
         c.cfg.mode,
         state.learned.guard.model().description

@@ -27,6 +27,11 @@ pub struct GatewayConfig {
     pub upstream: String,
     #[serde(default)]
     pub mode: Mode,
+    /// With `mode = "prevent"`: the layers (`pattern_guard.layer` names) that only watch,
+    /// as in detect mode, while the others are enforced. Ignored in detect mode. See
+    /// docs/GATEWAY.md#watching-some-layers.
+    #[serde(default)]
+    pub detect_layers: Vec<String>,
     /// Metrics, health and API inventory. Keep it on loopback or a private network.
     #[serde(default = "d_admin")]
     pub admin_listen: Option<SocketAddr>,
@@ -2027,6 +2032,19 @@ impl GatewayConfig {
         Ok(c)
     }
 
+    /// The layers `detect_layers` lists, in prevent mode: in detect mode no layer is
+    /// enforced, so none is set apart. Names [`validate`](Self::validate) refuses are
+    /// left out.
+    pub fn watched_layers(&self) -> crate::proxy::LayerSet {
+        if self.mode != Mode::Prevent {
+            return crate::proxy::LayerSet::default();
+        }
+        (self.detect_layers.iter())
+            .filter_map(|l| crate::proxy::Layer::from_name(l))
+            .filter(|l| l.unwatchable().is_none())
+            .fold(crate::proxy::LayerSet::default(), |s, l| s.with(l))
+    }
+
     /// Checks the values serde can't (ranges, URLs, CIDRs). `load` and `from_toml_str`
     /// call it; so does `Compiled::compile`, for configs built or changed in code.
     pub fn validate(&self) -> Result<(), String> {
@@ -2045,6 +2063,13 @@ impl GatewayConfig {
         self.upstream
             .parse::<hyper::Uri>()
             .map_err(|e| format!("bad upstream URL: {e}"))?;
+        for l in &self.detect_layers {
+            let layer = crate::proxy::Layer::from_name(l)
+                .ok_or_else(|| format!("detect_layers: unknown layer {l:?}"))?;
+            if let Some(why) = layer.unwatchable() {
+                return Err(format!("detect_layers: {l:?} can't only watch: {why}"));
+            }
+        }
         for list in [
             &self.client_ip.trusted_proxies,
             &self.access.allow,
@@ -2391,6 +2416,76 @@ mod tests {
         assert!(
             GatewayConfig::from_toml_str("upstream = \"http://x\"\n[crowdsec]\nenabled = true\n")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn detect_layers_names_every_watchable_layer_and_refuses_the_rest() {
+        use crate::proxy::{Layer, LayerSet};
+        let parse = |mode: &str, list: &str| {
+            GatewayConfig::from_toml_str(&format!(
+                "upstream = \"http://x\"\nmode = \"{mode}\"\ndetect_layers = [{list}]\n"
+            ))
+        };
+        // absent: empty, nothing set apart
+        let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
+        assert!(c.detect_layers.is_empty() && c.watched_layers().is_empty());
+        // every layer of the contract that can only watch, each alone and all together
+        let watchable = [
+            "deny_list",
+            "protocol",
+            "rule",
+            "geo",
+            "rate_limit",
+            "operation",
+            "challenge_list",
+            "waf",
+            "behaviour",
+            "data_leak",
+            "bola",
+        ];
+        for name in watchable {
+            let c = parse("prevent", &format!("{name:?}")).unwrap();
+            let l = Layer::from_name(name).unwrap();
+            assert_eq!(c.watched_layers(), LayerSet::default().with(l), "{name}");
+        }
+        let all = watchable.map(|n| format!("{n:?}")).join(", ");
+        let c = parse("prevent", &all).unwrap();
+        assert_eq!(c.watched_layers().iter().count(), watchable.len());
+        // detect mode: accepted and validated, and changes nothing
+        let c = parse("detect", &all).unwrap();
+        assert!(c.watched_layers().is_empty());
+        assert!(parse("detect", "\"wafs\"").is_err());
+        // unknown names, and the layers that can't only watch, are refused, naming the key
+        for bad in ["wafs", "WAF", "rate-limit", "", "ml"] {
+            let e = parse("prevent", &format!("{bad:?}")).unwrap_err();
+            assert!(
+                e.contains("detect_layers") && e.contains("unknown layer"),
+                "{bad}: {e}"
+            );
+        }
+        for (name, hint) in [
+            ("trap", "mode = \"detect\""),
+            ("reputation", "[crowdsec] push"),
+            ("exploit", "[exploit_detection] action"),
+            ("session", "[sessions] action"),
+            ("crawler", "[verified_bots] fake_action"),
+            ("api", "[api] enforce"),
+        ] {
+            let e = parse("prevent", &format!("\"waf\", {name:?}")).unwrap_err();
+            assert!(
+                e.contains("detect_layers") && e.contains(name) && e.contains(hint),
+                "{name}: {e}"
+            );
+        }
+        assert!(
+            parse("prevent", "\"waf\", \"waf\"").is_ok(),
+            "a repeat is harmless"
+        );
+        assert!(
+            GatewayConfig::from_toml_str("upstream = \"http://x\"\ndetect_layers = \"waf\"\n")
+                .is_err(),
+            "a list"
         );
     }
 

@@ -26,7 +26,9 @@ use pattern_guard::{Decision, Event};
 
 pub use client_ip::client_ip;
 pub use responses::full;
-pub use verdict::{Action, Layer, Respond, Signal, Unsure, Verdict};
+pub use verdict::{
+    Action, Decided, Layer, LayerSet, Respond, Signal, Unsure, Verdict, watched_note,
+};
 
 use crate::config::{ClientKind, CrawlerAction, SpecEnforce};
 use crate::policy::verified_bots::Claim;
@@ -375,8 +377,9 @@ pub async fn handle(
     let intel = state.learned.intel.lookup(ip);
     let denied = any_contains(&c.deny, ip);
 
-    // ---- fuse: raise order = tie-break order (see verdict.rs) ----
-    let mut verdict = Verdict::default();
+    // ---- fuse: raise order = tie-break order (see verdict.rs); `detect_layers` (prevent
+    // mode) only watch ----
+    let mut verdict = Verdict::watching(c.watched);
     if denied {
         verdict.raise(Signal::new(Action::Block, Layer::DenyList, "deny_list"));
     }
@@ -653,7 +656,7 @@ pub async fn handle(
     // `[sessions]`: what this request shows of an attack's stages; a session that went
     // through `block_after` of them in order is decided here (blocking this request)
     let session_block =
-        scfg.action == crate::config::LeakAction::Block && c.cfg.mode == Mode::Prevent;
+        scfg.action == crate::config::LeakAction::Block && c.enforces(Layer::Session);
     let block_for =
         (session_block && scfg.block_accounts).then(|| Duration::from_secs(c.cfg.bans.ban_secs));
     let mut session_logged = false;
@@ -692,26 +695,35 @@ pub async fn handle(
     // the engine's challenge, as `raise_behaviour` eased it for this route
     let unsure = verdict.unsure();
     let forwarded_unsure = matches!(unsure, Some(Unsure::Forwarded(_)));
-    // what another layer suspected, before a clearance lifts it (an exploit probe); an
-    // unsure engine, delayed or forwarded instead of challenged, suspected it too
-    let suspected = (verdict.action() >= Action::Challenge)
-        .then(|| verdict.layer())
+    // what another layer suspected (or would have, watched), before a clearance lifts it
+    // (an exploit probe); an unsure engine, delayed or forwarded instead of challenged,
+    // suspected it too
+    let (would, would_layer) = verdict.would();
+    let suspected = (would >= Action::Challenge)
+        .then_some(would_layer)
         .or(unsure.map(|_| Layer::Behaviour));
-    if matches!(verdict.action(), Action::Challenge | Action::Delay)
+    if verdict.clearable()
         && c.challenger
             .has_clearance(ip, header_str(&parts.headers, "cookie"))
     {
         verdict.clear();
     }
-    let action = verdict.action();
-    let layer = verdict.layer();
-    if action >= Action::Challenge {
+    // What is enforced, and what the line shows: in prevent mode, a decision only
+    // `detect_layers` would make is logged as detect mode logs it (`Verdict::decide`).
+    let Decided {
+        action,
+        layer,
+        enforced: enforce,
+    } = verdict.decide(c.cfg.mode == Mode::Prevent);
+    // every layer's decision, watched ones included (`action` without `detect_layers`):
+    // what learning reads, and the would-be bans
+    let (would, would_layer) = verdict.would();
+    if would >= Action::Challenge {
         // (a refused request's window says nothing about normal use: kept out of the
-        // BOLA baseline, in detect mode too)
-        bola_ticket.refused(&state.learned.bola, action == Action::Block);
+        // BOLA baseline, in detect mode and when only watched too)
+        bola_ticket.refused(&state.learned.bola, would == Action::Block);
     }
 
-    let enforce = c.cfg.mode == Mode::Prevent;
     let decide_us = started.elapsed().as_micros() as u64;
     state
         .runtime
@@ -740,21 +752,27 @@ pub async fn handle(
     // does `[bola]`, a user's signal: see `Layer::counts_towards_bans`). Nor does a WAF
     // block for size alone (`inspection_limit`): a client whose bodies are too large to
     // inspect is refused each time, but that is no sign of an attack.
-    let size_only = layer == Layer::Waf
-        && findings
-            .iter()
-            .filter(|f| f.score >= c.cfg.waf.block_score)
-            .all(|f| f.indicators == ["inspection_limit"]);
-    // In detect mode the ban is only noted (live finding A-5): the log then shows which
-    // clients prevent mode would ban, a real user among them, before anything is enforced.
-    if action == Action::Block && layer.counts_towards_bans() && !size_only {
-        if enforce {
+    let counts = |layer: Layer| {
+        layer.counts_towards_bans()
+            && !(layer == Layer::Waf
+                && findings
+                    .iter()
+                    .filter(|f| f.score >= c.cfg.waf.block_score)
+                    .all(|f| f.indicators == ["inspection_limit"]))
+    };
+    // A block that isn't enforced (detect mode, or a layer in `detect_layers`) is only
+    // counted towards the ban it would make, which is noted (live finding A-5): the log
+    // then shows which clients enforcing it would ban, a real user among them.
+    if enforce && action == Action::Block {
+        if counts(layer) {
             if let Some(d) =
                 (c.bans).record_block(&state.learned.offenders, ip, &state.learned.intel)
             {
                 verdict.note(format!("banned for {}s", d.as_secs()));
             }
-        } else if let Some(d) = c.bans.would_ban(&state.learned.offenders, ip) {
+        }
+    } else if would == Action::Block && counts(would_layer) {
+        if let Some(d) = c.bans.would_ban(&state.learned.offenders, ip) {
             verdict.note(format!("would ban for {}s", d.as_secs()));
         }
     }
@@ -763,7 +781,7 @@ pub async fn handle(
     // out of the inventory, so they can't fill it with attacker-sized templates.
     let discover = |status: u16, blocked: bool| {
         if violation.is_none() {
-            let clean = action == Action::Allow && findings.is_empty();
+            let clean = would == Action::Allow && findings.is_empty();
             let seen = discovery::Seen {
                 parts: &parts,
                 body: &body,
@@ -803,11 +821,12 @@ pub async fn handle(
 
     // How long a delay lasts, at most `delay_max_secs`: the engine's own delay for its
     // `Delay` and for an unsure verdict delayed instead of challenged; the longest for a
-    // delay another layer decided.
+    // delay another layer decided (always, when `behaviour` only watches).
     let max_delay = Duration::from_secs_f64(c.cfg.delay_max_secs.max(0.0));
+    let engine_enforced = !c.watched.contains(Layer::Behaviour);
     let delay = match assessment.decision {
-        Decision::Delay(d) => d,
-        _ if unsure == Some(Unsure::Delayed) => {
+        Decision::Delay(d) if engine_enforced => d,
+        _ if engine_enforced && unsure == Some(Unsure::Delayed) => {
             let engine = state.learned.guard.config();
             let secs = engine.guard.for_actor(&event.actor).delay_secs;
             Duration::try_from_secs_f64(secs).unwrap_or(max_delay)
@@ -900,7 +919,7 @@ pub async fn handle(
             };
             // a delay (a new client the engine is unsure of) is no suspicion of an attack
             let learn = probe.is_none()
-                && action <= Action::Delay
+                && would <= Action::Delay
                 && findings.is_empty()
                 && violation.is_none();
             let route = (state.learned.inventory).route_of(
@@ -980,10 +999,25 @@ pub async fn handle(
                 leak_reasons.push(format!("banned for {}s", d.as_secs()));
             }
         }
+        // `detect_layers`: the request's decision and the answer's flag, one enforced and
+        // the other only watched. The line shows the enforced one and notes the other; a
+        // watched leak block alone is logged as detect mode logs a leak.
+        let mut enforced = enforce || f.blocked;
+        if f.blocked && !enforce && action > Action::Allow {
+            leak_reasons.push(watched_note(layer, action));
+        }
+        if f.watched {
+            if action == Action::Allow {
+                enforced = false;
+            } else if enforce {
+                leak_reasons.push(watched_note(f.layer, Action::Block));
+            }
+        }
         let ctx = LogCtx {
             reasons: &leak_reasons,
             action: if f.blocked { Action::Block } else { action },
             layer: if f.blocked { f.layer } else { layer },
+            enforced,
             ..ctx
         };
         log_decision(&state, &parts, &ctx, status);

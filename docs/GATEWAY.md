@@ -70,6 +70,60 @@ A valid clearance cookie lifts Challenge and Delay, never Block. With `[challeng
 false` a challenge becomes a block, except the behavioural engine's: see
 [Client kinds](#client-kinds).
 
+## Watching some layers
+
+`mode` is all or nothing. To earn prevent mode layer by layer, enforce the layers whose
+would-be decisions the log has shown to be right, and keep the others watching:
+
+```toml
+mode = "prevent"
+detect_layers = ["behaviour"]   # everything else is enforced; the engine only watches
+```
+
+With `mode = "prevent"`, a layer in `detect_layers` decides as before, and nothing it
+decides is enforced. With `mode = "detect"` the key changes nothing. The names are the
+`pattern_guard.layer` values. An unknown name is a config error (`--check` reports it),
+and so is a layer that can't only watch (below). The key reloads with the config, and the
+startup line names the watched layers.
+
+- **Only a watched layer would act:** the request is forwarded, and its line is the one
+  detect mode writes: the would-be action and layer, `"enforced": false`, `"mode":
+  "detect"`, counted in `pattern_guard_would_mitigate_total` (and in
+  `pattern_guard_requests_total` and `pattern_guard_blocked_total` as detect mode counts
+  it). SIEM rules written for detect mode match it unchanged. No log field, layer or
+  metric is new.
+- **An enforced layer acts too:** the decision is fused among the enforced layers only (the
+  most severe wins, the first raised keeps a tie, the status follows the winner, as
+  always) and enforced. The line shows it, and the watched layers' own fused decision is
+  added to the reasons: `detect_layers: behaviour would block`.
+- **Side effects follow enforcement.** A watched block bans no one and brings no ban
+  closer: it is counted apart from enforced blocks, as in detect mode, and the one that
+  would reach `[bans] threshold` carries `would ban for <n>s` (see
+  [Bans](#bans-and-honeypot-traps)). Nothing reaches `/bans` or `[crowdsec] push`. A
+  near-duplicate ban with `waf` watched is noted `near-duplicates: would ban`. A watched
+  delay doesn't wait, and with `behaviour` watched a delay another layer decides lasts
+  `delay_max_secs`, not the engine's. With `data_leak` watched, a leaking answer is passed
+  on: alone, its line is the one detect mode writes for a leak (the request's action,
+  `"enforced": false`, the `data_leak:` reason); next to an enforced decision, the line
+  adds `detect_layers: data_leak would block`.
+- **Learning is unchanged.** The behavioural engine assesses every request and learns the
+  application's answer to a forwarded one, whatever a watched layer would have done. A
+  request a watched layer would refuse stays out of the `[bola]` baseline and the API
+  inventory's clean samples, and counts as a probe for `[exploit_detection]`, as in detect
+  mode.
+- **Everywhere the decision is used:** `[authz]` answers 200 to a decision only a watched
+  layer would make, a WebSocket handshake is tunnelled, and `[block_response]` sees only
+  enforced blocks. The allow list and `allow` rules still let a request through before any
+  layer.
+- **Evidence still flows between layers.** `[sessions]` counts WAF findings and would-be
+  WAF blocks as stages of an attack whether or not `waf` is watched, as in detect mode, so
+  with `[sessions] action = "block"` a session can be blocked on evidence a watched WAF
+  produced.
+
+| Can be listed | Can't be listed, and why |
+|---|---|
+| `deny_list`, `protocol`, `rule`, `geo`, `rate_limit`, `operation`, `challenge_list`, `waf`, `behaviour`, `data_leak`, `bola` | `trap`: a trap hit or a decoy touch bans the client at once (in detect mode too), and the reputation layer enforces that ban from the next request, so a watched trap would still lock the client out. `reputation`: the gateway's own bans are reputation entries; watched, they would be counted, logged and sent to `[crowdsec] push` but not enforced here. Watch either with `mode = "detect"`. `exploit`, `session`, `crawler` and `api` have a log setting of their own: `[exploit_detection] action = "log"`, `[sessions] action = "log"`, `[verified_bots] fake_action = "log"`, `[api] enforce = "log"` |
+
 ## Client kinds
 
 The behavioural engine challenges when it is unsure: its evidence is shared with innocent
@@ -774,7 +828,8 @@ last good list stays when a fetch fails. Metrics: `pattern_guard_crawlers_total{
   nothing, as they would under a real ban. So `grep "would ban"` over a detect-mode log
   lists the clients prevent mode would ban; look for a real user among them before
   switching. Nothing reaches `/bans` or `[crowdsec] push`, and what detect mode counted
-  never lengthens a later real ban.
+  never lengthens a later real ban. A block by a layer in `detect_layers` is counted the
+  same way, apart from the enforced blocks (see [Watching some layers](#watching-some-layers)).
 - `[traps]`: path prefixes your site never serves, e.g. `/wp-login.php` on a
   non-WordPress site. One request to a trap bans the client for `traps.ban_secs`, unless a
   browser made it for a page or a link previewer fetched it (the signs in
@@ -1102,8 +1157,9 @@ should never reach a visitor:
 - directory listings;
 - private keys and AWS access keys.
 
-In prevent mode with `action = "block"`, the response is replaced by a generic 500 page;
-otherwise it is passed through and logged (layer `data_leak`). Responses larger than
+In prevent mode with `action = "block"`, the response is replaced by a generic 500 page,
+unless `data_leak` is in `detect_layers`; otherwise it is passed through and logged (layer
+`data_leak`). Responses larger than
 `max_bytes` are inspected at the start and the rest is streamed unchanged.
 
 ## Exploit-success detection
