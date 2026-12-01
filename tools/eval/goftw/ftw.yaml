@@ -1,0 +1,10 @@
+# go-ftw configuration for scripts/bench_goftw.sh. Cloud mode: go-ftw judges each test by
+# the HTTP status alone (403 = the WAF blocked; 200, 404 or 405 = it let the request
+# through), because the gateway's log has no CRS rule ids for go-ftw to look for.
+---
+mode: "cloud"
+testoverride:
+  input:
+    dest_addr: "127.0.0.1"
+    port: 28090
+    protocol: "http"

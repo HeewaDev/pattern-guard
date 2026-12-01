@@ -46,14 +46,18 @@ async def handle(reader, writer):
                     headers[k.strip().lower()] = v.strip()
             if headers.get(b"expect", b"").lower() == b"100-continue":
                 writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+            close = headers.get(b"connection", b"").lower() == b"close"
             if b"chunked" in headers.get(b"transfer-encoding", b"").lower():
                 await read_chunked(reader)
             else:
-                n = int(headers.get(b"content-length", b"0") or b"0")
-                if n:
-                    await reader.readexactly(n)
+                cl = headers.get(b"content-length", b"0") or b"0"
+                if cl.isdigit():
+                    n = int(cl)
+                    if n:
+                        await reader.readexactly(n)
+                else:  # unreadable length (a test of the WAF's): answer, then close
+                    close = True
             COUNT += 1
-            close = headers.get(b"connection", b"").lower() == b"close"
             resp = (
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
                 + b"Content-Length: %d\r\n" % len(BODY)
