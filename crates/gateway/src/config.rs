@@ -47,6 +47,9 @@ pub struct GatewayConfig {
     /// Largest request body accepted (bytes); larger → 413, in detect mode too.
     #[serde(default = "d_max_body")]
     pub max_body_bytes: usize,
+    /// Seconds the upstream has for an answer's head (then 504), and, with
+    /// `[response_inspection]`, again for the part of the body read for inspection (what
+    /// has come by then is scanned and passed on, the rest streams).
     #[serde(default = "d_upstream_timeout")]
     pub upstream_timeout_secs: u64,
     /// Upper bound for `Delay` decisions.

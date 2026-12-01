@@ -427,7 +427,8 @@ fn error_page(c: &Compiled, html: bool, id: &str) -> Response<Body> {
 /// from the same prefix. The bytes read count against
 /// `limits.max_buffered_response_bytes` until they are handed on; an answer that doesn't
 /// fit is passed on unread (the part already read first), as an answer the gateway
-/// doesn't buffer, and counted.
+/// doesn't buffer, and counted. The prefix must come within `upstream_timeout_secs`;
+/// what has come by then is the prefix.
 async fn inspect_response(
     state: &State,
     c: &Compiled,
@@ -450,8 +451,17 @@ async fn inspect_response(
     let mut chunks: VecDeque<Bytes> = VecDeque::new();
     let mut total = 0usize;
     let mut complete = false;
+    // what is read for inspection must come within upstream_timeout_secs, as the head
+    // had to: an answer the upstream stalls in is scanned as far as it got and passed on
+    // with the rest to come (it held its bytes of the budget, and its client got
+    // nothing, for as long as the stall)
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_secs(c.cfg.upstream_timeout_secs.max(1));
     loop {
-        match body.frame().await {
+        let Ok(next) = tokio::time::timeout_at(deadline, body.frame()).await else {
+            break;
+        };
+        match next {
             Some(Ok(frame)) => {
                 if let Ok(data) = frame.into_data() {
                     let fits = held.try_reserve(data.len() as u64);
