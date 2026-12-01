@@ -58,6 +58,13 @@ pub struct Metrics {
     /// Connections closed by `limits.header_read_timeout_secs` with part of a request
     /// head (slowloris); idle keep-alive connections closed by it are not counted.
     pub rejected_header_timeout: AtomicU64,
+    /// Requests the HTTP/1.1 parser refused (400; 414 for a URI too long, 431 for a head
+    /// too large): a raw `<` or `>` in the target, a broken header line. Answered by
+    /// hyper before the gateway sees a request, so never in the decision log.
+    pub rejected_bad_request: AtomicU64,
+    /// Requests refused with 400 because the client broke the body's HTTP/1.1 framing (a
+    /// chunk size that isn't hex). A client gone mid-body is not counted.
+    pub rejected_bad_body: AtomicU64,
     /// Saves of the learned state (`[persistence]`) that succeeded / failed.
     pub state_saves_ok: AtomicU64,
     pub state_saves_failed: AtomicU64,
@@ -410,7 +417,7 @@ impl Metrics {
         c(
             &mut s,
             "pattern_guard_requests_rejected_total",
-            "Requests refused by a connection-level limit before inspection, and connections closed by one (write_timeout, header_timeout), by reason.",
+            "Requests refused before inspection, by a connection-level limit or because the HTTP/1.1 parser (bad_request) or the body's framing (bad_body) refused them, and connections closed by a limit (write_timeout, header_timeout), by reason.",
         );
         for (reason, v) in [
             ("body_timeout", &self.rejected_body_timeout),
@@ -418,6 +425,8 @@ impl Metrics {
             ("in_flight_per_ip", &self.rejected_in_flight),
             ("write_timeout", &self.rejected_write_timeout),
             ("header_timeout", &self.rejected_header_timeout),
+            ("bad_request", &self.rejected_bad_request),
+            ("bad_body", &self.rejected_bad_body),
         ] {
             let _ = writeln!(
                 s,

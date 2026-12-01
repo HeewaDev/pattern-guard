@@ -92,8 +92,12 @@ or delay is forwarded at once, and its decision-log line says what would have ha
 mode safe to run on real traffic, not invisible. The gateway still:
 
 - **Refuses, before any layer runs**, what it can't take in. These answers are the same in
-  both modes and are not in the decision log; all but the 400 are counted in metrics (see
-  [Connection-level protection](#connection-level-protection)):
+  both modes and are not in the decision log (there is no inspected request to log): they
+  appear only in metrics (see [Connection-level protection](#connection-level-protection)):
+  - **400** for a request the HTTP/1.1 parser refuses, answered before any layer sees it:
+    a raw `<` or `>` in the target, a broken header line (**414** for a URI too long,
+    **431** for a head too large). An XSS payload sent unencoded is refused this way, and
+    only `reason="bad_request"` records it;
   - **413** for a body over `max_body_bytes` (default 10 MiB; a `Content-Length` over it is
     refused before the body is read). An upload larger than that never reaches your
     application: raise `max_body_bytes` to your largest legitimate body before you deploy;
@@ -101,7 +105,8 @@ mode safe to run on real traffic, not invisible. The gateway still:
     `limits.body_min_bytes_per_sec`);
   - **503** when buffering the body would take all bodies being buffered over
     `limits.max_buffered_body_bytes`;
-  - **400** when the client breaks the body's framing or disconnects;
+  - **400** when the client breaks the body's framing (counted) or disconnects mid-body
+    (not counted: no one is left to refuse);
   - **429** over `limits.max_requests_in_flight_per_ip` requests in progress per client IP;
   - no answer at all: a connection over `limits.max_connections_per_ip` from one peer
     address (trusted proxies exempt) is closed at once, and so is one whose headers don't
@@ -2090,13 +2095,17 @@ max_tunnels = 10000
   256 KiB answers.
 
 Refusals are counted in `pattern_guard_requests_rejected_total{reason="body_timeout" |
-"body_budget" | "in_flight_per_ip"}` (and 413s in `pattern_guard_body_too_large_total`).
-They happen before inspection, so they are not in the decision log, and they apply in
-detect mode too (see [What detect mode still does](#what-detect-mode-still-does)).
-Connections closed by the write timeout are counted in the same metric,
-`reason="write_timeout"` (the request was logged when its answer started), and so are
-those closed by the header timeout with part of a head, `reason="header_timeout"`. A
-400 for a body whose framing breaks, or a client gone mid-body, is not counted.
+"body_budget" | "in_flight_per_ip" | "bad_request" | "bad_body"}` (and 413s in
+`pattern_guard_body_too_large_total`). They happen before inspection, so they are not in
+the decision log, only in this metric, and they apply in detect mode too (see
+[What detect mode still does](#what-detect-mode-still-does)). `bad_request` is a request
+the HTTP/1.1 parser refused (400, 414 or 431, answered before the gateway has a request
+to inspect or log: a raw `<` in the target, a broken header line); `bad_body` a 400 for a
+body whose HTTP/1.1 framing broke (a chunk size that isn't hex). A client gone mid-body
+also gets that 400, unseen, and is not counted, nor is a clean close. Connections closed
+by the write timeout are counted in the same metric, `reason="write_timeout"` (the
+request was logged when its answer started), and so are those closed by the header
+timeout with part of a head, `reason="header_timeout"`.
 
 Volumetric L3/L4 floods must be absorbed upstream (ISP / CDN / cloud scrubbing). No
 software on your server can absorb more traffic than its uplink carries.
@@ -2351,7 +2360,7 @@ nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
 | `/summary` | Version, mode, listen and upstream addresses, uptime, model, and which features are on (`admin_token`, `decision_log`, `features.*`) |
 | `/analytics?range=30m\|1h\|6h\|24h\|7d` | Traffic for the console (default 24 h): `series` (requests by action per step: 1 min up to 1 h, 5 min for 6 h, 15 min for 24 h, 1 h for 7 days), `totals` (actions, statuses, `logged_only` in detect mode), `layers` (mitigations by layer), `waf_classes`, `bot_scores` (10 bins), `decision_ms` (p50/p95/p99), `top` (`ip`, `country`, `path`, `user_agent`: count and mitigated, lower bounds). Every request is counted; per minute for 24 h and per hour for 7 days, at most about 6 MB, in memory |
 | `/events?limit=N` | The latest blocks, challenges and delays (and in detect mode what would have been), newest first, as their decision-log lines (default 100, at most 500 kept, in memory) |
-| `/metrics` | Prometheus: requests by action, blocks by layer, WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status and pushed bans, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), verified tokens (`[identity]`), BOLA signals (`[bola]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
+| `/metrics` | Prometheus: requests by action, blocks by layer, requests refused before inspection and connections closed by a limit, by reason (`pattern_guard_requests_rejected_total`, see [Connection-level protection](#connection-level-protection)), WAF findings by class, challenges passed/failed, feed alerts, reputation entries (and entries evicted at a cap), CrowdSec status and pushed bans, decision time, dropped decision-log lines, config reloads (`result="ok"` / `"error"`), state saves (`[persistence]`), verified tokens (`[identity]`), BOLA signals (`[bola]`), decoys injected and touched, block answers by mode and tarpits in progress, API discovery alerts by kind and the confirmed routes in the inventory |
 | `/healthz` | `ok` |
 | `/inventory` | [API discovery](#api-discovery): every route seen (`GET /api/items/{n}`), confirmed ones first, each tier most requested first, with `confirmed`, `stats` (requests, blocked, served, status codes, first/last seen), `auth` (requests with and without credentials, the kinds), `params` (name, `in`, main `type`, counts per type, seen, first/last seen) and, with a spec, `spec.status` (`documented` with its `path`; for a confirmed route `shadow`; on probation `unconfirmed`, or `unserved`: never answered by the application). Top level: `count`, `confirmed`, `probation`, and with a spec, `spec` with its version, operations, how many were used, and the zombies. At most 10 000 confirmed and 10 000 probation routes; templates longer than 512 bytes are cut (ending in `…`); requests refused by `[protocol]` are not recorded |
 | `/inventory/openapi.json` | A draft OpenAPI 3.0.3 document of the confirmed routes the application served (see [API discovery](#api-discovery)) |

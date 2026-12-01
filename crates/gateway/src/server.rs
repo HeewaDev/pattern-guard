@@ -202,12 +202,34 @@ impl Seen {
     }
 }
 
-/// Counts a connection the header timeout closed with part of a head
-/// (`requests_rejected_total{reason="header_timeout"}`).
-fn count_header_timeout(metrics: &Metrics, seen: &Seen, e: &hyper::Error) {
-    if e.is_timeout() && seen.partial_head() {
+/// Counts how a connection's error ended it (`requests_rejected_total{reason=...}`): a
+/// request the HTTP/1.1 parser refused (`bad_request`: hyper has answered it 400, 414 or
+/// 431 itself, and there is no request to log), or the header timeout with part of a head
+/// (`header_timeout`). A client that goes away is not counted.
+fn count_connection_error(metrics: &Metrics, seen: &Seen, e: &hyper::Error) {
+    if e.is_parse() {
+        metrics.rejected_bad_request.fetch_add(1, Relaxed);
+    } else if e.is_timeout() && seen.partial_head() {
         metrics.rejected_header_timeout.fetch_add(1, Relaxed);
     }
+}
+
+/// Whether a request body failed because the client broke its HTTP/1.1 framing (a chunk
+/// size that isn't hex, a chunk without its line end): hyper reports those as
+/// `InvalidData` / `InvalidInput`. A client gone mid-body (`UnexpectedEof`, a reset) is
+/// not that, nor is an HTTP/2 stream error (no I/O error behind it).
+fn broken_framing(e: &hyper::Error) -> bool {
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        if let Some(io) = c.downcast_ref::<io::Error>() {
+            return matches!(
+                io.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput
+            );
+        }
+        cause = c.source();
+    }
+    false
 }
 
 impl<S> ClientStream<S> {
@@ -368,7 +390,8 @@ fn refused(status: StatusCode, msg: &'static str) -> Box<Response<proxy::Body>> 
 /// - **503** when buffering it would take all bodies being buffered over
 ///   `max_buffered_body_bytes` (reserved frame by frame, so a stalled upload holds only
 ///   what it has sent);
-/// - **400** when the client breaks the body framing or disconnects.
+/// - **400** when the client breaks the body framing (counted) or disconnects (not
+///   counted: nobody is left to refuse).
 ///
 /// The returned reservation must live as long as the body bytes.
 pub(crate) async fn read_body(
@@ -404,7 +427,10 @@ pub(crate) async fn read_body(
                 ));
             }
             Ok(None) => break,
-            Ok(Some(Err(_))) => {
+            Ok(Some(Err(e))) => {
+                if broken_framing(&e) {
+                    metrics.rejected_bad_body.fetch_add(1, Relaxed);
+                }
                 return Err(refused(StatusCode::BAD_REQUEST, "bad request body"));
             }
             Ok(Some(Ok(frame))) => frame,
@@ -711,7 +737,7 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                     .with_upgrades();
                 let ended = shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown());
                 if let Some(Err(e)) = ended.await {
-                    count_header_timeout(&metrics, &seen, &e);
+                    count_connection_error(&metrics, &seen, &e);
                 }
                 return;
             };
@@ -747,10 +773,10 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
             b.http2().timer(TokioTimer::new());
             let conn = b.serve_connection_with_upgrades(TokioIo::new(stream), svc);
             let ended = shutdown::serve_conn(conn, conn_token, |c| c.graceful_shutdown());
-            // HTTP/2 has no header timeout: only an HTTP/1.1 connection's can be this
+            // the parser and the header timeout are HTTP/1.1's: only its errors can be these
             if let Some(Err(e)) = ended.await {
                 if let Some(e) = e.downcast_ref::<hyper::Error>() {
-                    count_header_timeout(&metrics, &seen, e);
+                    count_connection_error(&metrics, &seen, e);
                 }
             }
         });
