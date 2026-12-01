@@ -23,6 +23,7 @@ mod scanner;
 mod shell;
 mod sql;
 mod ssrf;
+mod xml;
 
 pub use decode::decode;
 pub use exclusion::{Exclusion, glob};

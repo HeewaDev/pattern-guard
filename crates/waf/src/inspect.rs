@@ -159,11 +159,12 @@ struct Scan<'o> {
     /// `max_body_len`, so a body of many large text files costs no more than a body of
     /// parameters.
     file_bytes: Cell<usize>,
-    /// Keyed hashes of JSON strings already inspected clean in this request: bulk JSON
-    /// repeats its keys (and many values) thousands of times, and a JSON string's result
-    /// doesn't depend on where it appears, so each is inspected once. The hash key is
-    /// random per process, so a collision can't be forged to skip a payload.
-    json_clean: RefCell<HashSet<u64>>,
+    /// Keyed hashes of JSON strings and XML values already inspected clean in this
+    /// request: bulk JSON and XML repeat their keys (and many values) thousands of times,
+    /// and a JSON string's result doesn't depend on where it appears, so each is inspected
+    /// once (an XML value once per attribute or element name, which is its location). The
+    /// hash key is random per process, so a collision can't be forged to skip a payload.
+    clean_values: RefCell<HashSet<u64>>,
 }
 
 impl Scan<'_> {
@@ -1086,8 +1087,38 @@ impl Inspector {
             out.extend(self.scan_value(scan, "body", text, false));
             false
         };
+        // An XML document's attribute values and text, each as the value the application
+        // reads after parsing it (the whole document was inspected above as well).
+        if lead.starts_with('<') && (ct.contains("xml") || lead.starts_with("<?xml")) {
+            self.inspect_xml(scan, text, out);
+        }
         scan.expansion.set(1);
         parameters
+    }
+
+    /// Every attribute value of an XML document at `body:<attribute name>`, and every
+    /// text at `body:<element name>` (as a form field is at `body:<field>`), each inspected
+    /// once per name and value in a request.
+    fn inspect_xml(&self, scan: &Scan, text: &str, out: &mut Vec<Finding>) {
+        crate::xml::values(text, |name, value| {
+            if scan.limited.get() {
+                return;
+            }
+            let location = match truncate(name, 64) {
+                "" => "body".to_string(),
+                n => format!("body:{n}"),
+            };
+            let h = self.hasher.hash_one((2u8, &location, value));
+            if scan.clean_values.borrow().contains(&h) {
+                return;
+            }
+            match self.scan_value(scan, &location, value, false) {
+                Some(f) => out.push(f),
+                None => {
+                    scan.clean_values.borrow_mut().insert(h);
+                }
+            }
+        });
     }
 
     /// The upload checks of a file name (a multipart part's, or an upload header's):
@@ -1360,18 +1391,18 @@ impl Inspector {
 /// Long and made of many different characters: the shape that makes the combined
 /// indicator automaton slow (prose of the same length uses far fewer characters).
 impl Inspector {
-    /// One JSON key or string value, inspected once per request (see `Scan::json_clean`).
+    /// One JSON key or string value, inspected once per request (see `Scan::clean_values`).
     fn scan_json_string(&self, scan: &Scan, location: &str, s: &str, out: &mut Vec<Finding>) {
         // keys and values are told apart: a line break is read differently in a key
         // (one line) than in a value (free text), see `crlf.rs`
         let h = self.hasher.hash_one((location.ends_with("-key"), s));
-        if scan.json_clean.borrow().contains(&h) {
+        if scan.clean_values.borrow().contains(&h) {
             return;
         }
         match self.scan_value(scan, location, s, false) {
             Some(f) => out.push(f),
             None => {
-                scan.json_clean.borrow_mut().insert(h);
+                scan.clean_values.borrow_mut().insert(h);
             }
         }
     }
@@ -2013,6 +2044,57 @@ mod tests {
             "{locs:?}"
         );
         assert!(!locs.iter().any(|(l, _)| *l == "query:q"));
+    }
+
+    #[test]
+    fn xml_attribute_values_and_text_are_values() {
+        let w = Inspector::new();
+        let xml = |ct: &str, body: &str| {
+            w.inspect(&HttpRequest {
+                path_and_query: "/api",
+                headers: &[],
+                content_type: Some(ct),
+                body: body.as_bytes(),
+            })
+        };
+        // a payload that is an attribute's or an element's whole value: in the document it
+        // starts in the middle of markup, where no breakout is found
+        for (ct, body, location) in [
+            (
+                "application/xml",
+                r#"<?xml version="1.0"?><root><a probe="1' or '1'='1"></a></root>"#,
+                "body:probe",
+            ),
+            (
+                "text/xml",
+                "<root><cmd>;cat /etc/passwd</cmd></root>",
+                "body:cmd",
+            ),
+            (
+                "application/soap+xml",
+                "<e><q><![CDATA[1) or (1=1]]></q></e>",
+                "body:q",
+            ),
+            (
+                "text/plain",
+                "<?xml version=\"1.0\"?><a b=\"x&#39; union select 1,2--\"/>",
+                "body:b",
+            ),
+        ] {
+            let r = xml(ct, body);
+            let top = r.top().expect("a finding");
+            assert!(top.score >= 7.0, "{body}: {:?}", r.findings);
+            assert_eq!(top.location, location, "{body}");
+        }
+        // ordinary documents stay below the block score, value by value
+        for body in [
+            r#"<?xml version="1.0"?><methodCall><methodName>wp.getPosts</methodName><params><param><value><string>admin</string></value></param><param><value><string>post</string></value></param></params></methodCall>"#,
+            r#"<?xml version="1.0"?><order><customer name="O'Neil &amp; Sons"/><line sku="A-100" qty="2">Blue widget, 10% off</line><notes>Leave at the door; ring twice &amp; wait. Don't knock -- the dog barks.</notes></order>"#,
+            r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://www.example.com/products?id=3&amp;sort=desc</loc></url></urlset>"#,
+        ] {
+            let r = xml("application/xml", body);
+            assert!(r.max_score() < 7.0, "{body}: {:?}", r.findings);
+        }
     }
 
     #[test]
