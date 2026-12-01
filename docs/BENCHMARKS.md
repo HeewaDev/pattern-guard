@@ -67,9 +67,12 @@ lost 1 659 of 1 679 requests). At paranoia 2, 372 130 of the 419 272 refusals ar
 - The attacks sit in one parameter, in a query or a form; 38 % are path traversal.
 - The project is run by a WAF vendor whose product tops its table.
 
-**How this data is used from now on.** The 185 sites are split in two by name. One half is
-development data for reducing these false positives; the other half is never looked at
-and never tuned on, and is what later results on this page are judged by.
+**How this data is used from now on.** The recorded sites are split in two by name
+(`tools/eval/openappsec/split.py`: 283 sites with 526 919 requests for development, 268
+sites with 513 323 requests held out). The development half may be read and tuned on to
+reduce these false positives; the hold-out half is only ever measured
+(`HALF=holdout scripts/bench_openappsec.sh`), and later results on this page are judged by
+it. The attack set stays hold-out as a whole.
 
 Reproduce: `scripts/bench_openappsec.sh` (about an hour per paranoia level; needs 23 GB).
 Summaries: `tools/eval/openappsec/results/`.

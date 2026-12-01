@@ -9,6 +9,10 @@
 #   FAST=1 scripts/bench_openappsec.sh              the project's --fast sample (15 % of each
 #                                                   file, its fixed seed 42)
 #   WORKERS=4 …                                     the project's --max-workers (here 32)
+#   HALF=dev PARANOIA=1 SETS=Legitimate …           only the development half of the recorded
+#                                                   sites (HALF=holdout: the other half; see
+#                                                   tools/eval/openappsec/split.py). Runs and
+#                                                   summaries go to runs-<half>/, results-<half>/
 #   PORT=28083 PARANOIA=2 …                         other ports (gateway PORT, upstream
 #                                                   PORT+1, admin PORT+2): two paranoia
 #                                                   levels can run side by side
@@ -50,6 +54,10 @@ declare -A SHA256=(
 )
 PARANOIA=${PARANOIA:-1 2}
 SETS=${SETS:-Malicious Legitimate}
+# HALF: the legitimate set's sites are split in two (split.py). The development half may be
+# read and tuned on; the hold-out half is only ever measured.
+HALF=${HALF:-}
+RUNS="$OA/runs${HALF:+-$HALF}"
 WORKERS=${WORKERS:-32}
 FAST=${FAST:-}
 PORT=${PORT:-28080}
@@ -91,7 +99,11 @@ cleanup() {
 trap cleanup EXIT
 
 run_one() { # PARANOIA SET
-    local pl=$1 set=$2 run="$OA/runs/pl$1-$2"
+    local pl=$1 set=$2 run="$RUNS/pl$1-$2" data="$OA/datasets/$2"
+    if [[ -n "$HALF" && "$set" == Legitimate ]]; then
+        data="$OA/datasets-$HALF/Legitimate"
+        python3 -I "$HERE/split.py" "$OA/datasets/Legitimate" "$HALF" "$data"
+    fi
     for port in "$PORT" "$UP_PORT" "$ADMIN_PORT"; do
         if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
             echo "Port $port is already in use: stop what listens there first." >&2
@@ -119,7 +131,7 @@ run_one() { # PARANOIA SET
     local start=$SECONDS
     podman run --rm --name "$CONTAINER" --network host --userns=keep-id \
         -v "$run/results:/app/results:Z" \
-        -v "$OA/datasets/$set:/app/results/datasets/$set:ro,z" \
+        -v "$data:/app/results/datasets/$set:ro,z" \
         -v "$HERE/wcp_driver.py:/opt/wcp/wcp_driver.py:ro,z" \
         --entrypoint python "$WCP_IMAGE" /opt/wcp/wcp_driver.py \
         "pattern-guard paranoia $pl" "http://127.0.0.1:$PORT" "$WORKERS" ${FAST:+--fast} \
@@ -142,12 +154,12 @@ for pl in $PARANOIA; do
 done
 
 echo
-mkdir -p "$OA/results"
-python3 -I "$HERE/summarise.py" "$OA/runs" --json "$OA/results/run" # counts and causes, no values
+mkdir -p "$OA/results${HALF:+-$HALF}"
+python3 -I "$HERE/summarise.py" "$RUNS" --json "$OA/results${HALF:+-$HALF}/run" # counts and causes, no values
 for pl in $PARANOIA; do
-    if [[ -s "$OA/runs/pl$pl-Legitimate/causes.txt" ]]; then
+    if [[ -s "$RUNS/pl$pl-Legitimate/causes.txt" ]]; then
         echo
         echo "## Legitimate requests the gateway refused, [waf] paranoia = $pl (decision log, masked)"
-        cat "$OA/runs/pl$pl-Legitimate/causes.txt"
+        cat "$RUNS/pl$pl-Legitimate/causes.txt"
     fi
 done
