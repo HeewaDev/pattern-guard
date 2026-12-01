@@ -12,8 +12,14 @@
 #   RUNS="X:1 X:250" tools/eval/slowhttp/run.sh
 #   GATEWAY_BIN=/path/to/old/pattern-guard-gateway tools/eval/slowhttp/run.sh   # a "before"
 #
+# Mode S is not slowhttptest's (tested by us only): stall_client.py asks S_CONNS (1200)
+# times for an answer the upstream sends 240 KiB of and then stalls in, with
+# [response_inspection] on (gateway-inspect.toml), so each holds 240 KiB of
+# limits.max_buffered_response_bytes (256 MiB) while the gateway waits for the rest.
+#
 # Settings (environment): RUNS ("<mode>:<addresses>[:<fd limit>] ..."; modes H slow
-# headers, B slow body, R range, X slow read; the fd limit overrides NOFILE), CONNS (1000), DURATION (90 s, slowhttptest -l), AFTER
+# headers, B slow body, R range, X slow read, S stalled answer; the fd limit overrides
+# NOFILE), CONNS (1000), DURATION (90 s, slowhttptest -l), AFTER
 # (15 s sampled after the tool exits), OUT (results directory), CONFIG (gateway config),
 # NOFILE (65536: the gateway's fd limit, as deploy/systemd sets it), GATEWAY_BIN (default:
 # this tree's release build).
@@ -24,12 +30,14 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 IMAGE=localhost/pg-slowhttptest:1.8.2
-RUNS=${RUNS:-"H:1 H:250 B:1 B:250 R:1 R:250 X:1 X:250 X:250:1024"}
+RUNS=${RUNS:-"H:1 H:250 B:1 B:250 R:1 R:250 X:1 X:250 X:250:1024 S:250"}
 CONNS=${CONNS:-1000}
 DURATION=${DURATION:-90}
 AFTER=${AFTER:-15}
 NOFILE=${NOFILE:-65536}
 CONFIG=${CONFIG:-$HERE/gateway.toml}
+INSPECT_CONFIG=${INSPECT_CONFIG:-$HERE/gateway-inspect.toml}
+S_CONNS=${S_CONNS:-1200}
 OUT=${OUT:-${TMPDIR:-/tmp}/pg-slowhttp-$(date +%Y%m%d-%H%M%S)}
 HOST=127.0.0.3
 GW=$HOST:38080
@@ -86,16 +94,18 @@ wait_for() { # url, from-address
 }
 
 sampler() { # pid, file: one line a second until killed
-    echo "t,rss_kb,hwm_kb,client_conns,upstream_conns,fds" >"$2"
+    # swap too: under memory pressure from other programs, part of the RSS goes there
+    echo "t,rss_kb,hwm_kb,swap_kb,client_conns,upstream_conns,fds" >"$2"
     local t=0
     while kill -0 "$1" 2>/dev/null; do
-        local rss hwm cc uc fds
+        local rss hwm swap cc uc fds
         rss=$(awk '/^VmRSS/{print $2}' "/proc/$1/status" 2>/dev/null || echo 0)
         hwm=$(awk '/^VmHWM/{print $2}' "/proc/$1/status" 2>/dev/null || echo 0)
+        swap=$(awk '/^VmSwap/{print $2}' "/proc/$1/status" 2>/dev/null || echo 0)
         cc=$(ss -Htn state established "( src $GW )" 2>/dev/null | wc -l)
         uc=$(ss -Htn state established "( dst $HOST:$UP_PORT )" 2>/dev/null | wc -l)
         fds=$(find "/proc/$1/fd" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
-        echo "$t,${rss:-0},${hwm:-0},$cc,$uc,$fds" >>"$2"
+        echo "$t,${rss:-0},${hwm:-0},${swap:-0},$cc,$uc,$fds" >>"$2"
         t=$((t + 1))
         sleep 1
     done
@@ -115,17 +125,23 @@ for run in $RUNS; do
     fds=${fds:-$NOFILE}
     name="$mode-$addrs"
     if [ "$fds" != "$NOFILE" ]; then name="$name-nofile$fds"; fi
+    config=$CONFIG
     case $mode in
         H) args=(-H -i 10 -x 24 -u "http://$GW/") ;;
         B) args=(-B -i 10 -x 24 -s 8192 -u "http://$GW/") ;;
         R) args=(-R -a 10 -b 3000 -t GET -u "http://$GW/") ;;
         X) args=(-X -w 512 -y 1024 -n 5 -z 32 -k 3 -u "http://$GW/big") ;;
+        S) config=$INSPECT_CONFIG ;;
         *) echo "run.sh: unknown mode $mode" >&2; exit 2 ;;
     esac
-    echo "== $name: slowhttptest -$mode, $CONNS connections from $addrs address(es), ${DURATION}s, gateway fd limit $fds"
+    if [ "$mode" = S ]; then
+        echo "== $name: $S_CONNS answers the upstream stalls in, [response_inspection] on, from $addrs address(es), ${DURATION}s (stall_client.py, tested by us only)"
+    else
+        echo "== $name: slowhttptest -$mode, $CONNS connections from $addrs address(es), ${DURATION}s, gateway fd limit $fds"
+    fi
     port_free 38080
     port_free 38081
-    (ulimit -n "$fds" && exec "$BIN" --config "$CONFIG") >"$OUT/$name.gateway.log" 2>&1 &
+    (ulimit -n "$fds" && exec "$BIN" --config "$config") >"$OUT/$name.gateway.log" 2>&1 &
     GW_PID=$!
     wait_for "http://$GW/" "$PROBE_FROM"
     wait_for "http://$ADMIN/metrics" 127.0.0.1
@@ -135,12 +151,17 @@ for run in $RUNS; do
     : >"$OUT/$name.probe.txt"
     prober "$OUT/$name.probe.txt" &
     PROBE_PID=$!
-    CONTAINER="pg-slowhttp-$name-$$"
-    podman run --rm --name "$CONTAINER" --network host --ulimit nofile=65536:65536 \
-        -e LD_PRELOAD=/usr/local/lib/srcbind.so -e SRCBIND_N="$addrs" \
-        -v "$OUT:/out:Z" "$IMAGE" "${args[@]}" -c "$CONNS" -r 200 -p 3 -l "$DURATION" \
-        -g -o "/out/$name" >"$OUT/$name.tool.txt" 2>&1 || true
-    CONTAINER=
+    if [ "$mode" = S ]; then
+        (ulimit -n 65536 && exec python3 -I "$HERE/stall_client.py" "$HOST" 38080 /stall \
+            "$S_CONNS" "$addrs" "$DURATION") >"$OUT/$name.tool.txt" 2>&1 || true
+    else
+        CONTAINER="pg-slowhttp-$name-$$"
+        podman run --rm --name "$CONTAINER" --network host --ulimit nofile=65536:65536 \
+            -e LD_PRELOAD=/usr/local/lib/srcbind.so -e SRCBIND_N="$addrs" \
+            -v "$OUT:/out:Z" "$IMAGE" "${args[@]}" -c "$CONNS" -r 200 -p 3 -l "$DURATION" \
+            -g -o "/out/$name" >"$OUT/$name.tool.txt" 2>&1 || true
+        CONTAINER=
+    fi
     sleep "$AFTER"
     curl -s "http://$ADMIN/metrics" >"$OUT/$name.metrics.after"
     kill "$PROBE_PID" "$SAMPLER_PID" 2>/dev/null || true

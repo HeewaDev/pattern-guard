@@ -4,6 +4,9 @@
     GET /            a small HTML page (200)
     GET /big         BIG_BYTES of text/plain, written 16 KiB at a time as the gateway
                      takes it (so a slow reader holds the gateway, not this script's memory)
+    GET /stall       text/plain, chunked: STALL_BYTES at once, then nothing, never
+                     ending (an answer that stops half way; run.sh mode S, not a
+                     slowhttptest mode: tested by us only)
 
 Any other path answers like /. Request bodies are read and dropped.
 Usage: upstream.py [port [address]]   (default 38090 on 127.0.0.1)
@@ -15,6 +18,7 @@ import sys
 MAX_HEAD = 1024 * 1024
 PAGE = b"<html><body>ok</body></html>\n"
 BIG_BYTES = int(os.environ.get("BIG_BYTES", str(4 * 1024 * 1024)))
+STALL_BYTES = int(os.environ.get("STALL_BYTES", str(240 * 1024)))
 CHUNK = b"x" * 16384
 
 
@@ -48,6 +52,17 @@ async def big(writer, head_only):
         await writer.drain()
 
 
+async def stall(writer):
+    writer.write(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
+        + b"%x\r\n" % STALL_BYTES
+        + b"y" * STALL_BYTES
+        + b"\r\n"
+    )
+    await writer.drain()
+    await asyncio.Event().wait()  # until the gateway closes the connection
+
+
 async def handle(reader, writer):
     try:
         while True:
@@ -72,6 +87,9 @@ async def handle(reader, writer):
                     await reader.readexactly(n)
             if path.startswith(b"/big"):
                 await big(writer, method == b"HEAD")
+            elif path.startswith(b"/stall"):
+                await stall(writer)
+                break
             else:
                 resp = (
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"

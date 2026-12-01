@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Summary table of the slow-connection runs in OUT (written by run.sh).
 
-Per run (<name> = <mode>-<addresses>): <name>.tool.txt (slowhttptest's output),
-<name>.csv (its per-second statistics), <name>.samples.csv (gateway RSS, connections,
-fds, once a second), <name>.probe.txt (one request a second from another address),
+Per run (<name> = <mode>-<addresses>): <name>.tool.txt (slowhttptest's output, or
+stall_client.py's in mode S), <name>.csv (slowhttptest's per-second statistics),
+<name>.samples.csv (gateway RSS and swap, connections, fds, once a second), <name>.probe.txt (one request a second from another address),
 <name>.metrics.before / .after (the admin /metrics). Usage: summarize.py OUT
 """
 import csv
@@ -11,15 +11,19 @@ import os
 import re
 import sys
 
-# counters whose change is shown: the connection-level refusals (every reason label)
+# counters whose change is shown: the connection-level refusals (every reason label),
+# and answers passed on uninspected (every reader)
 COUNTERS = re.compile(
     r"^pattern_guard_(connections_rejected_total|requests_rejected_total\{reason=\"(\w+)\"\}"
-    r"|upstream_errors_total|body_too_large_total)$"
+    r"|upstream_errors_total|body_too_large_total"
+    r"|unread_responses_total\{reader=\"(\w+)\"\})$"
 )
 
 
 def short(key):
     m = COUNTERS.match(key)
+    if m.group(3):
+        return f"unread_{m.group(3)}"
     return m.group(2) or m.group(1).removesuffix("_total")
 
 
@@ -48,7 +52,7 @@ def tool(path):
         return "?", "?", "no output"
     text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
     avail = re.findall(r"service available:\s*(\w+)", text)
-    status = re.findall(r"Exit status:\s*(.+)", text)
+    status = re.findall(r"Exit status:\s*(.+)", text) or re.findall(r"^end: (.+)$", text, re.M)
     return (
         avail[-1] if avail else "?",
         sum(1 for a in avail if a.upper() != "YES"),
@@ -81,7 +85,7 @@ def samples(path):
     rss, conns, fds = [], [], []
     try:
         for r in csv.DictReader(open(path)):
-            rss.append(int(r["rss_kb"]))
+            rss.append(int(r["rss_kb"]) + int(r.get("swap_kb") or 0))
             conns.append(int(r["client_conns"]))
             fds.append(int(r["fds"]))
     except (OSError, KeyError, ValueError):
@@ -117,7 +121,7 @@ def main():
     )
     print(
         "| run | tool: available at end / s unavailable / exit | tool peak connected |"
-        " probe 200 in 1 s | probe slowest s | RSS MiB before / peak / after |"
+        " probe 200 in 1 s | probe slowest s | RSS + swap MiB before / peak / after |"
         " client conns peak / held ≥ half the peak / after | fds peak | counters (delta) |"
     )
     print("|---|---|---|---|---|---|---|---|---|")

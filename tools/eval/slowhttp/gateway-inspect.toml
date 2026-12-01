@@ -1,0 +1,10 @@
+# run.sh mode S: gateway.toml with [response_inspection] on (its defaults: text answers
+# read up to 256 KiB for leaks before they are passed on), so answers count against
+# limits.max_buffered_response_bytes (default 256 MiB).
+listen = "127.0.0.3:38080"
+upstream = "http://127.0.0.3:38090"   # upstream.py
+admin_listen = "127.0.0.3:38081"      # /metrics
+mode = "detect"
+
+[response_inspection]
+enabled = true
