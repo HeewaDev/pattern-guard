@@ -294,21 +294,29 @@ pub async fn handle(
     // `[waf] detection_paranoia`: what the higher level alone would block (noted only)
     let mut detection_only: Option<String> = None;
     let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
+        // Every header is inspected, whatever bytes its value holds. A value may carry
+        // bytes outside visible ASCII (UTF-8, Latin-1), and `to_str` refuses those: read
+        // that way, one such byte hid the whole header from the WAF (`Cookie: a=<script>…;
+        // b=é` passed). Bytes that aren't UTF-8 become U+FFFD; the rest is kept.
         let headers: Vec<(String, String)> = parts
             .headers
             .iter()
-            .filter_map(|(k, v)| {
-                v.to_str()
-                    .ok()
-                    .map(|v| (k.as_str().to_string(), v.to_string()))
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
             })
             .collect();
+        // (the same for the type that decides how the body is read)
+        let content_type = (parts.headers.get(hyper::header::CONTENT_TYPE))
+            .map(|v| String::from_utf8_lossy(v.as_bytes()));
         // the whole body: the inspector keeps to `inspect_body_bytes` itself, flags
         // what it couldn't inspect, and still finds fields after large file uploads
         let req = HttpRequest {
             path_and_query: &path_q,
             headers: &headers,
-            content_type: header_str(&parts.headers, "content-type"),
+            content_type: content_type.as_deref(),
             body: &body,
         };
         let (waf, limits) = (&state.runtime.waf, c.cfg.waf.inspect_limits());

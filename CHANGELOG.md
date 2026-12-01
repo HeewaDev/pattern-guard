@@ -783,6 +783,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **A header with one byte outside visible ASCII was not inspected by the WAF** (gateway).
+  Header values were read as visible ASCII, and a value that isn't was left out of the
+  WAF's input altogether, so `Cookie: a=<script>alert(1)</script>; b=é` and a
+  `${jndi:…}` user agent followed by `é` passed. Every header is now inspected whatever
+  bytes it holds (bytes that are not UTF-8 are read as U+FFFD), and a `Content-Type` with
+  such a byte still decides how the body is read. Found by the OWASP CRS regression tests
+  run through go-ftw (test 941110-8); present since the gateway's first version. If you
+  run an earlier build in prevent mode, treat header-borne attacks as uninspected.
+
 - **WAF: script URIs in link attributes, XInclude fetches.** `script_uri_attribute` (7): a
   `javascript:` / `vbscript:` / `livescript:` URI as `href`, `src`, `action`, `formaction`,
   `data`, `background` (`<a href="vbscript:MsgBox 1">` scored 3: VBScript calls take no
