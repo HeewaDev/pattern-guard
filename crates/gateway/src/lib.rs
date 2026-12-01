@@ -181,6 +181,14 @@ pub async fn run_until(
         c.cfg.mode,
         state.learned.guard.model().description
     );
+    if let Some(n) = open_file_limit().filter(|n| *n < LOW_OPEN_FILES) {
+        eprintln!(
+            "pattern-guard-gateway: warning: the open-file limit is {n}; a proxied request \
+             takes two, so about {} at once exhaust it and new clients are refused. Raise \
+             it to 65536 (systemd LimitNOFILE, compose `ulimits: nofile`)",
+            n / 2
+        );
+    }
     if c.cfg.authz.enabled {
         let a = c.cfg.authz.listen;
         let l = TcpListener::bind(a)
@@ -201,4 +209,46 @@ fn _assert_send_sync() {
     fn f<T: Send + Sync>() {}
     f::<State>();
     let _ = Inspector::new;
+}
+
+/// Below this open-file limit the gateway warns at start: a container without
+/// `ulimits: nofile` gets 1 024, which a slow-read attack exhausts (docs/BENCHMARKS.md).
+const LOW_OPEN_FILES: u64 = 4096;
+
+/// The process's soft limit on open files, where the system says it (Linux:
+/// `/proc/self/limits`); `None` elsewhere, or when it is unlimited.
+fn open_file_limit() -> Option<u64> {
+    soft_open_files(&std::fs::read_to_string("/proc/self/limits").ok()?)
+}
+
+/// The soft value of the `Max open files` line of a `/proc/<pid>/limits` text.
+fn soft_open_files(limits: &str) -> Option<u64> {
+    let line = limits.lines().find(|l| l.starts_with("Max open files"))?;
+    line["Max open files".len()..]
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[cfg(test)]
+mod open_file_tests {
+    use super::soft_open_files;
+
+    #[test]
+    fn the_soft_open_file_limit_is_read_from_proc_limits() {
+        let text = "Limit                     Soft Limit           Hard Limit           Units     \n\
+                    Max cpu time              unlimited            unlimited            seconds   \n\
+                    Max open files            1024                 524288               files     \n\
+                    Max locked memory         8388608              8388608              bytes     \n";
+        assert_eq!(soft_open_files(text), Some(1024));
+        assert_eq!(
+            soft_open_files(
+                "Max open files            unlimited            unlimited            files"
+            ),
+            None
+        );
+        assert_eq!(soft_open_files("Max processes 5 5 processes"), None);
+        assert_eq!(soft_open_files(""), None);
+    }
 }

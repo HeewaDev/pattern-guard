@@ -2069,6 +2069,10 @@ max_tunnels = 10000
   your site takes many large uploads at once. `pattern_guard_buffered_body_bytes` shows the
   current use. Without it, 40 connections each withholding the last byte of a 10 MiB body
   held 405 MiB.
+* The process's open-file limit is the ceiling above all of these: a proxied request takes
+  two descriptors. A container started without `ulimits: nofile` has 1 024, which a
+  slow-read attack fills in seconds; the gateway warns at start below 4 096. Set 65 536
+  (the systemd unit and `deploy/docker/compose.yml` do).
 * `limits.max_buffered_response_bytes` (default 256 MiB, 0 = unlimited, never less than
   `response_inspection.max_bytes` or `deception.max_body_bytes` of a section that is on):
   answer bytes read before they are passed on, by all answers together

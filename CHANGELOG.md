@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A low open-file limit is warned about at start** (gateway): below 4 096 the start-up
+  lines say how many requests at once exhaust it (a container without `ulimits: nofile`
+  has 1 024). `deploy/docker/compose.yml` now sets 65 536, as the systemd unit did (live
+  finding A-7).
 - With `[response_inspection]`, the part of an answer read for inspection must arrive
   within `upstream_timeout_secs`, as the head must. What has arrived by then is scanned and
   passed on, and the rest streams. Before, an answer the upstream stalled in held its share

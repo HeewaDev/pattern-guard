@@ -22,6 +22,12 @@ services:
     depends_on:
       - app
     restart: unless-stopped
+    # Docker's default soft limit is 1 024 open files, and a proxied request takes two:
+    # a slow-read attack exhausts that in seconds (docs/BENCHMARKS.md, slowhttptest).
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     # `docker stop` sends SIGTERM: requests in progress get limits.shutdown_grace_secs
     # (default 7) to finish; after that the log is written and the learned state saved.
     # Docker kills after 10 s by default.
