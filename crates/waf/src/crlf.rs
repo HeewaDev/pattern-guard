@@ -210,9 +210,10 @@ impl Crlf {
             _ => first,
         };
         let empty_first = segment.is_empty();
-        // in free text, `Response:` or `Event:` on a line of its own is a heading
-        let token_first =
-            !first.chars().any(char::is_whitespace) && !(free_text && first.ends_with(':'));
+        // in free text, `Response:` or `Event:` on a line of its own is a heading, and
+        // `Hi,` or `Thanks!` a greeting: a message, not a value with lines appended
+        let token_first = !first.chars().any(char::is_whitespace)
+            && !(free_text && first.ends_with([':', ',', '.', '!', '?']));
         let url_first = empty_first
             || (token_first
                 && (first.starts_with('/')
@@ -444,6 +445,9 @@ mod tests {
                 "body:note",
                 "Hi,\nCC: boss@example.com\nplease keep him informed",
             ),
+            // a greeting, then pasted response lines (a support form of a developer tool)
+            ("json.message", "Hi,\nHTTP/1.1 500 Internal Server Error"),
+            ("body:message", "Thanks!\r\nSet-Cookie: sid=1; Path=/"),
             ("query:q", "line one\nline two"),
             ("query:address", "Main St 1\nBerlin"),
             ("body:code", "fn main() {\n    println!(\"hi\");\n}"),
