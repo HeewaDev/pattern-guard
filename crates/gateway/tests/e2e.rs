@@ -5708,7 +5708,8 @@ const H2_PARTIAL_HEADERS: &[u8] = &[0, 0, 2, 1, 0, 0, 0, 0, 1, 0x82, 0x86];
 fn h2_frame_types(mut bytes: &[u8]) -> Vec<u8> {
     let mut types = Vec::new();
     while bytes.len() >= 9 {
-        let len = usize::from(bytes[0]) << 16 | usize::from(bytes[1]) << 8 | usize::from(bytes[2]);
+        let len =
+            (usize::from(bytes[0]) << 16) | (usize::from(bytes[1]) << 8) | usize::from(bytes[2]);
         types.push(bytes[3]);
         bytes = bytes.get(9 + len..).unwrap_or(&[]);
     }
