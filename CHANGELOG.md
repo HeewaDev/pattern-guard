@@ -44,6 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Detect mode notes the ban it would make** (`[bans]`, live finding A-5). Before, the
+  repeat-offender count ran only in prevent mode, so a detect-mode log showed a scanner's
+  hundred would-be blocks and no ban, and a would-be ban of a real user could not be seen
+  either. Now the `threshold`-th would-be block within `window_secs` carries the reason
+  `would ban for <n>s`, with the same escalation, and further blocks count towards nothing
+  while that ban would have lasted. Nothing is banned: no entry in `/bans`, nothing pushed
+  to CrowdSec, and no effect on a real ban after a switch to prevent mode. Trap and decoy
+  hits are unchanged (they record their ban in detect mode, as before).
 - **The behavioural engine's unsure verdict no longer becomes a block when the challenge
   is disabled** (`[challenge] enabled = false`). Before, the gateway turned every
   challenge into a block; the engine's `Challenge` now becomes a delay on a browser route

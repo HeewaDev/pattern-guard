@@ -768,6 +768,13 @@ last good list stays when a fetch fails. Metrics: `pattern_guard_crawlers_total{
 
 - `[bans]` (on by default): `threshold` enforced blocks within `window_secs` ban the IP for
   `ban_secs`. Each repeat ban lasts `escalation`× longer, up to `max_ban_secs`.
+  In detect mode nothing is banned, and the ban is noted instead: the block that would
+  have triggered it carries the reason `would ban for <n>s` in the decision log, and for
+  as long as that ban would have lasted the client's further blocks count towards
+  nothing, as they would under a real ban. So `grep "would ban"` over a detect-mode log
+  lists the clients prevent mode would ban; look for a real user among them before
+  switching. Nothing reaches `/bans` or `[crowdsec] push`, and what detect mode counted
+  never lengthens a later real ban.
 - `[traps]`: path prefixes your site never serves, e.g. `/wp-login.php` on a
   non-WordPress site. One request to a trap bans the client for `traps.ban_secs`, unless a
   browser made it for a page or a link previewer fetched it (the signs in

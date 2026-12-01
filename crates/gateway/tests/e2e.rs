@@ -1075,6 +1075,59 @@ async fn repeat_offenders_and_trap_visitors_get_banned() {
     );
 }
 
+/// Live finding A-5: in detect mode a scanner's blocks were logged one by one and the ban
+/// they add up to was neither made nor noted.
+#[tokio::test]
+async fn detect_mode_notes_the_ban_it_would_make_and_bans_no_one() {
+    let dir = std::env::temp_dir().join(format!("pg_gw_wouldban_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("decisions.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let gw = start_gateway(&format!(
+        "mode = \"detect\"\n[bans]\nthreshold = 3\nwindow_secs = 60\nban_secs = 300\n[log]\ndecisions = \"{}\"",
+        log.display()
+    ))
+    .await;
+    let scanner = ("x-forwarded-for", "203.0.113.60");
+    for _ in 0..5 {
+        let r = send(
+            gw.addr,
+            "GET",
+            "/s?q=%3Cscript%3Ealert(1)%3C/script%3E",
+            &[scanner],
+            "",
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "detect mode never interferes");
+    }
+    assert_eq!(
+        send(gw.addr, "GET", "/shop", &[scanner], "").await.status,
+        StatusCode::OK
+    );
+    let list = send(gw.admin, "GET", "/bans", &[], "").await;
+    assert!(!list.body.contains("203.0.113.60"), "{}", list.body);
+    // (the clean request is allowed, so it is not logged)
+    let lines = log_lines(&log, 5).await;
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    let noted: Vec<bool> = lines
+        .iter()
+        .map(|v| {
+            v["pattern_guard"]["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r == "would ban for 300s")
+        })
+        .collect();
+    // the third block; the two after it fall inside the ban it would have made
+    assert_eq!(noted, [false, false, true, false, false], "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|v| v["pattern_guard"]["enforced"] == false)
+    );
+}
+
 #[tokio::test]
 async fn a_trap_a_browser_fetches_for_a_page_is_logged_not_banned() {
     let dir = std::env::temp_dir().join(format!("pg_gw_trap_page_{}", std::process::id()));

@@ -27,6 +27,32 @@ pub const SOURCE: &str = "gateway:ban";
 struct Offender {
     recent: VecDeque<Instant>,
     bans: u32,
+    /// Detect mode: the bans that would have been made, and until when the last of them
+    /// would have lasted. Kept apart from `bans`, so what detect mode saw never lengthens
+    /// a real ban.
+    would_bans: u32,
+    would_until: Option<Instant>,
+}
+
+impl Offender {
+    /// Counts a block at `now`; whether it is the `threshold`-th within the window (the
+    /// count then starts again).
+    fn counts(&mut self, now: Instant, cfg: &BanConfig) -> bool {
+        let window = Duration::from_secs(cfg.window_secs.max(1));
+        while self
+            .recent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > window)
+        {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(now);
+        if (self.recent.len() as u32) < cfg.threshold {
+            return false;
+        }
+        self.recent.clear();
+        true
+    }
 }
 
 /// The ban and trap policy (compiled; rebuilt on reload).
@@ -88,21 +114,11 @@ impl Bans {
         if !self.cfg.enabled {
             return None;
         }
-        let window = Duration::from_secs(self.cfg.window_secs.max(1));
         let mut g = offenders.lock();
         let o = g.get_or_insert_mut(ip, Offender::default);
-        while o
-            .recent
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > window)
-        {
-            o.recent.pop_front();
-        }
-        o.recent.push_back(now);
-        if (o.recent.len() as u32) < self.cfg.threshold {
+        if !o.counts(now, &self.cfg) {
             return None;
         }
-        o.recent.clear();
         let secs = self.duration_for(o.bans, self.cfg.ban_secs);
         o.bans += 1;
         let reason = format!(
@@ -111,6 +127,33 @@ impl Bans {
         );
         drop(g);
         add_ban(intel, ip, secs, reason, now);
+        Some(Duration::from_secs(secs))
+    }
+
+    /// Detect mode: counts a block that would have been enforced, and returns the length
+    /// of the ban it would have triggered. Nothing is banned: no entry reaches the intel
+    /// store or `[crowdsec] push`, so nothing is enforced here or elsewhere, now or after a
+    /// switch to prevent mode. While that ban would have lasted, further blocks count
+    /// towards nothing, as a banned client's requests are refused by the ban itself.
+    pub fn would_ban(&self, offenders: &Offenders, ip: IpAddr) -> Option<Duration> {
+        self.would_ban_at(offenders, ip, Instant::now())
+    }
+
+    fn would_ban_at(&self, offenders: &Offenders, ip: IpAddr, now: Instant) -> Option<Duration> {
+        if !self.cfg.enabled {
+            return None;
+        }
+        let mut g = offenders.lock();
+        let o = g.get_or_insert_mut(ip, Offender::default);
+        if o.would_until.is_some_and(|until| now < until) {
+            return None;
+        }
+        if !o.counts(now, &self.cfg) {
+            return None;
+        }
+        let secs = self.duration_for(o.would_bans, self.cfg.ban_secs);
+        o.would_bans += 1;
+        o.would_until = Some(now + Duration::from_secs(secs));
         Some(Duration::from_secs(secs))
     }
 
@@ -246,6 +289,46 @@ mod tests {
             200,
             "capped"
         );
+    }
+
+    #[test]
+    fn detect_mode_counts_the_bans_it_would_make_and_makes_none() {
+        let b = bans(
+            "[bans]\nthreshold = 3\nwindow_secs = 10\nban_secs = 60\nescalation = 2.0\nmax_ban_secs = 200\n",
+        );
+        let intel = IntelStore::default();
+        let o = Offenders::default();
+        let ip: IpAddr = "203.0.113.8".parse().unwrap();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        assert!(b.would_ban_at(&o, ip, at(0)).is_none());
+        assert!(b.would_ban_at(&o, ip, at(1)).is_none());
+        assert_eq!(b.would_ban_at(&o, ip, at(2)).unwrap().as_secs(), 60);
+        assert!(intel.lookup(ip).is_none(), "nothing is banned");
+        // while it would have lasted, a banned client's requests count towards nothing
+        for s in 3..60 {
+            assert!(b.would_ban_at(&o, ip, at(s)).is_none(), "second {s}");
+        }
+        // after it: the count starts again, and the next would be longer
+        assert!(b.would_ban_at(&o, ip, at(62)).is_none());
+        assert!(b.would_ban_at(&o, ip, at(63)).is_none());
+        assert_eq!(b.would_ban_at(&o, ip, at(64)).unwrap().as_secs(), 120);
+        // switched to prevent mode: the first real ban is a first ban
+        for s in 300..302 {
+            assert!(b.record_block_at(&o, ip, &intel, at(s)).is_none());
+        }
+        assert_eq!(
+            b.record_block_at(&o, ip, &intel, at(302))
+                .unwrap()
+                .as_secs(),
+            60
+        );
+        assert!(intel.lookup(ip).is_some());
+        // disabled: nothing is counted
+        let off = bans("[bans]\nenabled = false\n");
+        for _ in 0..50 {
+            assert!(off.would_ban(&o, "203.0.113.9".parse().unwrap()).is_none());
+        }
     }
 
     #[test]

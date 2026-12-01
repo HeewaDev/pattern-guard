@@ -282,7 +282,8 @@ mask = true                            # mask card numbers, IBANs, e-mails, secr
 
 # ---- Automatic bans for repeat offenders (fail2ban-style). Banned IPs are refused
 # outright; each repeat ban lasts `escalation` times longer. List / lift bans on the
-# admin port: GET /bans, POST /bans/unban?ip=<address>.
+# admin port: GET /bans, POST /bans/unban?ip=<address>. In detect mode nothing is banned:
+# the decision log notes the ban it would make ("would ban for 600s").
 [bans]
 enabled = true
 threshold = 10            # blocks ...

@@ -745,12 +745,17 @@ pub async fn handle(
             .iter()
             .filter(|f| f.score >= c.cfg.waf.block_score)
             .all(|f| f.indicators == ["inspection_limit"]);
-    if enforce && action == Action::Block && layer.counts_towards_bans() && !size_only {
-        if let Some(d) = c
-            .bans
-            .record_block(&state.learned.offenders, ip, &state.learned.intel)
-        {
-            verdict.note(format!("banned for {}s", d.as_secs()));
+    // In detect mode the ban is only noted (live finding A-5): the log then shows which
+    // clients prevent mode would ban, a real user among them, before anything is enforced.
+    if action == Action::Block && layer.counts_towards_bans() && !size_only {
+        if enforce {
+            if let Some(d) =
+                (c.bans).record_block(&state.learned.offenders, ip, &state.learned.intel)
+            {
+                verdict.note(format!("banned for {}s", d.as_secs()));
+            }
+        } else if let Some(d) = c.bans.would_ban(&state.learned.offenders, ip) {
+            verdict.note(format!("would ban for {}s", d.as_secs()));
         }
     }
 
