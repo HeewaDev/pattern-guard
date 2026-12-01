@@ -1,0 +1,18 @@
+# slowhttptest (Apache-2.0, https://github.com/shekyan/slowhttptest), Debian bookworm's
+# package 1.8.2-1+b1 (apt checks it against the signed archive; .deb SHA-256
+# 6bd6302aa9a323b371e2aa7a95e9c8116013a1adc2e22f864438e679622d9ef8), on a pinned base,
+# plus srcbind.so (srcbind.c: spreads connections over many loopback addresses).
+# Built by run.sh: podman build -t localhost/pg-slowhttptest:1.8.2 tools/eval/slowhttp
+# The build stage only needs a C compiler with bookworm's glibc (2.36): the Rust
+# bookworm image has one.
+FROM docker.io/rustlang/rust@sha256:fde54bf75d76e3d6e9fdebf85280c9b11128c9768842f0ed51b0176786ea7d2e AS build
+COPY srcbind.c /src/srcbind.c
+RUN gcc -shared -fPIC -O2 -Wall -Werror -o /src/srcbind.so /src/srcbind.c -ldl
+
+FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends slowhttptest=1.8.2-1+b1 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/srcbind.so /usr/local/lib/srcbind.so
+WORKDIR /out
+ENTRYPOINT ["slowhttptest"]

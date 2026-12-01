@@ -1,0 +1,9 @@
+# Slow-connection runs (run.sh): every key at its default, [limits] included, so the
+# numbers are those of a gateway deployed without tuning. Detect mode, as on the live
+# deployment: the connection-level limits apply in both modes.
+# 127.0.0.3: ports 38080-38099 are also ephemeral ports, and other programs' outgoing
+# connections from 127.0.0.1:380xx would block a listener on 127.0.0.1 for a while.
+listen = "127.0.0.3:38080"
+upstream = "http://127.0.0.3:38090"   # upstream.py
+admin_listen = "127.0.0.3:38081"      # /metrics
+mode = "detect"
