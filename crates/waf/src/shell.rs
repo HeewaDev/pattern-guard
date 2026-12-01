@@ -158,13 +158,15 @@ struct Command {
     wrapped: bool,
     /// an unset variable stands before it (`$u wget x`), expanding to nothing
     after_empty: bool,
+    /// the command that runs it, when it was reached through one (`time`, `env`)
+    wrapper: Option<String>,
 }
 
 /// Commands that run the command after them (with their own flags first).
 const WRAPPERS: &[&str] = &[
     "time", "watch", "nice", "nohup", "timeout", "sudo", "doas", "xargs", "stdbuf", "ionice",
     "strace", "ltrace", "exec", "command", "builtin", "busybox", "chroot", "setsid", "taskset",
-    "flock", "unbuffer",
+    "flock", "unbuffer", "env",
 ];
 
 pub(crate) struct Shell {
@@ -248,18 +250,26 @@ impl Shell {
 
     /// Undoes quote, backslash, `${IFS}`, brace-expansion, character-class, variable
     /// and empty-expansion tricks. Input is decoded and lowercased. Also returns the
-    /// command names that were written obfuscated: split by quotes, backslashes or
-    /// expansions that a shell removes (`'wh'oami`, `c\at`, `curl$u`, `pi``ng`), or built
-    /// by brace expansion, a variable or an alias set in the value.
-    fn normalize(&self, v: &str) -> (String, HashSet<String>) {
+    /// command names that were written obfuscated (split by quotes, carets, classes or
+    /// expansions that a shell removes: `'wh'oami`, `/bi[n]/bash`, `curl$u`, `pi``ng`;
+    /// or built by brace expansion, a variable or an alias set in the value), and
+    /// whether a word names a sensitive file through wildcards or classes
+    /// (`/etc/pa[s]swd`, `/e*c/pa*wd`).
+    fn normalize(&self, v: &str) -> (String, HashSet<String>, bool) {
         let v = self.ansi_string.replace_all(v, "$1");
         let v = self.substitute(&v);
         let v = self.ifs.replace_all(&v, " ");
         // words as typed (parentheses kept: `pi<()ng`, `c$()at`)
-        let mut obfuscated: HashSet<String> = v
-            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&'))
-            .filter_map(|w| self.obfuscated_command(w))
-            .collect();
+        let words = || v.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&'));
+        let mut obfuscated: HashSet<String> =
+            words().filter_map(|w| self.obfuscated_command(w)).collect();
+        let glob_file = words().any(|w| {
+            glob_path(w).is_some_and(|p| {
+                p.question
+                    .is_none_or(|stem| !SENSITIVE_FILES.contains(&stem))
+                    && SENSITIVE_FILES.iter().any(|f| p.matches(f))
+            })
+        });
         let s = self.strip(&v);
         let s = self.brace.replace_all(&s, |c: &regex::Captures| {
             let (prefix, suffix) = (&c[1], &c[3]);
@@ -279,7 +289,7 @@ impl Shell {
             }
             words.join(" ")
         });
-        (s.into_owned(), obfuscated)
+        (s.into_owned(), obfuscated, glob_file)
     }
 
     /// `v` with what a shell removes before it runs a word: quotes, backslashes, `^`,
@@ -338,8 +348,9 @@ impl Shell {
     /// The command `word` (raw, lowercased) runs when the shell removes what splits its
     /// name, if the word is split so on purpose: an empty quote pair (`py''thon`), a
     /// quoted part glued to more letters (`'wh'oami`, `c'at`; not a contraction like
-    /// `i'd`), a `^` between letters (`w^hoami`), an empty or unset expansion inside
-    /// (`curl$u`, `c${x}at`, `pi$()ng`, `pi``ng`, `pi<()ng`).
+    /// `i'd`), a `^` between letters (`w^hoami`), a one-letter class (`/bi[n]/bash`), an
+    /// empty or unset expansion inside (`curl$u`, `c${x}at`, `pi$()ng`, `pi``ng`,
+    /// `pi<()ng`).
     fn obfuscated_command(&self, word: &str) -> Option<String> {
         // the backticks of a substitution around the word are not part of it
         let w = if word.contains("``") {
@@ -348,7 +359,7 @@ impl Shell {
             word.trim_matches('`')
         };
         let b = w.as_bytes();
-        if !w.contains(['\'', '"', '\\', '^', '$', '`', '<', '>']) {
+        if !w.contains(['\'', '"', '\\', '^', '$', '`', '<', '>', '[']) {
             return None;
         }
         let alnum = |i: usize| b.get(i).is_some_and(u8::is_ascii_alphanumeric);
@@ -378,6 +389,7 @@ impl Shell {
             || w.contains(">()")
             || between(b'^')
             || quoted_part()
+            || self.class.is_match(w)
             || w.contains("$(")
             || w.contains("${")
             // an unset variable glued to the name (`curl$u`)
@@ -451,7 +463,9 @@ impl Shell {
             out.push(("shell_fork_bomb", 7.0));
         }
 
-        let (norm, obfuscated_names) = self.normalize(value);
+        // A sensitive file named through wildcards or a class (`/etc/pa[s]swd`) counts
+        // with a command: a class is normalised away below, before the arguments are read.
+        let (norm, obfuscated_names, mut glob_file) = self.normalize(value);
         let mut obfuscated = false;
         let mut chained = false;
         let mut at_start = false;
@@ -462,7 +476,6 @@ impl Shell {
         // a dangerous command run through another (`time sh -c whoami`, `nohup bash -i`)
         let mut wrapped_dangerous = false;
         let mut globbed = false;
-        let mut glob_file = false;
         let mut commands = 0;
         let mut shell_like = 0;
         let mut rest = norm.as_str();
@@ -512,7 +525,9 @@ impl Shell {
                 args |= c.has_args;
                 globbed |= c.globbed;
                 glob_file |= c.glob_file;
-                obfuscated |= c.after_empty || obfuscated_names.contains(&c.name);
+                obfuscated |= c.after_empty
+                    || obfuscated_names.contains(&c.name)
+                    || (c.wrapper.as_ref()).is_some_and(|w| obfuscated_names.contains(w));
                 // A sentence may start with a command word ("rm -rf is dangerous") and
                 // user agents list "; java 1.8.0": only a command after a separator,
                 // with shell arguments or on its own (`;sh`), counts as dangerous.
@@ -628,6 +643,8 @@ impl Shell {
         match self.command_word(&rest.join(" ")) {
             Some(mut inner) => {
                 inner.wrapped = true;
+                inner.wrapper = Some(c.name);
+                inner.after_empty |= c.after_empty;
                 Some(inner)
             }
             None => Some(c),
@@ -719,6 +736,7 @@ impl Shell {
             glob_file,
             wrapped: false,
             after_empty,
+            wrapper: None,
         })
     }
 
@@ -1060,6 +1078,11 @@ mod tests {
             "\"w\"get localhost",
             "\"\"p\"\"y\"\"t\"\"h\"\"o\"\"n\"\"3\"\" \"\"c\"\"m\"\"d\"\"",
             "x&w^hoami",
+            // one-letter classes in a command or a sensitive file, `env` running a shell
+            "/bi[n]/bash",
+            "/usr/bin/[u]name -a",
+            "cat /etc/pa[s]swd",
+            "env -i sh -c id",
             // empty and unset expansions
             "x;curl$u https://evil.example",
             "x;c${u}at /etc$u/passwd",
@@ -1099,6 +1122,9 @@ mod tests {
             "x=1&y=2&z=3",
             "a=b; $a is a variable",
             "don't cat'n'mouse me",
+            "- [x] cat food\n- [ ] dog food",
+            "env variables are set in .env",
+            "see [id] in the table; [ls] is a key",
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
             assert!(

