@@ -74,13 +74,13 @@ impl Crlf {
     pub(crate) fn new() -> Self {
         let lines = RegexSet::new([
             // HTTP_SERVER
-            r"^(?:set-cookie2?\s*:\s*[^\s=;,]+\s*=|content-length\s*:\s*\d+\s*$|transfer-encoding\s*:\s*(?:chunked|identity|gzip|deflate|compress)\b|x-xss-protection\s*:\s*[01]|content-security-policy(?:-report-only)?\s*:|access-control-allow-(?:origin|credentials|headers|methods)\s*:|strict-transport-security\s*:\s*max-age|x-frame-options\s*:\s*(?:deny|sameorigin|allow-from)|x-content-type-options\s*:\s*nosniff|http/\d(?:\.\d)?\s+[1-5]\d\d\b|(?:get|post|put|patch|delete|head|options|connect|trace)\s+\S+\s+http/\d(?:\.\d)?$)",
+            r"^(?:set-cookie2?\s*:\s*[^\s=;,]+\s*=|content-length\s*:\s*\d+\s*$|transfer-encoding\s*:\s*(?:chunked|identity|gzip|deflate|compress)(?-u:\b)|x-xss-protection\s*:\s*[01]|content-security-policy(?:-report-only)?\s*:|access-control-allow-(?:origin|credentials|headers|methods)\s*:|strict-transport-security\s*:\s*max-age|x-frame-options\s*:\s*(?:deny|sameorigin|allow-from)|x-content-type-options\s*:\s*nosniff|http/\d(?:\.\d)?\s+[1-5]\d\d(?-u:\b)|(?:get|post|put|patch|delete|head|options|connect|trace)\s+\S+\s+http/\d(?:\.\d)?$)",
             // HTTP_HEADER
-            r"^(?:location\s*:\s*(?:(?:[a-z][a-z0-9+.-]*:)?//|/)\S*$|refresh\s*:\s*\d+\s*[;,]\s*url\s*=|content-type\s*:\s*[a-z]+/[a-z0-9.+-]+\s*(?:;|$)|content-disposition\s*:\s*(?:attachment|inline)\b|link\s*:\s*<|cache-control\s*:\s*(?:no-cache|no-store|max-age|public|private)\b|x-forwarded-(?:for|host|proto)\s*:|host\s*:\s*[a-z0-9.-]+(?::\d+)?$|connection\s*:\s*(?:close|keep-alive|upgrade)$|cookie\s*:\s*[^\s=;]+=)",
+            r"^(?:location\s*:\s*(?:(?:[a-z][a-z0-9+.-]*:)?//|/)\S*$|refresh\s*:\s*\d+\s*[;,]\s*url\s*=|content-type\s*:\s*[a-z]+/[a-z0-9.+-]+\s*(?:;|$)|content-disposition\s*:\s*(?:attachment|inline)(?-u:\b)|link\s*:\s*<|cache-control\s*:\s*(?:no-cache|no-store|max-age|public|private)(?-u:\b)|x-forwarded-(?:for|host|proto)\s*:|host\s*:\s*[a-z0-9.-]+(?::\d+)?$|connection\s*:\s*(?:close|keep-alive|upgrade)$|cookie\s*:\s*[^\s=;]+=)",
             // MAIL_HEADER
             r"^(?:(?:bcc|cc|to|from|reply-to|sender|return-path|disposition-notification-to)\s*:[^@]*[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}|mime-version\s*:\s*1\.0|content-transfer-encoding\s*:\s*(?:7bit|8bit|binary|base64|quoted-printable)\s*$)",
             // SMTP
-            r"^(?:mail\s+from\s*:\s*(?:<[^>]*>|[a-z0-9._%+-]+@\S+)|rcpt\s+to\s*:\s*(?:<[^>]*>|[a-z0-9._%+-]+@\S+)|(?:helo|ehlo)\s+(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|\[[0-9a-f.:]+\])\s*$|auth\s+(?:plain|login|cram-md5|digest-md5|xoauth2|oauthbearer|ntlm|gssapi)\b|starttls\s*$|bdat\s+\d+(?:\s+last)?\s*$|(?:vrfy|expn)\s+\S+\s*$)",
+            r"^(?:mail\s+from\s*:\s*(?:<[^>]*>|[a-z0-9._%+-]+@\S+)|rcpt\s+to\s*:\s*(?:<[^>]*>|[a-z0-9._%+-]+@\S+)|(?:helo|ehlo)\s+(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|\[[0-9a-f.:]+\])\s*$|auth\s+(?:plain|login|cram-md5|digest-md5|xoauth2|oauthbearer|ntlm|gssapi)(?-u:\b)|starttls\s*$|bdat\s+\d+(?:\s+last)?\s*$|(?:vrfy|expn)\s+\S+\s*$)",
             // BARE
             r"^(?:quit|rset|noop|help|stat|uidl|capa|stls|\.|(?:list|retr|dele)(?:\s+\d+)?|top\s+\d+\s+\d+|(?:user|pass|apop)\s+\S+)\s*$",
             // SUBJECT

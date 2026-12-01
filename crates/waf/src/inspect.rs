@@ -18,6 +18,7 @@ use crate::decode::{
 use crate::exclusion::Exclusion;
 use crate::indicators::AttackClass::{self, *};
 use crate::indicators::indicators;
+use crate::ldap::Ldap;
 use crate::lexicon::Lexicons;
 use crate::multipart;
 use crate::shell::Shell;
@@ -285,6 +286,7 @@ pub struct Inspector {
     sql: Sql,
     ssrf: Ssrf,
     crlf: Crlf,
+    ldap: Ldap,
     /// Findings below this score are dropped.
     pub min_score: f64,
     /// Longest value inspected, in bytes as received (invalid UTF-8 or UTF-16 that
@@ -347,6 +349,7 @@ impl Inspector {
             sql: Sql::new(),
             ssrf: Ssrf::new(),
             crlf: Crlf::new(),
+            ldap: Ldap::new(),
             comments: Regex::new(r"(?s)/\*.*?\*/").unwrap(),
             // a language tag alone in a User-Agent comment: `(Linux; U; Android 4.4.2; id; …)`
             // (never after `$`: `$(id)` is command substitution)
@@ -666,6 +669,15 @@ impl Inspector {
             for (v, base64) in std::iter::once((kept_case.as_str(), false)).chain(decodings) {
                 for (class, name, w) in self.crlf.scan(location, v, base64) {
                     add(class, name, w);
+                }
+            }
+            // LDAP filter syntax, also in base64 decodings (not in headers: a user agent
+            // is parentheses, and no header value is put into a directory search)
+            if !location.starts_with("header:") {
+                for v in std::iter::once(&decoded).chain(&variants[n_plain..]) {
+                    for (name, w) in self.ldap.scan(v) {
+                        add(LdapInjection, name, w);
+                    }
                 }
             }
             // URLs and host names: SSRF targets and remote file inclusion.
@@ -1971,6 +1983,38 @@ mod tests {
             found.is_some_and(|(c, s)| c == "crlf_injection" && s >= 7.0),
             "{found:?}"
         );
+    }
+
+    /// LDAP filter injection in parameters, cookies, JSON and base64; a valid filter as an
+    /// admin console's setting and user agents full of parentheses are not blocked.
+    #[test]
+    fn ldap_injection_through_a_request() {
+        let w = Inspector::new();
+        let max = |path: &str, headers: &[(String, String)], body: &[u8]| {
+            let r = w.inspect(&HttpRequest {
+                path_and_query: path,
+                headers,
+                content_type: Some("application/json"),
+                body,
+            });
+            r.top().map(|f| (f.class, f.score))
+        };
+        let ldap = |found: Option<(AttackClass, f64)>| {
+            found.is_some_and(|(c, s)| c == LdapInjection && s >= 7.0)
+        };
+        assert!(ldap(max("/login?user=admin)(%7C(uid%3D*", &[], b"")));
+        // base64 of "*(|(objectclass=*))"
+        assert!(ldap(max("/q?f=Kih8KG9iamVjdGNsYXNzPSopKQ", &[], b"")));
+        assert!(ldap(max("/login", &[], br#"{"user": "*)(objectClass=*"}"#)));
+        let cookie = vec![("Cookie".to_string(), "sid=x)(uid=*".to_string())];
+        assert!(ldap(max("/", &cookie, b"")));
+        let setting = br#"{"usersFilter": "(&(objectCategory=person)(memberOf:1.2.840.113556.1.4.1941:=cn=staff,dc=example,dc=com))"}"#;
+        assert!(max("/admin/ldap", &[], setting).is_none_or(|(_, s)| s < 7.0));
+        let ua = vec![(
+            "User-Agent".to_string(),
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8)(x=1) AppleWebKit/537.36".to_string(),
+        )];
+        assert!(max("/", &ua, b"").is_none());
     }
 
     #[test]

@@ -27,11 +27,13 @@ pub enum AttackClass {
     /// A line break followed by SMTP, IMAP or POP3 commands, or by mail headers
     /// (`crlf.rs`).
     MailInjection,
+    /// LDAP search-filter syntax that closes or rewrites a filter (`ldap.rs`).
+    LdapInjection,
 }
 
 impl AttackClass {
     /// Every class.
-    pub const ALL: [AttackClass; 19] = [
+    pub const ALL: [AttackClass; 20] = [
         AttackClass::SqlInjection,
         AttackClass::CrossSiteScripting,
         AttackClass::PathTraversal,
@@ -51,6 +53,7 @@ impl AttackClass {
         AttackClass::ProtocolViolation,
         AttackClass::CrlfInjection,
         AttackClass::MailInjection,
+        AttackClass::LdapInjection,
     ];
 
     /// The class named `name` ([`as_str`](Self::as_str)).
@@ -79,6 +82,7 @@ impl AttackClass {
             AttackClass::ProtocolViolation => "protocol_violation",
             AttackClass::CrlfInjection => "crlf_injection",
             AttackClass::MailInjection => "mail_injection",
+            AttackClass::LdapInjection => "ldap_injection",
         }
     }
 }

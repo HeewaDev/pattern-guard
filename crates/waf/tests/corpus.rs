@@ -121,6 +121,10 @@ const ATTACKS: &[(&str, &str)] = &[
     ("mail", "%0D%0ARCPT%20TO:%3Cvictim@example.com%3E"),
     ("mail", "INBOX\r\nA2 FETCH 1:* (BODY[])"),
     ("mail", "victim@example.com\nBcc: list@example.net"),
+    // LDAP filter injection
+    ("ldap", "*)(uid=*))(|(uid=*"),
+    ("ldap", "admin)(%7C(password%3D*"),
+    ("ldap", "(&(uid=admin)(!(&(1=0)(userPassword=q))))"),
 ];
 
 const BENIGN: &[&str] = &[
@@ -197,6 +201,11 @@ const BENIGN: &[&str] = &[
     "Event: summer party\nLocation: Main hall\nData: see the list",
     "The response was:\nHTTP/1.1 302 Found\nLocation: /login",
     "STOP\nQUIT\nHELP",
+    // parentheses, operators and LDAP filters in text and settings
+    "(see note) & more*",
+    "Use the filter (&(objectClass=user)(sAMAccountName=jdoe)) to find a user.",
+    "(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))",
+    "if (!(a == b)) { return; }",
 ];
 
 #[test]

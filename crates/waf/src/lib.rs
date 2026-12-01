@@ -16,6 +16,7 @@ mod decode;
 mod exclusion;
 mod indicators;
 mod inspect;
+mod ldap;
 mod lexicon;
 mod multipart;
 mod shell;
