@@ -48,9 +48,9 @@ about false negatives. The WAF saw no payload attack, only path probes.
 | A-2 | 1 | A mobile-app user's first two requests (answered 200) would have been blocked and delayed | behaviour: `shared_evidence_only`, `client_new_actor_share`, `actor_fail_ratio`, `client_fail_ratio` | Reproduced (0.958 and 0.773; live 0.956 and 0.77, same reasons and order). The first hypothesis (many installs share one user agent) was wrong. The condition: the address's only earlier request failed (one 401 or 404) and the app's user agent had almost no other traffic for about 10 minutes. One failure out of one answer makes `actor_fail_ratio` 0.40 (+2.93) and the sparse pool makes `client_new_actor_share` 0.5 (+4.72). With 30 other app sessions in the window the same user scores 0.30 and is allowed. Which request failed live is unknown | fixed in the engine (`adaptive.evidence_half`): the same history now scores 0.442 and 0.185, forwarded. Deployed 2026-11-30 22:09 UTC. Closes after 7 clean live days |
 | A-3 | 2 | The fallback for uncertain behaviour is a proof-of-work challenge, which neither a mobile app nor a server can solve. With the challenge enabled, A-1 and A-2 would still fail | design | The engine has one idea of a legitimate client: a browser | fixed: `[clients]` declares each route's clients (browser, app, server), and an engine that is only unsure never blocks. Deployed 2026-11-30 22:09 UTC with every route `app` and the webhook routes `server`. Closes after 7 clean live days |
 | A-4 | 2 | False negatives can't be measured on this deployment | observability | `log.include_allowed` was off | turned on 2026-11-30 20:44 UTC; closes at the first review that reads allowed lines |
-| A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | fixed in the gateway, not deployed: the block that reaches `bans.threshold` is logged with `would ban for <n>s`, and nothing is banned. Tested by us only (a regression test replays repeated blocks in detect mode). Closes after it is deployed and a live scan shows the note |
+| A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | fixed in the gateway: the block that reaches `bans.threshold` is logged with `would ban for <n>s`, and nothing is banned. Tested by us only (a regression test replays repeated blocks in detect mode). Deployed 2026-12-02 00:06 UTC. Closes when a live scan shows the note |
 | A-6 | 1 | A supplier's webhook carries its secret as a path segment (that supplier does not sign its deliveries), and the decision log wrote it in clear: 3 lines in the first day. Turning on `log.include_allowed` would have written it on every delivery | log masking | `mask_url` masked a token only in the segment right after a credential word (`/webhooks/<token>`); here a provider name sits between (`/webhooks/<provider>/<token>`) | fixed (`b3c537c`): past `/webhooks/` or `/hooks/` a token is masked wherever it sits. Deployed 2026-11-30 22:09 UTC; a made-up secret sent afterwards was logged masked. The old lines were rewritten with the segment removed on 2026-12-01. Closes after 7 clean live days |
-| A-7 | 2 | The gateway's container runs with an open-file limit of 1 024 (15 in use when read, 2026-12-01). A proxied request takes two descriptors, so about 500 requests or held connections at once exhaust it; in the slowhttptest runs a gateway at that limit refused new clients for about a minute a wave under slow read | deployment (container defaults) | Docker's default soft limit; the compose file we shipped did not set `ulimits: nofile`, and the gateway said nothing at start. On this deployment a reverse proxy sits in front and holds the client connections, so the gateway sees only its pooled ones: low exposure today | fixed in the repository, not deployed: the shipped compose file sets 65 536 and the gateway warns at start below 4 096. The deployment's own compose file needs the same line (owner's deploy). Closes when the running container shows the higher limit |
+| A-7 | 2 | The gateway's container runs with an open-file limit of 1 024 (15 in use when read, 2026-12-01). A proxied request takes two descriptors, so about 500 requests or held connections at once exhaust it; in the slowhttptest runs a gateway at that limit refused new clients for about a minute a wave under slow read | deployment (container defaults) | Docker's default soft limit; the compose file we shipped did not set `ulimits: nofile`, and the gateway said nothing at start. On this deployment a reverse proxy sits in front and holds the client connections, so the gateway sees only its pooled ones: low exposure today | fixed: the shipped compose file sets 65 536 and the gateway warns at start below 4 096. Deployed 2026-12-02 00:06 UTC with the same line in the deployment's compose file: the running container reads 65 536 and starts without the warning. Closed by that reading (a setting, not a decision on traffic) |
 
 ### What the reproduction shows
 
@@ -112,3 +112,27 @@ login that does not exist). None wrong. No 502, 503 or 504 in the decision log i
 The gateway's own refusals never reach the decision log; its counters since the upgrade
 (read 2026-12-01): 0 bodies too large (413), 0 body timeouts, 0 over the body budget, 0 over
 the in-flight limit, 0 upstream errors.
+
+### Upgrade to `3c4b304` (2026-12-02 00:06 UTC)
+
+Still detect mode, the same configuration file. The build brings the fixes for A-5 and A-7,
+the header fix below, the write timeout, the counters for refusals before inspection and
+four more WAF classes. The behavioural engine's code is the one deployed on 2026-11-30, so
+the clean days of A-1 to A-3 and A-6 run on.
+
+| | |
+|---|---|
+| API health through the swap, twice a second | 116 of 116 answers 200 (slowest 5.5 s) |
+| Learned state | restored: 52 actors, 37 API routes |
+| Open-file limit in the container | 65 536 (1 024 before) |
+| A made-up webhook secret and a made-up delivery token, sent afterwards | both logged masked; neither value is in the decision log or the reverse proxy's log |
+| Counters a minute later | 0 upstream errors, 0 refusals of any kind |
+| Reverse proxy's last 400 access lines | no 5xx |
+
+**A missed-attack class, found by an outside test suite and not by live traffic:** until
+this build, a request header holding one byte outside visible ASCII was left out of WAF
+inspection altogether (see [BENCHMARKS.md](BENCHMARKS.md), go-ftw). The deployment ran
+with it from 2026-11-29 to this upgrade, in detect mode, so nothing depended on it; the
+decision logs of that time can't say whether anyone used it, because such a header left no
+finding. Checked on live after the upgrade: an XSS cookie followed by a non-ASCII byte is
+logged as a would-be WAF block at `cookie:a`.
