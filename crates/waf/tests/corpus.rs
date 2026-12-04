@@ -51,6 +51,7 @@ const ATTACKS: &[(&str, &str)] = &[
     ("xss", "<svg/onload=alert`1`>"),
     ("xss", "\\u003cscript\\u003ealert(1)\\u003c/script\\u003e"),
     ("xss", "'-alert(1)-'"),
+    ("xss", "javascript:void(0);alert(document.cookie)"),
     // path traversal
     ("traversal", "../../../../etc/passwd"),
     ("traversal", "..%2f..%2f..%2fetc%2fpasswd"),
@@ -224,6 +225,9 @@ const BENIGN: &[&str] = &[
     "do { i++; } while (i < 10);",
     // scanner names and callback services mentioned, not used
     "run ./interact.sh, then read the sqlmap and nmap docs at abc.oast.fun",
+    // a link that runs nothing, as analytics record the clicked link
+    "javascript:void(0);",
+    "pid=home&oid=javascript:void(0)&oidt=2&ot=A",
 ];
 
 #[test]
