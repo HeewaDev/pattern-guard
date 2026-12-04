@@ -608,6 +608,11 @@ impl Inspector {
                 if name == "js_uri_call" && inert_script_uris(v) {
                     continue;
                 }
+                // `query q($where: Filter) { items(where: $where) }`: a GraphQL variable
+                // that happens to be called `where`, not Mongo's `$where` key
+                if name == "mongo_where" && graphql_where_variables(v) {
+                    continue;
+                }
                 add(class, name, w);
                 // a header never holds shell command substitution legitimately
                 // (Shellshock-era payloads in User-Agent, Referer, X-Forwarded-For)
@@ -1557,6 +1562,81 @@ fn void_literal_then_nothing(script: &str) -> bool {
     name > 0 && param[name..].starts_with('=') && !param[name + 1..].starts_with(['=', '>'])
 }
 
+/// Whether `v` (decoded, lower-cased) is a GraphQL operation in which every `$where` is a
+/// variable: declared with a type in the operation's variable list
+/// (`query offers($id: ID!, $where: OfferFilter) {`) or passed as an argument after it
+/// (`offers(where: $where)`). Mongo's `$where` is an object key with JavaScript after it
+/// (`{"$where": "…"}`, `{$where: function…}`, `x[$where]=`), which neither of those is.
+fn graphql_where_variables(v: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let t = v.trim_start();
+    let Some(rest) = ["query", "mutation", "subscription"]
+        .iter()
+        .find_map(|k| t.strip_prefix(k))
+        .filter(|r| r.starts_with(|c: char| c.is_whitespace() || c == '('))
+    else {
+        return false;
+    };
+    // the variable list: `(` after the operation's name, up to the first `)`
+    let Some(open) = rest.find('(') else {
+        return false;
+    };
+    if !rest[..open].trim().chars().all(word) {
+        return false;
+    }
+    let list_start = v.len() - rest.len() + open;
+    let Some(list_end) = v[list_start..].find(')').map(|n| list_start + n) else {
+        return false;
+    };
+    let mut variable = false;
+    for (i, _) in v.match_indices("$where") {
+        let after = &v[i + "$where".len()..];
+        if after.starts_with(word) {
+            continue; // another name (`$whereabouts`)
+        }
+        let before = v[..i].trim_end();
+        let declared =
+            i < list_end && before.ends_with(['(', ',', '!', ']']) && graphql_type_then_end(after);
+        let passed = i > list_end
+            && before.ends_with(':')
+            && after.trim_start().starts_with([',', ')', '}']);
+        if !declared && !passed {
+            return false;
+        }
+        variable = true;
+    }
+    variable
+}
+
+/// `: Type`, `: [Type!]!` and what may follow a variable's type: `,` `)`, a default value
+/// (`=`), a directive (`@`) or the next variable (`$`).
+fn graphql_type_then_end(s: &str) -> bool {
+    let Some(t) = s.trim_start().strip_prefix(':') else {
+        return false;
+    };
+    let mut t = t.trim_start();
+    let mut lists = 0;
+    while let Some(r) = t.strip_prefix('[') {
+        lists += 1;
+        t = r.trim_start();
+    }
+    if !t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        return false;
+    }
+    t = t
+        .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        .trim_start();
+    t = t.strip_prefix('!').unwrap_or(t).trim_start();
+    for _ in 0..lists {
+        let Some(r) = t.strip_prefix(']') else {
+            return false;
+        };
+        t = r.trim_start();
+        t = t.strip_prefix('!').unwrap_or(t).trim_start();
+    }
+    t.starts_with([',', ')', '=', '@', '$'])
+}
+
 fn floor_char(s: &str, mut i: usize) -> usize {
     while !s.is_char_boundary(i) {
         i -= 1;
@@ -1991,6 +2071,56 @@ mod tests {
             w.inspect_value("path", "/javascript-manual/document.cookie", false)
                 .is_none_or(|f| f.score < 7.0)
         );
+    }
+
+    /// A GraphQL variable called `$where` is not Mongo's `$where`; the operator as a key,
+    /// also next to such a document or inside one of its strings, still blocks.
+    #[test]
+    fn graphql_where_variables_are_not_mongo_where() {
+        let w = Inspector::new();
+        let run = |body: &str| {
+            w.inspect(&HttpRequest {
+                path_and_query: "/graphql?operationName=MemberOffers",
+                headers: &[],
+                content_type: Some("application/json"),
+                body: body.as_bytes(),
+            })
+            .max_score()
+        };
+        // a made-up operation of the recorded shape
+        let query = "query MemberOffers($memberId: MemberId!, $where: MemberOffersInput) {\n  member(memberId: $memberId) {\n    id\n    offers(where: $where) {\n      ...OfferFields\n      __typename\n    }\n  }\n}";
+        for q in [
+            query.to_string(),
+            query.replace("MemberOffersInput", "MemberOffersInput!"),
+            query.replace("$where: MemberOffersInput", "$where: OfferFilter = {}"),
+            "query Rewards($where: RewardsInput) { rewards(where: $where) { id } }".to_string(),
+        ] {
+            let body = serde_json::json!({
+                "operationName": "MemberOffers",
+                "variables": {"memberId": "m-1", "where": {"status": "ACTIVE"}},
+                "query": q,
+            });
+            assert!(run(&body.to_string()) < 7.0, "{q}");
+        }
+        for body in [
+            // the operator in the variables, in a string of the document, after it
+            serde_json::json!({"query": query, "variables": {"where": {"$where": "sleep(5000)"}}}),
+            serde_json::json!({"query": "query { users(filter: \"{\\\"$where\\\": \\\"sleep(100)\\\"}\") { id } }"}),
+            serde_json::json!({"query": format!("{query} {{$where: function() {{ return true }}}}")}),
+            serde_json::json!({"query": "query q($where: X) { a(where: $where) } , $where: sleep(5000)"}),
+            serde_json::json!({"filter": "', $where: '1 == 1"}),
+        ] {
+            assert!(run(&body.to_string()) >= 7.0, "{body}");
+        }
+        assert!(graphql_where_variables(&query.to_lowercase()));
+        for v in [
+            "{$where: function() { return true }}",
+            "query q { a(where: \"$where\") }",
+            "query q($where: sleep(5000)) { a }",
+            "query q($a: Int) { b(c: [$where]) }",
+        ] {
+            assert!(!graphql_where_variables(v), "{v}");
+        }
     }
 
     /// `javascript:void(0)` runs nothing: analytics record it as the clicked link (an
