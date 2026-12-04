@@ -61,6 +61,26 @@ fn json_has_key_operator_needs_json_on_its_left() {
     assert!(s < BLOCK, "{sensor:?} scored {s}");
 }
 
+/// A number broken out of a numeric context needs a condition after `or` / `||`:
+/// arithmetic between the fields of a pipe-delimited cookie is none.
+#[test]
+fn numeric_breakout_needs_a_condition_after_or() {
+    let w = Inspector::new();
+    for attack in [
+        "1 or 1=1",
+        "1||1=1",
+        "-1 or 2>1",
+        "1 || x<>0",
+        "1 or sleep(5)",
+    ] {
+        let s = score(&w, "query:id", attack);
+        assert!(s >= BLOCK, "{attack:?} scored {s}");
+    }
+    let seed = "-1234567890123456789||2024-10|1834-56|2034-12|1999-07";
+    let s = score(&w, "cookie:seed", seed);
+    assert!(s < BLOCK, "{seed:?} scored {s}");
+}
+
 /// GraphQL queries, delimited lists, beacons and stack traces.
 #[test]
 fn shell_lookalikes_stay_below_block() {

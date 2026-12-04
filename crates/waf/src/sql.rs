@@ -384,7 +384,10 @@ enum Tok {
     /// unknown word followed by `(`
     Call,
     Var,
+    /// an arithmetic, bitwise or other operator (`-`, `|`, `::`)
     Op,
+    /// a comparison: `=` `<` `>` `<=` `>=` `<>` `!=` `<=>`
+    Cmp,
     /// a PostgreSQL / MySQL JSON operator: `?|` `?&` `@>` `<@` `@?` `@@` `#>` `#>>` `#-`,
     /// and `->` `->>` before a string or a number
     JsonOp,
@@ -563,7 +566,7 @@ impl Sql {
         let syntax = toks.iter().any(|t| {
             matches!(
                 t,
-                Tok::LParen | Tok::Op | Tok::Str | Tok::Var | Tok::Semi | Tok::Comment
+                Tok::LParen | Tok::Op | Tok::Cmp | Tok::Str | Tok::Var | Tok::Semi | Tok::Comment
             )
         });
         anchor && syntax && !prose(toks)
@@ -724,6 +727,11 @@ impl Sql {
                         Tok::Other
                     } else if json_arrow || matches!(op, "?|" | "?&" | "<@") {
                         Tok::JsonOp
+                    } else if matches!(
+                        op,
+                        "=" | "==" | "<" | ">" | "<=" | ">=" | "<>" | "!=" | "<=>" | "!<" | "!>"
+                    ) {
+                        Tok::Cmp
                     } else {
                         Tok::Op
                     });
@@ -861,14 +869,20 @@ fn breaks_out(t: &[Tok], quote: Quote) -> bool {
         // ' or 1=1 · ' and sleep(5) · ' or true-- · ' || 'a'='a
         [Tok::Logic, a, rest @ ..] if is_operand(*a) => match rest.first() {
             None => matches!(a, Tok::Num | Tok::Var | Tok::Func | Tok::DangerousFunc),
-            Some(Tok::Op | Tok::JsonOp | Tok::Comment | Tok::Semi | Tok::Keyword | Tok::RParen) => {
-                true
-            }
+            Some(
+                Tok::Op
+                | Tok::Cmp
+                | Tok::JsonOp
+                | Tok::Comment
+                | Tok::Semi
+                | Tok::Keyword
+                | Tok::RParen,
+            ) => true,
             Some(Tok::LParen) => matches!(a, Tok::Func | Tok::DangerousFunc),
             _ => matches!(a, Tok::Func | Tok::DangerousFunc | Tok::LParen),
         },
         // ' = 1 or ' · '+sleep(5)+' · '||(select
-        [Tok::Op, a, ..] if is_operand(*a) => matches!(
+        [Tok::Op | Tok::Cmp, a, ..] if is_operand(*a) => matches!(
             a,
             Tok::Func | Tok::DangerousFunc | Tok::LParen | Tok::Num | Tok::Var
         ),
@@ -878,7 +892,7 @@ fn breaks_out(t: &[Tok], quote: Quote) -> bool {
         [Tok::Semi, Tok::Statement, ..] => true,
         [
             Tok::Statement,
-            Tok::Statement | Tok::Keyword | Tok::Num | Tok::Op,
+            Tok::Statement | Tok::Keyword | Tok::Num | Tok::Op | Tok::Cmp,
             ..,
         ] => true,
         [Tok::Keyword, Tok::Keyword, Tok::Num, ..] => true, // order by 1
@@ -909,7 +923,7 @@ fn ends_query(t: &[Tok], quote: Quote) -> bool {
     match first {
         // the closed string is the left operand: `'|email`, `'is not null`, `'collate x`
         Tok::JsonOp => true,
-        Tok::Op | Tok::Keyword | Tok::Statement => quote.glued || quote.first,
+        Tok::Op | Tok::Cmp | Tok::Keyword | Tok::Statement => quote.glued || quote.first,
         // `'not like id`: `not` in front of an operator, on the closed string
         Tok::Logic if body.get(1) == Some(&Tok::Keyword) && (quote.glued || quote.first) => true,
         // `' or email notnull`: a comparison or test after the logic operator
@@ -917,7 +931,7 @@ fn ends_query(t: &[Tok], quote: Quote) -> bool {
             matches!(
                 w[0],
                 Tok::Word | Tok::Num | Tok::Str | Tok::Var | Tok::RParen
-            ) && matches!(w[1], Tok::Op | Tok::JsonOp | Tok::Keyword)
+            ) && matches!(w[1], Tok::Op | Tok::Cmp | Tok::JsonOp | Tok::Keyword)
         }),
         _ => false,
     }
@@ -961,7 +975,9 @@ fn numeric_breakout(t: &[Tok]) -> Option<f64> {
             }
             match x {
                 [Tok::Func | Tok::DangerousFunc, ..] => Some(7.0),
-                [a, Tok::Op | Tok::JsonOp, b, ..] if is_operand(*a) && is_operand(*b) => Some(7.0),
+                // a condition: `1 or 1=1`, `1||x>0`. Arithmetic after `||` is no
+                // condition (`-1||2024-10|…`, the fields of a delimited cookie).
+                [a, Tok::Cmp | Tok::JsonOp, b, ..] if is_operand(*a) && is_operand(*b) => Some(7.0),
                 [a, Tok::Comment] if is_operand(*a) => Some(5.0),
                 [Tok::Keyword, ..] => Some(4.0), // 1 or true
                 _ => None,
@@ -969,7 +985,7 @@ fn numeric_breakout(t: &[Tok]) -> Option<f64> {
         }
         [
             Tok::Statement,
-            Tok::Statement | Tok::Keyword | Tok::Num | Tok::Op,
+            Tok::Statement | Tok::Keyword | Tok::Num | Tok::Op | Tok::Cmp,
             ..,
         ] => Some(7.0),
         [Tok::Semi, Tok::Statement, ..] => Some(7.0),
