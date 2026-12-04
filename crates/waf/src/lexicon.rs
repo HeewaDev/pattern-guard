@@ -1,7 +1,7 @@
 //! Large phrase lists from the OWASP Core Rule Set (Apache-2.0, see `data/crs/README.md`),
 //! matched case-insensitively with Aho-Corasick and scored as WAF indicators.
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Input, MatchKind};
 
 use crate::indicators::AttackClass;
 
@@ -131,6 +131,12 @@ impl Lexicons {
             if !applies {
                 continue;
             }
+            if l.name == "restricted_file" {
+                if restricted_in_path(&l.ac, value) {
+                    out.push((l.class, l.name, l.weight));
+                }
+                continue;
+            }
             // a call with PHP's argument syntax: a string, variable or number, or empty
             // parentheses followed by more code (`f()[0]`, `f();`); not prose ("use f() to")
             let mut with_args = false;
@@ -164,6 +170,29 @@ impl Lexicons {
         }
         out
     }
+}
+
+/// Whether `path` (decoded, lower-cased) names a file of the restricted-files list, not
+/// a longer name that ends like one. A phrase that starts with a letter or digit
+/// (`config.json`, `wp-config.`) must start a name: after `/`, `\`, `.` or another
+/// separator, not glued to the letters, digits, `-` or `_` of a longer name
+/// (`/runtime-config.json`, `/playerconfig.json`, `/embeddedserviceconfig.jsonp` are
+/// other files). The end is left as the list has it: `.sql.z` is meant to cover
+/// `.sql.zip`. Phrases that start with `/` or `.` (`/.git/`, `.htaccess` also in
+/// `old.htaccess`) match anywhere, as before. Every occurrence is tried, also ones that
+/// overlap a rejected one.
+fn restricted_in_path(ac: &AhoCorasick, path: &str) -> bool {
+    let b = path.as_bytes();
+    let glued = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    let mut from = 0;
+    while let Some(m) = ac.find(Input::new(path).range(from..)) {
+        let start = m.start();
+        if !b[start].is_ascii_alphanumeric() || start == 0 || !glued(b[start - 1]) {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
 }
 
 /// `s` after leading whitespace and `/*…*/` comments.
@@ -222,6 +251,46 @@ mod tests {
         );
         assert!(names(&l, "body:cmd", "; /bin/bash -c id").contains(&"unix_shell"));
         assert!(names(&l, "body:x", "java.lang.Runtime").contains(&"java_class"));
+    }
+
+    /// A restricted file named in a path, also with a backup suffix or path parameters;
+    /// not a longer name that ends like one (served files of the recorded shapes: SDK and
+    /// widget configs, a JSONP endpoint).
+    #[test]
+    fn restricted_files_are_whole_names_in_a_path() {
+        let l = Lexicons::new();
+        for p in [
+            "/.git/config",
+            "/config.json",
+            "/app/config/config.json",
+            "/config.json.bak",
+            "/config.json~",
+            "/config.json;jsessionid=x",
+            "/x/..;/config.json",
+            "/c:\\inetpub\\config.json",
+            "/wp-config.php",
+            "/blog/wp-config.php.save",
+            "/wp-config-sample.php",
+            "/package.json",
+            "/static/package.json",
+            "/old.htaccess",
+            "/proc/12345/environ",
+            "/get/sys/class",
+            "/backup.sql.zip",
+        ] {
+            assert!(names(&l, "path", p).contains(&"restricted_file"), "{p}");
+        }
+        for p in [
+            "/chat/rest/embeddedservice/embeddedserviceconfig.jsonp",
+            "/lt-address/shipping/queryformconfig.jsonp",
+            "/web-sdk/config/runtime-config.json",
+            "/content/dam/login/auth-config.json",
+            "/config/playerconfig.json",
+            "/scripts/onetagdefaultconfig.json",
+            "/static/old_config.php",
+        ] {
+            assert!(!names(&l, "path", p).contains(&"restricted_file"), "{p}");
+        }
     }
 
     #[test]
