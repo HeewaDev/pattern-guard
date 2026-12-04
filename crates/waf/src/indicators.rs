@@ -133,8 +133,12 @@ pub(crate) fn indicators() -> Vec<Indicator> {
         pattern: Cow::Borrowed(pattern),
         paranoia: 2,
     };
-    let cmd_chain =
-        format!(r"([;&|\n]|\$\()\s*{CMDS}(\s*$|\s*[;&|`)]|\s+[-/]|\s+(https?|ftp)://|\s+\$)");
+    // A bare command piped on (`|cat|`) only into another command (`|id|base64`) or the
+    // application's own text (`a|id|` at the value's end): the fields of a delimited
+    // list (`brand|cat|facet`) are piped into nothing that runs.
+    let cmd_chain = format!(
+        r#"([;&|\n]|\$\()\s*{CMDS}(\s*$|\s*[;&`)]|\s*\|\||\s*\|\s*({CMDS}\b|['"]?\s*$)|\s+[-/]|\s+(https?|ftp)://|\s+\$)"#
+    );
     let backtick_args = format!(r"`\s*{CMDS}\s+[^`]+`");
     let backtick_bare = format!(r"`\s*{CMDS}\s*`");
     // glued to the argument before it, as a shell reads it (`127.0.0.1`id``): Markdown
