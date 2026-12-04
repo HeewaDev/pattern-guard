@@ -709,7 +709,7 @@ impl Inspector {
                 let param = location
                     .split_once(':')
                     .map(|(_, n)| n.rsplit('.').next().unwrap_or(n));
-                for (name, w) in self.ssrf.scan(&decoded, param) {
+                for (name, w) in self.ssrf.scan(&decoded, param, strict) {
                     let class = if name.starts_with("rfi_") {
                         RemoteFileInclusion
                     } else {

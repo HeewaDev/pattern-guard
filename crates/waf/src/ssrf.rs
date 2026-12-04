@@ -70,8 +70,13 @@ impl Ssrf {
     }
 
     /// Indicators for one decoded, lowercased value. `param` is the parameter name
-    /// when known.
-    pub(crate) fn scan(&self, value: &str, param: Option<&str>) -> Vec<(&'static str, f64)> {
+    /// when known; `strict`: paranoia level 2 or more.
+    pub(crate) fn scan(
+        &self,
+        value: &str,
+        param: Option<&str>,
+        strict: bool,
+    ) -> Vec<(&'static str, f64)> {
         let mut out = Vec::new();
         let mut push = |name: &'static str, w: f64| {
             if !out.iter().any(|(n, _)| *n == name) {
@@ -153,7 +158,16 @@ impl Ssrf {
                     .all(|c| c.is_ascii_hexdigit() || c == '.' || c == 'x');
                 let has_tail = c.get(2).is_some() || c.get(3).is_some();
                 if has_tail && (plain_ip || !numeric) {
-                    self.classify_host(host, false, true, &mut push);
+                    // An address and a port alone (`10.1.2.3:443`: no scheme, no path) is how
+                    // browsers report where a connection went (Network Error Logging and
+                    // Domain Reliability `server_ip`: a proxy, an intranet server, a local
+                    // antivirus proxy) and what settings forms take as a server address. An
+                    // internal one counts from paranoia level 2 only (CRS at level 1: cloud
+                    // metadata, internal names before a path; an IP in a URL is its level 2);
+                    // a cloud-metadata address still counts at 1, and so do a path
+                    // (`10.0.0.1/admin`) and a scheme (`http://10.0.0.1:8080`).
+                    let address_only = plain_ip && c.get(3).is_none();
+                    self.classify_host(host, false, strict || !address_only, &mut push);
                 }
             }
         }
@@ -373,7 +387,7 @@ mod tests {
     use super::*;
 
     fn score(s: &Ssrf, v: &str) -> f64 {
-        s.scan(v, None).iter().map(|(_, w)| w).sum()
+        s.scan(v, None, false).iter().map(|(_, w)| w).sum()
     }
 
     #[test]
@@ -436,13 +450,75 @@ mod tests {
             "http://\\l\\o\\c\\a\\l\\h\\o\\s\\t/",
             "http://66.240.183.75/crash.php",
         ] {
-            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v, None));
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v, None, false));
         }
         assert!(
-            s.scan("https://foo.bar", Some("_conf[path]"))
+            s.scan("https://foo.bar", Some("_conf[path]"), false)
                 .iter()
                 .any(|(n, _)| *n == "rfi_known_parameter")
         );
+    }
+
+    /// An internal address and a port alone, as browsers report where a connection went
+    /// (`server_ip` in Network Error Logging and Domain Reliability uploads), counts from
+    /// paranoia level 2. With a scheme, a path, a cloud-metadata address or an internal
+    /// name it still counts at level 1.
+    #[test]
+    fn an_internal_address_and_port_alone_counts_at_paranoia_2() {
+        let s = Ssrf::new();
+        let at = |v: &str, strict| -> f64 { s.scan(v, None, strict).iter().map(|(_, w)| w).sum() };
+        for v in [
+            "127.0.0.1:8888",
+            "10.20.30.40:443",
+            "192.168.1.10:8080",
+            "172.16.0.5:3128",
+        ] {
+            assert!(at(v, false) < 7.0, "{v}: {:?}", s.scan(v, None, false));
+            assert!(at(v, true) >= 7.0, "{v}: {:?}", s.scan(v, None, true));
+        }
+        for v in [
+            "169.254.169.254:80",
+            "100.100.100.200:80",
+            "127.0.0.1:6379/",
+            "10.0.0.1/admin",
+            "127.0.0.1/",
+            "http://10.20.30.40:443",
+            "gopher://127.0.0.1:6379/_flushall",
+            "wss://127.0.0.1:5939/",
+            "http://trusted.example@127.0.0.1:8080/",
+            "localhost:8080",
+            "redis.internal:6379",
+        ] {
+            assert!(at(v, false) >= 7.0, "{v}: {:?}", s.scan(v, None, false));
+        }
+        // a public address and port is no target either way
+        assert!(at("203.0.113.7:443", true) < 7.0);
+    }
+
+    /// A browser's Domain Reliability upload (shape from recorded traffic: the browser went
+    /// through a local proxy) passes at paranoia level 1; the same address as a fetch
+    /// target with a scheme still blocks.
+    #[test]
+    fn a_browser_report_of_an_internal_server_ip_passes_at_level_1() {
+        use crate::inspect::{HttpRequest, InspectLimits, Inspector};
+        let w = Inspector::new();
+        let report = br#"{"entries":[{"failure_data":{"custom_error":"net::ERR_CONNECTION_CLOSED"},"http_response_code":200,"network_changed":false,"protocol":"HTTP/1.1","quic_broken":false,"request_age_ms":31250,"request_elapsed_ms":142,"sample_rate":0.05,"server_ip":"127.0.0.1:8888","status":"ok","url":"https://www.example.com/static/app.js","was_proxied":true}],"reporter":"chrome"}"#;
+        let fetch = br#"{"webhook":{"url":"http://127.0.0.1:8888/admin"}}"#;
+        let score = |body: &[u8], paranoia| {
+            w.inspect_with(
+                &HttpRequest {
+                    path_and_query: "/domainreliability/upload",
+                    headers: &[],
+                    content_type: Some("application/json; charset=utf-8"),
+                    body,
+                },
+                InspectLimits::default().with_paranoia(paranoia),
+            )
+            .max_score()
+        };
+        assert!(score(report, 1) < 7.0);
+        assert!(score(report, 2) >= 7.0);
+        assert!(score(fetch, 1) >= 7.0);
     }
 
     #[test]
@@ -466,7 +542,7 @@ mod tests {
             "buzzbot/1.0 (buzzbot; http://www.buzzstream.com; buzzbot@buzzstream.com)",
             "amibot - http://www.amidalla.de - tech@amidalla.com libwww-perl/5.831",
         ] {
-            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v, None));
+            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v, None, false));
         }
     }
 }
