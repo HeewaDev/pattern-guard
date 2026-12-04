@@ -1307,23 +1307,57 @@ impl Inspector {
     }
 
     /// A session-id parameter is how an attacker plants a known session on a victim
-    /// (session fixation). Legitimate URL-rewritten sessions come from links on the
-    /// same site, so the request is flagged only without a Referer or with one from
-    /// another site.
+    /// (session fixation): a link the victim follows, a form the attacker's page submits
+    /// or a frame it loads, carrying an id the attacker knows. Legitimate URL-rewritten
+    /// sessions come from links on the same site, so the request is flagged only without
+    /// a Referer or with one from another site, and only when it may be such a
+    /// navigation.
+    ///
+    /// Not a navigation: a request the browser marks as fetched by a page's script or as
+    /// a subresource (`Sec-Fetch-Mode` `cors`, `no-cors` or `same-origin` with a
+    /// `Sec-Fetch-Dest` that never renders a document: analytics beacons, API calls,
+    /// pixels carrying the page's own `sessionId`). Who controls what:
+    /// - The attacker chooses the URL, a form's body, and how the victim's browser loads
+    ///   it. The victim's browser sets the `Sec-Fetch-*` headers to what it is doing; no
+    ///   page can set, change or remove them (forbidden `Sec-` headers), so for a link,
+    ///   a form or a frame they say `navigate` and the request stays flagged. A browser
+    ///   that sends no fetch metadata (before 2020–2023) is treated as navigating: the
+    ///   rule as it was.
+    /// - Anyone sending a request directly can set any header, but that plants nothing:
+    ///   fixation needs the victim's browser to carry the id.
+    /// - An attacker who picks a subresource on purpose (`<img>`, `fetch`) gets a
+    ///   response that is never rendered (no URL-rewritten links to follow on), and a
+    ///   session cookie set in reply to a cross-site subresource is dropped when it is
+    ///   SameSite Lax (the default in Chromium) or Strict, partitioned by Firefox and
+    ///   blocked by Safari. Not flagged any more: an application that adopts a session id
+    ///   from a parameter and issues its session cookie `SameSite=None`, in a browser that
+    ///   still accepts third-party cookies.
     fn session_fixation(&self, names: &[String], headers: &[(String, String)]) -> Option<Finding> {
+        // fetch destinations that never render a document (not `document`, `iframe`,
+        // `frame`, `embed`, `object`, `fencedframe`, nor one added later)
+        const SUBRESOURCE: &[&str] = &[
+            "empty", "image", "script", "style", "font", "audio", "video", "track", "manifest",
+            "report",
+        ];
         let name = names.iter().find(|n| self.session_names.is_match(n))?;
         let header = |h: &str| {
             headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(h))
-                .map(|(_, v)| v.as_str())
+                .map(|(_, v)| v.trim().to_ascii_lowercase())
         };
-        let host = header("host").unwrap_or("").to_ascii_lowercase();
+        let mode = header("sec-fetch-mode").unwrap_or_default();
+        let dest = header("sec-fetch-dest").unwrap_or_default();
+        if matches!(mode.as_str(), "cors" | "no-cors" | "same-origin")
+            && SUBRESOURCE.contains(&dest.as_str())
+        {
+            return None;
+        }
+        let host = header("host").unwrap_or_default();
         let host = host.split(':').next().unwrap_or("");
         let indicator = match header("referer") {
             None => "session_id_parameter_without_referer",
             Some(r) => {
-                let r = r.to_ascii_lowercase();
                 let referer_host = r
                     .split_once("://")
                     .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
@@ -2284,6 +2318,148 @@ mod tests {
         assert!(run(None));
         assert!(run(Some("http://attacker.example.net/x")));
         assert!(!run(Some("https://shop.example.com/cart")));
+    }
+
+    /// What the victim's browser does with an attacker's link, form or frame is a
+    /// navigation: flagged with any fetch metadata, and without any (older browsers).
+    /// A page's own script or subresource carrying its `sessionId` (analytics beacons,
+    /// API calls, pixels) is not, whichever site it goes to.
+    #[test]
+    fn session_fixation_is_a_navigation_not_a_script_or_subresource_request() {
+        let w = Inspector::new();
+        let flagged = |url: &str, fetch: &[(&str, &str)], ct: Option<&str>, body: &str| {
+            let mut headers = vec![
+                ("Host".to_string(), "shop.example.com".to_string()),
+                (
+                    "Referer".to_string(),
+                    "https://news.example.org/".to_string(),
+                ),
+            ];
+            headers.extend(fetch.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            w.inspect(&HttpRequest {
+                path_and_query: url,
+                headers: &headers,
+                content_type: ct,
+                body: body.as_bytes(),
+            })
+            .findings
+            .iter()
+            .any(|f| f.class == SessionFixation && f.score >= 7.0)
+        };
+        let meta = |site, mode, dest| -> Vec<(&str, &str)> {
+            vec![
+                ("Sec-Fetch-Site", site),
+                ("Sec-Fetch-Mode", mode),
+                ("Sec-Fetch-Dest", dest),
+            ]
+        };
+        let form = Some("application/x-www-form-urlencoded");
+        let login = "sessionid=4F2A9C1D&user=a";
+        // the attack: a link, an auto-submitted form, a frame, an embedded object
+        for (fetch, url, ct, body) in [
+            (
+                meta("cross-site", "navigate", "document"),
+                "/login?JSESSIONID=4F2A9C1D",
+                None,
+                "",
+            ),
+            (
+                meta("none", "navigate", "document"),
+                "/login?sessionid=4F2A9C1D",
+                None,
+                "",
+            ),
+            (
+                meta("cross-site", "navigate", "iframe"),
+                "/app?session_id=4F2A9C1D",
+                None,
+                "",
+            ),
+            (
+                meta("cross-site", "navigate", "document"),
+                "/login",
+                form,
+                login,
+            ),
+            (
+                meta("cross-site", "no-cors", "object"),
+                "/app?PHPSESSID=4F2A9C1D",
+                None,
+                "",
+            ),
+            (
+                meta("cross-site", "no-cors", "fencedframe"),
+                "/app?PHPSESSID=4F2A9C1D",
+                None,
+                "",
+            ),
+            (
+                meta("cross-site", "nested-navigate", "iframe"),
+                "/app?sessionid=1",
+                None,
+                "",
+            ),
+            (
+                meta("cross-site", "websocket", "websocket"),
+                "/ws?sessionid=1",
+                None,
+                "",
+            ),
+            // no fetch metadata (older browsers), or only part of it
+            (vec![], "/login?session-id=4F2A9C1D", None, ""),
+            (vec![], "/login", form, login),
+            (
+                vec![("Sec-Fetch-Mode", "cors")],
+                "/login?sessionid=4F2A9C1D",
+                None,
+                "",
+            ),
+            (
+                vec![("Sec-Fetch-Dest", "image")],
+                "/login?sessionid=4F2A9C1D",
+                None,
+                "",
+            ),
+        ] {
+            assert!(flagged(url, &fetch, ct, body), "{url} {fetch:?}");
+        }
+        // a page's own script or subresource, same site or not (shapes from recorded
+        // browsing: an A/B-testing delivery call, a pixel, a fraud-check script, an
+        // events API, a text/plain beacon)
+        for (fetch, url, ct, body) in [
+            (
+                meta("cross-site", "cors", "empty"),
+                "/rest/v1/delivery?client=shop&sessionId=6f1c0e2a9b7d4c3e8a5f1b2c3d4e5f60&version=2.6.1",
+                Some("text/plain"),
+                "{\"context\":{\"channel\":\"web\"}}",
+            ),
+            (
+                meta("same-site", "no-cors", "image"),
+                "/v1/rb?sessionid=8d2e6f40-11aa-4c3b-9e77-0a1b2c3d4e5f&t=1712345678",
+                None,
+                "",
+            ),
+            (
+                meta("cross-site", "no-cors", "script"),
+                "/fp/tags.js?org_id=abc123&session_id=c7a9e0d1b2f34a5b",
+                None,
+                "",
+            ),
+            (
+                meta("same-origin", "cors", "empty"),
+                "/api/events",
+                Some("application/json"),
+                "{\"session_id\":\"c7a9e0d1b2f34a5b\",\"event\":\"view\"}",
+            ),
+            (
+                meta("cross-site", "no-cors", "empty"),
+                "/collect",
+                Some("text/plain;charset=UTF-8"),
+                "session_id=c7a9e0d1b2f34a5b&event=scroll",
+            ),
+        ] {
+            assert!(!flagged(url, &fetch, ct, body), "{url} {fetch:?}");
+        }
     }
 
     /// Lines appended to a one-line value (response splitting, mail commands) block
