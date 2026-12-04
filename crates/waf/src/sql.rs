@@ -881,11 +881,16 @@ fn breaks_out(t: &[Tok], quote: Quote) -> bool {
             Some(Tok::LParen) => matches!(a, Tok::Func | Tok::DangerousFunc),
             _ => matches!(a, Tok::Func | Tok::DangerousFunc | Tok::LParen),
         },
-        // ' = 1 or ' · '+sleep(5)+' · '||(select
-        [Tok::Op | Tok::Cmp, a, ..] if is_operand(*a) => matches!(
-            a,
-            Tok::Func | Tok::DangerousFunc | Tok::LParen | Tok::Num | Tok::Var
-        ),
+        // ' = 1 or ' · '+sleep(5)+' · '||(select. A number or variable must go on as SQL:
+        // a string or word right after it (`{stamp:'-1',necessary:true}`, a JavaScript
+        // object) is a syntax error.
+        [Tok::Op | Tok::Cmp, a, rest @ ..] if is_operand(*a) => {
+            matches!(
+                a,
+                Tok::Func | Tok::DangerousFunc | Tok::LParen | Tok::Num | Tok::Var
+            ) && !(matches!(a, Tok::Num | Tok::Var)
+                && matches!(rest.first(), Some(Tok::Str | Tok::Word)))
+        }
         // x' ?| '$.a' · '::jsonb @> '{}': prose has no JSON operators
         [Tok::JsonOp, a, ..] if is_operand(*a) => true,
         // '; drop table · ' union select · ' order by 1

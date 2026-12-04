@@ -81,6 +81,26 @@ fn numeric_breakout_needs_a_condition_after_or() {
     assert!(s < BLOCK, "{seed:?} scored {s}");
 }
 
+/// A string broken out by an operator and a number must go on as SQL: a JavaScript
+/// object literal in a consent cookie puts a string right after the number.
+#[test]
+fn string_breakout_needs_sql_after_the_operand() {
+    let w = Inspector::new();
+    for attack in [
+        "x' = 1 or '1'='1",
+        "x'+sleep(5)+'",
+        "x'-1 or 1=1--",
+        "'||'1'='1",
+        "x' - 1;--",
+    ] {
+        let s = score(&w, "query:q", attack);
+        assert!(s >= BLOCK, "{attack:?} scored {s}");
+    }
+    let consent = "{stamp:'-1',necessary:true,preferences:false,statistics:true,marketing:false,method:'explicit',ver:1,utc:1700000000000,region:'de'}";
+    let s = score(&w, "cookie:consent", consent);
+    assert!(s < BLOCK, "{consent:?} scored {s}");
+}
+
 /// GraphQL queries, delimited lists, beacons and stack traces.
 #[test]
 fn shell_lookalikes_stay_below_block() {
