@@ -113,8 +113,10 @@ const EXTRA: &[&str] = &[
     "nohup", "xargs", "touch", "mkdir", "chgrp", "wget", "zstdcat", "gunzip",
 ];
 
-/// Separators after which a shell starts a new command. Backticks are left to the
-/// regex indicators: Markdown uses them for inline code.
+/// Where a shell may start or end a command. `;`, `|`, `&` and a line break always
+/// separate commands; parentheses and braces only where the shell grammar makes them
+/// open or close one (see [`Shell::scan`]). Backticks are left to the regex indicators:
+/// Markdown uses them for inline code.
 const SEPARATORS: &[char] = &[';', '\n', '|', '&', '(', ')', '{', '}'];
 
 /// Directories a shell runs commands from, for wildcard paths (`/u?r/b?n/i?`).
@@ -562,21 +564,111 @@ impl Shell {
         // a redirection glued to a word (`cat<<<id`) is split off it only when there is one
         let redirections = norm.contains('<') || norm.contains('>');
         let mut first = true;
+        // Whether the segment starts where a shell reads a command: at the value's start,
+        // after `;`, `|`, `&` or a line break, inside `$(…)`, `<(…)` or `>(…)`, and inside
+        // a subshell `(…)` or a group `{ …; }` that itself starts where a command does.
+        // Not after `)` or `}` (only a separator may follow them), nor inside the
+        // parentheses of a call (`f(x)`, `node(id: $id)`). A brace elsewhere is part of a
+        // word (`{}`, `id}`, `x { id }`): in GraphQL, JSON and code braces are of that kind.
+        let mut at_command = true;
+        // subshells and substitutions open, which a `)` may close
+        let mut open = 0usize;
         loop {
-            let (segment, next) = match rest.find(SEPARATORS) {
-                Some(i) => {
-                    let sep_len = rest[i..].chars().next().map_or(1, char::len_utf8);
-                    (&rest[..i], Some(&rest[i + sep_len..]))
+            let (raw_segment, after, next) = {
+                let b = rest.as_bytes();
+                let mut from = 0;
+                // parentheses glued to a word (`f(x)`, `print('a')` in a quoted argument)
+                let mut glued = 0usize;
+                loop {
+                    let Some(j) = rest[from..].find(SEPARATORS) else {
+                        break (rest, None, None);
+                    };
+                    // (separators are ASCII)
+                    let i = from + j;
+                    let blank = || b[..i].iter().all(u8::is_ascii_whitespace);
+                    let separates = match b[i] {
+                        // a group opens with `{` as a word of its own where a command
+                        // starts, and closes with `}` where the next command would start
+                        b'{' => {
+                            at_command
+                                && blank()
+                                && b.get(i + 1).is_some_and(u8::is_ascii_whitespace)
+                        }
+                        b'}' => at_command && blank(),
+                        // a call's parentheses are part of a word: a shell would refuse
+                        // them, so they come from code or from a quoted argument the
+                        // normaliser took the quotes from (`python -c "print('x')"`)
+                        b'(' if i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_') => {
+                            glued += 1;
+                            false
+                        }
+                        b')' if glued > 0 => {
+                            glued -= 1;
+                            false
+                        }
+                        _ => true,
+                    };
+                    if separates {
+                        break (&rest[..i], Some(b[i]), Some(&rest[i + 1..]));
+                    }
+                    from = i + 1;
                 }
-                None => (rest, None),
             };
             // `$(` opens a command like `(`: drop the `$` left at the end of the segment
-            let segment = segment.strip_suffix('$').unwrap_or(segment);
+            let segment = raw_segment.strip_suffix('$').unwrap_or(raw_segment);
+            // `cat $(…)`, `diff <(…) …`: a substitution in an argument
+            let expansion = raw_segment.ends_with(['$', '<', '>']);
+            let command = if at_command {
+                self.command(segment, redirections)
+            } else {
+                None
+            };
+            // PowerShell runs a parenthesised pipeline as an argument (`iex (iwr …)`)
+            let powershell = command.as_ref().is_some_and(|c| {
+                WINDOWS.contains(&c.name.as_str()) || WINDOWS_LONG.contains(&c.name.as_str())
+            });
+            // Whether the command ends where a shell ends one: a separator, the value's
+            // end, the `)` of an open subshell or substitution, or a substitution in its
+            // arguments. Not a `(` (`id (x)`, `x = (`: a syntax error in a shell) nor a
+            // `)` that nothing opened.
+            let ends = match after {
+                Some(b')') => open > 0,
+                Some(b'(') => expansion || powershell,
+                _ => true,
+            };
+            if after == Some(b')') {
+                open = open.saturating_sub(1);
+            }
+            let next_at_command = match after {
+                Some(b';' | b'\n' | b'|' | b'&' | b'{') => true,
+                Some(b'(') => {
+                    let opens =
+                        expansion || powershell || (at_command && segment.trim().is_empty());
+                    open += usize::from(opens);
+                    opens
+                }
+                _ => false,
+            };
+            // A line that holds one word (`\n  id\n`) is an item of a list: the fields of a
+            // GraphQL query, a word list. A command on its own counts after `;`, `|` or
+            // `&` (`;id;`), or written to hide its name (`\n/b?n/wh?ami`).
+            let own_line = !first
+                && norm.as_bytes()[norm.len() - rest.len() - 1] == b'\n'
+                && matches!(after, None | Some(b'\n'));
+            let command = command.filter(|c| {
+                ends && !(own_line
+                    && c.bare
+                    && !c.globbed
+                    && !c.after_empty
+                    && !obfuscated_names.contains(&c.name))
+            });
             // Inside backticks a shell runs a command too. Markdown uses them for inline
             // code, so there only a command hidden behind wildcards counts, or one whose
             // substitution follows a separator with no space (`;`cat<<<id``): its output
             // is run as a command, and prose puts a space before a code span.
-            let substituted = !first && segment.starts_with('`');
+            // (or inside a parameter expansion: `${`id`}`)
+            let substituted = (!first && at_command && segment.starts_with('`'))
+                || segment.split('`').next().is_some_and(|s| s.ends_with("${"));
             let in_backticks = segment
                 .split('`')
                 .skip(1)
@@ -587,12 +679,7 @@ impl Shell {
                         .filter(|c| c.globbed || (k == 0 && substituted))
                 })
                 .map(|c| (c, false));
-            for (c, at_value_start) in self
-                .command(segment, redirections)
-                .map(|c| (c, first))
-                .into_iter()
-                .chain(in_backticks)
-            {
+            for (c, at_value_start) in command.map(|c| (c, first)).into_iter().chain(in_backticks) {
                 commands += 1;
                 // a command that reads like one: shell arguments, none at all, or a
                 // name spelt to hide it (not `cat and dog`, `echo of the past`)
@@ -626,6 +713,7 @@ impl Shell {
                     c.wrapped && (c.has_args || c.bare) && self.dangerous.contains(c.name.as_str());
             }
             first = false;
+            at_command = next_at_command;
             match next {
                 Some(n) => rest = n,
                 None => break,
@@ -1273,6 +1361,39 @@ mod tests {
             "busybox -c \"echo hi\"",
             "cat and dog; echo of the past | more",
             "top dogs; watch the game | more news later",
+        ] {
+            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
+        }
+    }
+
+    #[test]
+    fn commands_start_where_the_shell_grammar_starts_them() {
+        let s = Shell::new();
+        // subshells, groups, substitutions and quoted calls in a command's arguments
+        for v in [
+            ";(id)",
+            ";{ id; }",
+            ";$(id)",
+            "x&&(cat /etc/passwd)",
+            "x;{ cat /etc/passwd; }",
+            "x;echo $(cat /etc/passwd)",
+            "x|python -c \"print('a')\"",
+            "x\nuname -a\n",
+            "x\n  cat /etc/passwd\n",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+        }
+        // GraphQL selections (one field a line, braces and arguments around them), code
+        // with calls, and words in parentheses: no shell reads a command there
+        for v in [
+            "query Order($id: ID!) {\n  order(id: $id) {\n    id\n    date\n    node {\n      id\n      time\n    }\n  }\n}",
+            "{\n  viewer {\n    id\n    login\n  }\n}",
+            "query { links { id date } }",
+            "mutation { save(input: {id: 3, at: \"now\"}) { id } }",
+            "print(len(x)); id(y)",
+            "f(x) | g(y) & h(z)",
+            "a | b (id) & c",
+            "items:\nid\nname\ndate\nsize\n",
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
         }
