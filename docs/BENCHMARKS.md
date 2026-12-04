@@ -74,6 +74,49 @@ reduce these false positives; the hold-out half is only ever measured
 (`HALF=holdout scripts/bench_openappsec.sh`), and later results on this page are judged by
 it. The attack set stays hold-out as a whole.
 
+### After the false-positive work of 2026-12-04
+
+Tuned on the development half only; the hold-out half and the attack set were measured once,
+afterwards, through the gateway (`[waf] paranoia = 1`, everything else as above).
+
+| | before | after |
+|---|---|---|
+| Development half, legitimate requests blocked | 18 748 of 515 194 (3.64 %) | 4 635 (0.90 %), by `oa_replay` |
+| **Hold-out half, legitimate requests blocked** | 13 285 of 497 064 (2.67 %), the whole set minus the development half | **2 538 of 497 064 (0.51 %)** |
+| Attacks blocked | 61 606 of 73 924 (83.34 %) | 61 628 (83.37 %) |
+| GoTestWAF | 70.15, 537 of 671, 141 of 141 legitimate passed | the same |
+| Hold-out attack lists (SecLists, fuzzdb) | 9 795 of 10 173 (96.3 %) | 9 806 (96.4 %) |
+
+What changed, each with an attack test that still blocks and a benign test of the recorded
+shape:
+
+- Shell: a command starts only where a shell's grammar starts one, its word and arguments
+  are made of what a shell reads as such, and a bare or one- or two-letter command counts
+  only where it would run (GraphQL documents, bot-sensor strings, stack traces, delimited
+  beacons: command injection 5 919 to 751 on the development half).
+- SQL: the JSON has-key operator needs a JSON document or path on its left, a numeric
+  breakout a condition after `or` / `||`, a string breakout something that goes on as SQL
+  (3 468 to 830).
+- Session fixation is flagged on navigations, not on a page's script or subresource
+  requests (3 874 to 137). Given up: an application that adopts a session id from a
+  parameter and sets its cookie `SameSite=None`, attacked through a subresource.
+- SSRF: an internal address and port alone (`10.1.2.3:443`, as browsers report in Network
+  Error Logging) counts from paranoia 2; URL parser confusion needs a host after the user
+  part, not JSON-LD around a URL (2 078 to 72).
+- `javascript:void(0)` is no script call; a GraphQL variable `$where` is not Mongo's; a
+  restricted file in a path is a whole name.
+
+Left, on the development half: Java serialised objects in one site's cookie (1 659, real
+serialisation streams), SQL indicators on analytics text and query languages in parameters
+(830), shell indicators on bot-sensor strings (751), bodies over `inspect_body_bytes`
+(about 345), HTML in rich-text fields. The stage-1 target of docs/ROADMAP.md is below 0.5 %
+on the hold-out half: 0.51 % is not there yet.
+
+`oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
+replays the recorded requests through the gateway's own WAF path offline, in about two
+minutes; on the development half it gives the gateway's count exactly (18 748). It is our
+tool: the figures in bold above come from the project's client through the running gateway.
+
 Reproduce: `scripts/bench_openappsec.sh` (about an hour per paranoia level; needs 23 GB).
 Summaries: `tools/eval/openappsec/results/`.
 

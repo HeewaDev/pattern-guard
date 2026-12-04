@@ -123,6 +123,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Far fewer false positives on recorded browsing** (WAF): on the hold-out half of the
+  open-appsec legitimate set, 0.51 % of requests are blocked at paranoia 1 (2.67 % before),
+  with the attack set, GoTestWAF and the hold-out attack lists unchanged or slightly up
+  ([benchmarks](docs/BENCHMARKS.md#after-the-false-positive-work-of-2026-12-04)). Shell
+  commands are read by a shell's grammar; SQL breakouts must go on as SQL; session fixation
+  is flagged on navigations only; `javascript:void(0)`, a GraphQL `$where` variable, JSON-LD
+  around a URL and a file name ending in a restricted one no longer count.
+  **Behaviour change:** a bare internal address with a port (`10.1.2.3:443`, no scheme, no
+  path) is `ssrf_internal_address` from `paranoia = 2`, no longer at 1.
+- New indicators from the CRS SQL injection and RCE work (shell names split by quotes or
+  built by expansions, Windows and PowerShell commands, Shellshock, fork bombs, SQL dialect
+  and JSON operators), XML attribute values and text inspected as values, and
+  `php_smarty_tag`. CRS regression tests: 60.9 % to 67.2 % of attacks.
+- `oa_replay` (tools/redteam): the open-appsec legitimate requests through the gateway's WAF
+  path offline. `proxy::payload` holds that path (no behaviour change).
 - **A low open-file limit is warned about at start** (gateway): below 4 096 the start-up
   lines say how many requests at once exhaust it (a container without `ulimits: nofile`
   has 1 024). `deploy/docker/compose.yml` now sets 65 536, as the systemd unit did (live
