@@ -644,6 +644,9 @@ pub(crate) fn indicators() -> Vec<Indicator> {
         ),
         // ---- PHP code injection ----
         i(PhpInjection, "php_open_tag", 5.0, r"<\?(php\b|=)"),
+        // Smarty's `{php}…{/php}` block (templates before 3.1 run it as PHP): a template
+        // injection that needs no `<?`
+        i(PhpInjection, "php_smarty_tag", 7.0, r"\{php\}"),
         i(
             PhpInjection,
             "php_tag_with_code",

@@ -1238,6 +1238,29 @@ fn php_short_echo_and_commented_calls() {
     }
 }
 
+/// CRS 933100 (development data): Smarty's `{php}` block runs as PHP whatever follows it.
+/// A brace around another word, or `php` in prose, is nothing.
+#[test]
+fn smarty_php_blocks() {
+    let w = Inspector::new();
+    for attack in [
+        "{php}test{/php}",
+        "{php}echo \"test\"",
+        "{PHP}echo \"test\"",
+        "{php}echo `id`;{/php}",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "{name} uses php {version}",
+        "{\"php\": \"8.3\", \"node\": 22}",
+        "tags: {php, laravel, mysql}",
+        "{{ php_version }}",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
+
 /// CRS 933150 (development data): a high-risk PHP function from the CRS list called with
 /// PHP's argument syntax (scored 5); the same names in prose or with plain identifiers not.
 #[test]
