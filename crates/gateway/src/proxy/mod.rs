@@ -6,6 +6,7 @@ mod blocking;
 mod client_ip;
 mod decision_log;
 mod forward;
+pub mod payload;
 pub(crate) mod responses;
 mod tunnel;
 mod verdict;
@@ -21,7 +22,7 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use pattern_guard::waf::{Finding, HttpRequest};
+use pattern_guard::waf::Finding;
 use pattern_guard::{Decision, Event};
 
 pub use client_ip::client_ip;
@@ -44,7 +45,6 @@ use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
 use crate::observability::discovery;
 use crate::policy::browser::made_for_a_page;
-use crate::policy::path::PathView;
 use crate::policy::sessions::{Evidence, Stage, recon_path};
 use crate::state::{Compiled, State};
 use crate::util::header_str;
@@ -222,9 +222,7 @@ pub async fn handle(
     }
     // Payload inspection (the WAF, the decoy key and field) is off for exempted paths
     // and `skip_waf` rules.
-    let payload = !rule.skip_waf
-        && !(c.cfg.waf.exclude_paths.iter())
-            .any(|p| PathView::new(parts.uri.path()).exempts_prefix(p));
+    let payload = payload::inspected(&c, parts.uri.path(), rule.skip_waf);
     // `[deception]`: touching a decoy is a trap hit (banned at once, also in detect mode),
     // unless a browser did it for a page (logged only); an earlier touch marks the
     // account, subnet and fingerprint
@@ -275,15 +273,6 @@ pub async fn handle(
     let assessment = state.learned.guard.assess(&event);
 
     // ---- WAF (and near-duplicates of payloads this client had blocked) ----
-    let excluded = |location: &str| {
-        param_name(location).is_some_and(|n| {
-            c.cfg
-                .waf
-                .exclude_params
-                .iter()
-                .any(|x| x.eq_ignore_ascii_case(n))
-        })
-    };
     let nd = &c.cfg.waf.near_duplicate;
     let mut near = (nd.enabled && c.cfg.waf.enabled && payload).then(|| {
         (state.learned.near_duplicates).matcher(nd, c.cfg.waf.block_score, ip, Instant::now())
@@ -295,39 +284,10 @@ pub async fn handle(
     // `[waf] detection_paranoia`: what the higher level alone would block (noted only)
     let mut detection_only: Option<String> = None;
     let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
-        // Every header is inspected, whatever bytes its value holds. A value may carry
-        // bytes outside visible ASCII (UTF-8, Latin-1), and `to_str` refuses those: read
-        // that way, one such byte hid the whole header from the WAF (`Cookie: a=<script>…;
-        // b=é` passed). Bytes that aren't UTF-8 become U+FFFD; the rest is kept.
-        let headers: Vec<(String, String)> = parts
-            .headers
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.as_str().to_string(),
-                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                )
-            })
-            .collect();
-        // (the same for the type that decides how the body is read)
-        let content_type = (parts.headers.get(hyper::header::CONTENT_TYPE))
-            .map(|v| String::from_utf8_lossy(v.as_bytes()));
-        // the whole body: the inspector keeps to `inspect_body_bytes` itself, flags
-        // what it couldn't inspect, and still finds fields after large file uploads
-        let req = HttpRequest {
-            path_and_query: &path_q,
-            headers: &headers,
-            content_type: content_type.as_deref(),
-            body: &body,
-        };
-        let (waf, limits) = (&state.runtime.waf, c.cfg.waf.inspect_limits());
         let exploit = c.exploit.is_some();
-        let (exclusions, names) = c.waf_exclusions.applicable(&parts.method, parts.uri.path());
         let observing = near.is_some() || exploit;
+        // (values under `exclude_params` aren't observed)
         let mut observe = |v: &pattern_guard::waf::ValueView<'_>| {
-            if excluded(v.location) {
-                return;
-            }
             if let Some(m) = near.as_mut() {
                 m.observe(v);
             }
@@ -335,46 +295,22 @@ pub async fn handle(
                 seen.observe(v);
             }
         };
-        let inspection = waf.inspect_excluding(
-            &req,
-            limits,
-            &exclusions,
+        let found = payload::inspect_waf(
+            &c,
+            &state.runtime.waf,
+            &parts,
+            &path_q,
+            &body,
             if observing { Some(&mut observe) } else { None },
         );
-        waf_excluded = (inspection.excluded.iter())
-            .filter_map(|&i| names.get(i).map(|n| (*n).to_string()))
-            .collect();
-        let found: Vec<Finding> = inspection
-            .findings
-            .into_iter()
-            .filter(|f| f.score >= c.cfg.waf.log_score && !excluded(&f.location))
-            .collect();
-        // `detection_paranoia`: what a higher level would block that this one doesn't
-        let block = c.cfg.waf.block_score;
-        if let Some(d) = (c.cfg.waf.detection_paranoia).filter(|d| *d > c.cfg.waf.paranoia) {
-            if !found.iter().any(|f| f.score >= block) {
-                let higher =
-                    waf.inspect_excluding(&req, limits.with_paranoia(d), &exclusions, None);
-                let top = (higher.findings.iter())
-                    .filter(|f| f.score >= block && !excluded(&f.location))
-                    .max_by(|a, b| a.score.total_cmp(&b.score));
-                if let Some(t) = top {
-                    state
-                        .runtime
-                        .metrics
-                        .waf_detection_only
-                        .fetch_add(1, Relaxed);
-                    detection_only = Some(format!(
-                        "waf at paranoia {d} would block: {} at {} (score {:.1}; {})",
-                        t.class.as_str(),
-                        t.location,
-                        t.score,
-                        t.indicators.join(",")
-                    ));
-                }
-            }
+        if found.detection_only.is_some() {
+            (state.runtime.metrics)
+                .waf_detection_only
+                .fetch_add(1, Relaxed);
         }
-        found
+        waf_excluded = found.excluded;
+        detection_only = found.detection_only;
+        found.findings
     } else {
         Vec::new()
     };
@@ -537,23 +473,19 @@ pub async fn handle(
             format!("session:account blocked after {why}"),
         ));
     }
-    let waf_block = (findings.iter())
-        .max_by(|a, b| a.score.total_cmp(&b.score))
-        .filter(|t| t.score >= c.cfg.waf.block_score)
-        .map(|t| t.class.as_str());
-    if let Some(top) = findings.iter().max_by(|a, b| a.score.total_cmp(&b.score)) {
-        if top.score >= c.cfg.waf.block_score {
-            verdict.raise(Signal::new(
-                Action::Block,
-                Layer::Waf,
-                format!(
-                    "waf:{} at {} (score {:.1})",
-                    top.class.as_str(),
-                    top.location,
-                    top.score
-                ),
-            ));
-        }
+    let top_block = payload::waf_block(&c, &findings);
+    let waf_block = top_block.map(|t| t.class.as_str());
+    if let Some(top) = top_block {
+        verdict.raise(Signal::new(
+            Action::Block,
+            Layer::Waf,
+            format!(
+                "waf:{} at {} (score {:.1})",
+                top.class.as_str(),
+                top.location,
+                top.score
+            ),
+        ));
     }
     let had_blocks = near.as_ref().is_some_and(|m| m.had_blocks());
     let near_hit = near.as_ref().is_some_and(|m| m.hit().is_some());
