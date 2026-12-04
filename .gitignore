@@ -4,3 +4,4 @@ guard.toml
 graphify-out/
 tools/eval/data/
 CLAUDE.md
+__pycache__/
