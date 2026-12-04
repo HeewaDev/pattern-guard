@@ -43,6 +43,24 @@ fn shell_and_sql_attacks_still_block() {
     }
 }
 
+/// PostgreSQL's `?` (has key) between a JSON document or path and a quoted key, and a
+/// bot-manager sensor string whose fields are delimited by `"` (`"?"`, `";…`, `"#…`).
+#[test]
+fn json_has_key_operator_needs_json_on_its_left() {
+    let w = Inspector::new();
+    for attack in [
+        "1 OR '{\"a\":\"b\"}' ? 'a'",
+        "x' or data->'role' ? 'admin' --",
+    ] {
+        let s = score(&w, "query:q", attack);
+        assert!(s >= BLOCK, "{attack:?} scored {s}");
+    }
+    let sensor =
+        "7q]Vz\"T$]\"f*T\"dSKh#{Oc(2\"?\"7g\"<blS(G~]7|g\"#(1CdHN\"IP|}a5\";b Q\"x\"&\"\"?\"z";
+    let s = score(&w, "json.sensor_data", sensor);
+    assert!(s < BLOCK, "{sensor:?} scored {s}");
+}
+
 /// GraphQL queries, delimited lists, beacons and stack traces.
 #[test]
 fn shell_lookalikes_stay_below_block() {

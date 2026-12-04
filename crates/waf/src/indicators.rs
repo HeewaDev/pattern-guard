@@ -322,7 +322,10 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             SqlInjection,
             "sql_json_operator",
             4.0,
-            r#"['"]\s*\?\s*['"]|::\s*jsonb?\b|\bjsonb?_(extract\w*|pretty|each\w*|object_keys|array_elements\w*|typeof|path_\w+)\s*\(|['"]\s*(->>?|#>>?|<@|@>|\?\||\?&)\s*['"\[]|\barray\s*\[[^\]]*\]\s*(<@|@>|&&)"#,
+            // `?` (has key) between a JSON document or path and a quoted key:
+            // `'{"a":"b"}' ? 'a'`, `data->'a' ? 'b'`. Not `"?"` alone, a field of a
+            // quote-delimited string.
+            r#"('[\{\[][^']*'|->>?\s*'[^']*')\s*\?\s*'|::\s*jsonb?\b|\bjsonb?_(extract\w*|pretty|each\w*|object_keys|array_elements\w*|typeof|path_\w+)\s*\(|['"]\s*(->>?|#>>?|<@|@>|\?\||\?&)\s*['"\[]|\barray\s*\[[^\]]*\]\s*(<@|@>|&&)"#,
         ),
         i(
             SqlInjection,
