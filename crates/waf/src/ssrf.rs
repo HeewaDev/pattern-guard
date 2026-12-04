@@ -52,6 +52,9 @@ const METADATA_NAMES: &[&str] = &[
     "instance-data.ec2.internal",
 ];
 
+/// Characters RFC 3986 allows nowhere in a URI (space and `\` are handled apart).
+const NOT_IN_URI: &[char] = &['"', '<', '>', '{', '}', '|', '^', '`'];
+
 pub(crate) struct Ssrf {
     url: Regex,
     bare_host: Regex,
@@ -114,15 +117,21 @@ impl Ssrf {
             found_url = true;
             let mut authority = c[3].replace('\\', "");
             let rest = &c[4];
-            // parser confusion: several `@`, or a fragment / space before the user part
-            if authority.matches('@').count() > 1 || (authority.contains('@') && rest.contains('@'))
-            {
-                push("url_parser_confusion", 7.0);
-            }
+            let several_users = authority.matches('@').count() > 1
+                || (authority.contains('@') && rest.contains('@'));
             if let Some(i) = authority.rfind('@') {
                 authority = authority[i + 1..].to_string();
             }
             let host = strip_port(&authority);
+            // parser confusion: several `@`, or a fragment / space before the user part,
+            // in front of a host. Text after the last `@` that holds a character no URI
+            // has (`"`, `{`, `<`, …) is no host any parser fetches from: JSON around a URL
+            // (`[{"@context":"http://schema.org","@type":…}]`), not a URL with user parts.
+            // The URL isn't cut at those characters: `http://a"@127.0.0.1/` has the user
+            // `a"` and the host `127.0.0.1` for a WHATWG parser, classified below.
+            if several_users && !host.contains(NOT_IN_URI) {
+                push("url_parser_confusion", 7.0);
+            }
             self.classify_host(host, true, whole_value_is_url, &mut push);
 
             // remote file inclusion: URL to a raw IP that ends in a script, or with a
@@ -544,5 +553,65 @@ mod tests {
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v, None, false));
         }
+    }
+
+    /// User parts that make parsers disagree on the host still count; JSON with
+    /// `@`-keys around a URL (JSON-LD that pixels send in a form or query value) does not.
+    #[test]
+    fn parser_confusion_needs_a_host_after_the_user_parts() {
+        let s = Ssrf::new();
+        let confused = |v: &str| {
+            s.scan(&v.to_lowercase(), None, false)
+                .iter()
+                .any(|(n, _)| *n == "url_parser_confusion")
+        };
+        for v in [
+            "http://trusted.example#@evil.example/",
+            "http://trusted.example &@evil.example# @trusted.example/",
+            "http://a@trusted.example@evil.example/",
+            "http://trusted.example@evil.example#@trusted.example",
+            "http://trusted.example\"@127.0.0.1@trusted.example/",
+            "http://foo@127.0.0.1:11211@trusted.example/",
+            "http://a@b@0x7f.1/",
+            "http://a@b@[::1]/",
+        ] {
+            assert!(confused(v), "{v}: {:?}", s.scan(v, None, false));
+        }
+        // the user part alone is no confusion; the host it hides is classified
+        for v in [
+            "http://trusted.example@127.0.0.1/",
+            "http://trusted.example\"@127.0.0.1/",
+            "http://a\"b@169.254.169.254/latest/meta-data/",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v, None, false));
+        }
+        // JSON-LD shapes from recorded pixel traffic (sites anonymised)
+        for v in [
+            r#"[{"@context":"http://schema.org","@type":"Product","offers":{"priceCurrency":"USD","price":"19.99","@type":"Offer"}}]"#,
+            r#"[{"extractorID":"3","jsonLD":{"@context":"http://schema.org","@type":"Product","offers":{"@type":"Offer"}}}]"#,
+            r#"[{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://shop.example/#website","url":"https://shop.example/"}]}]"#,
+            r#"[{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"item":"https://shop.example/"}]}]"#,
+            r#"{"@context":"http://schema.org","@type":"Organization","email":"info@shop.example"}"#,
+            r#"{"@context":"http://schema.org","@type":"Organization","sameAs":"https://social.example/@shop"}"#,
+            r#"{'@context':'http://schema.org','@type':'Person'}"#,
+        ] {
+            assert!(!confused(v), "{v}: {:?}", s.scan(v, None, false));
+            assert!(score(&s, &v.to_lowercase()) < 7.0, "{v}");
+        }
+    }
+
+    /// The same JSON-LD in a form body, as a pixel posts it, passes the whole inspector.
+    #[test]
+    fn json_ld_in_a_form_value_passes() {
+        use crate::inspect::{HttpRequest, Inspector};
+        let w = Inspector::new();
+        let body = "id=123456789&ev=PageView&cd[JSON-LD]=%5B%7B%22%40context%22%3A%22https%3A%2F%2Fschema.org%22%2C%22%40type%22%3A%22BreadcrumbList%22%2C%22itemListElement%22%3A%5B%7B%22%40type%22%3A%22ListItem%22%2C%22position%22%3A1%2C%22name%22%3A%22Home%22%2C%22item%22%3A%22https%3A%2F%2Fshop.example%2F%22%7D%5D%7D%5D";
+        let inspection = w.inspect(&HttpRequest {
+            path_and_query: "/tr/",
+            headers: &[],
+            content_type: Some("application/x-www-form-urlencoded"),
+            body: body.as_bytes(),
+        });
+        assert!(inspection.max_score() < 7.0, "{:?}", inspection.findings);
     }
 }
