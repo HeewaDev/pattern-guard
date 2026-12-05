@@ -101,6 +101,62 @@ fn string_breakout_needs_sql_after_the_operand() {
     assert!(s < BLOCK, "{consent:?} scored {s}");
 }
 
+/// A closed string, then `or` / `and` as a word (not `"order-…`, `'android-…`) and a
+/// comparison, or arithmetic between literals or completed by the query's own quote: a
+/// delimited beacon's `"||cart|…` or `"||-|…` fields are not SQL.
+#[test]
+fn quote_tautology_needs_whole_words_and_sql_operands() {
+    let w = Inspector::new();
+    for attack in [
+        "' or 1=1",
+        "' or ''='",
+        "'or'1'='1",
+        "'||'1'='1",
+        "'&&1=1",
+        "') or ('a'='a",
+        "x' or name like '%",
+        "' or 'x' is not null",
+        // string arithmetic (MySQL reads `'' - ''` as 0, equal to any non-numeric string)
+        "' or ''-'",
+        "\" or \"\"*\"",
+        "' and 1*1",
+        "x'||'inj'||'",
+        // the query's own closing quote completes the arithmetic
+        "' or xyz-",
+    ] {
+        let s = score(&w, "query:q", attack);
+        assert!(s >= BLOCK, "{attack:?} scored {s}");
+    }
+    for (location, v) in [
+        (
+            "query:context",
+            "{\"action\":\"order-history\",\"params\":{}}",
+        ),
+        (
+            "body:cd[JSON-LD]",
+            "{\"@type\":\"ViewAction\",\"target\":\"android-app://com.example.shop/app/home\"}",
+        ),
+        ("json.selector", "div[class~=\"order-summary\"] > a > span"),
+        ("query:products", "brand=l'oreal|cat=skin care|qty=1"),
+        ("query:v5", "d=pagename \"||basket|mini basket\""),
+        (
+            "body",
+            "step|loading of \"seat map\"||-|1700000000000|1700000000123|d",
+        ),
+        ("query:pld", "{\"trk\":\"|||id:0a1b2c3d4e5f\",\"n\":2}"),
+        // punctuation between a sensor string's quotes is no literal of string arithmetic
+        (
+            "json.sensor_data",
+            "3;0;1;7,2;\"k\"q.-x\"||\"{ab`c\"^u, x\"&&\"z",
+        ),
+        ("query:q", "he said \"yes\" and well-known"),
+        ("query:q", "the \"red\" or blue-ish one"),
+    ] {
+        let s = score(&w, location, v);
+        assert!(s < BLOCK, "{location} {v:?} scored {s}");
+    }
+}
+
 /// GraphQL queries, delimited lists, beacons and stack traces.
 #[test]
 fn shell_lookalikes_stay_below_block() {

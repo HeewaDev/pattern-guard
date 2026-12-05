@@ -192,11 +192,23 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             8.0,
             r"\bunion(\s+(all|distinct))?\s*\(?\s*select\b",
         ),
+        // A closed string, `or` / `and` as words (not `"order-…`, `'android-…`), then a
+        // comparison (`' or 1=1`, `' or ''='`, `x' or name like '%`) or arithmetic. The
+        // arithmetic is between literals, numbers or quoted words (`' or ''-'`, `' and 1*1`,
+        // `'||'inj'||'`; not the punctuation between the quotes of a bot-sensor string),
+        // or has its operator last, so that the query's own closing quote is its operand
+        // (`' or xyz-`). Arithmetic between bare words or nothing in the middle of a value
+        // is the fields of a delimited beacon (`"||checkout|…`, `"||-|1700000000000|…`).
         i(
             SqlInjection,
             "quote_tautology",
             7.0,
-            r#"['"]\s*\)*\s*(or|and|\|\||&&)\s*\(*\s*['"]?\w*['"]?\s*\)*\s*(=|<>|!=|<|>|\blike\b|\bis\s+(not\s+)?(null|true|false)\b|[-*^&|+/%])"#,
+            concat!(
+                r#"['"]\s*\)*\s*(or\b|and\b|\|\||&&)\s*\(*\s*"#,
+                r#"(['"]?\w*['"]?\s*\)*\s*(=|<>|!=|<|>|\blike\b|\bis\s+(not\s+)?(null|true|false)\b)"#,
+                r#"|('[\w\s]*'|"[\w\s]*"|\d+)\s*\)*\s*(\|\||[-*^&|+/%])\s*[-+~!]*\s*[\w'"(@]"#,
+                r#"|['"]?\w*['"]?\s*\)*\s*(\|\||[-*^&|+/%])\s*$)"#,
+            ),
         ),
         i(
             SqlInjection,

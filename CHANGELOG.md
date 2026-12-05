@@ -132,6 +132,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   around a URL and a file name ending in a restricted one no longer count.
   **Behaviour change:** a bare internal address with a port (`10.1.2.3:443`, no scheme, no
   path) is `ssrf_internal_address` from `paranoia = 2`, no longer at 1.
+- **`quote_tautology` reads `or` / `and` as words** (WAF): a closed string followed by
+  `"order-…`, `'android-…` or `'oreal|…` is no longer `' or …`, and arithmetic after the
+  logic operator counts between literals, numbers or quoted words (`' or ''-'`,
+  `'||'inj'||'`) or with the operator last (`' or xyz-`), not between the bare fields of a
+  delimited beacon (`"||cart|…`, `"||-|1700000000000|…`). Development half of the
+  open-appsec legitimate set, `oa_replay`: 4 635 to 4 392 requests blocked (SQL injection
+  830 to 571), none newly blocked. Given up: three OWASP CRS tests of paranoia-2 rules that
+  matched for a wrong reason (`'2021-04-11'` read as a subtraction, `'5'orig…` as `or`,
+  `' or-- -`). Tested by us only.
 - New indicators from the CRS SQL injection and RCE work (shell names split by quotes or
   built by expansions, Windows and PowerShell commands, Shellshock, fork bombs, SQL dialect
   and JSON operators), XML attribute values and text inspected as values, and
