@@ -154,6 +154,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `%00` by chance. Query, form, cookie and path values are unchanged. Development half of
   the open-appsec legitimate set, `oa_replay`: 4 363 to 4 300 requests blocked (path
   traversal 260 to 196), none newly blocked. Tested by us only.
+- **An SVG of shapes alone is no dangerous tag** (WAF): `<svg` no longer counts as
+  `dangerous_tag` when every tag in the value is an SVG drawing element (`path`, `rect`,
+  `polygon`, `text`, `g`, gradients, clips, masks…) and nothing in it is an event handler,
+  a loading attribute (`href`, `src`, `xlink:href`…), a CSS `url(` outside the document
+  or another loading CSS function, a possible CSS escape, `expression(`, `@import` or a
+  script URI: an icon in a data URI, a logo, an uploaded drawing. `a`, `image`, `use`,
+  `foreignObject`, `script`, `style` and the animation elements keep it, as does any other
+  dangerous tag beside the SVG. Development half of the open-appsec legitimate set,
+  `oa_replay`: 4 300 to 4 263 requests blocked (XSS 356 to 319), none newly blocked.
+  OWASP CRS negative test 933100-64 (an empty SVG) scores 0 instead of 4. Tested by us
+  only.
 - New indicators from the CRS SQL injection and RCE work (shell names split by quotes or
   built by expansions, Windows and PowerShell commands, Shellshock, fork bombs, SQL dialect
   and JSON operators), XML attribute values and text inspected as values, and

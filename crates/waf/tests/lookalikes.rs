@@ -1,7 +1,8 @@
-//! Legitimate values that look like shell or SQL injection (GraphQL, delimited lists and
-//! beacons, bot-manager sensor strings, stack traces, cookies), each beside the attacks
-//! the narrowed rules must still block. The benign values are made up in the shape of
-//! recorded traffic (open-appsec benchmark, development half); none is copied from it.
+//! Legitimate values that look like shell, SQL, script or file-path injection (GraphQL,
+//! delimited lists and beacons, bot-manager sensor strings, stack traces, cookies, click
+//! trackers' records, SVG icons), each beside the attacks the narrowed rules must still
+//! block. The benign values are made up in the shape of recorded traffic (open-appsec
+//! benchmark, development half); none is copied from it.
 
 use pattern_guard_waf::Inspector;
 
@@ -241,6 +242,66 @@ fn nul_in_json_counts_where_it_ends_a_path() {
         (
             "json.setup",
             "data:application/zip;base92,=/fc)f/6#`k=f}o%00t?b4gf0",
+        ),
+    ] {
+        let s = score(&w, location, v);
+        assert!(s < BLOCK, "{location} {v:?} scored {s}");
+    }
+}
+
+/// An SVG of shapes alone (an icon in a data URI, a logo, an uploaded drawing) runs and
+/// loads nothing; SVG that runs script, links, loads or animates, or sits beside another
+/// dangerous tag, still blocks.
+#[test]
+fn svg_of_shapes_alone_is_no_dangerous_tag() {
+    let w = Inspector::new();
+    for attack in [
+        "\"><svg onload=alert(1)>",
+        "\"><svg/onload=alert(1)><path d=\"m0 0\"/></svg>",
+        "\"><svg><script>alert(1)</script></svg>",
+        "\"><svg><a xlink:href=\"javascript:alert(1)\"><text x=\"1\">x</text></a></svg>",
+        "\"><svg><animate attributename=\"href\" values=\"javascript:alert(1)\"/></svg>",
+        "\"><svg><set attributename=\"onmouseover\" to=\"alert(1)\"/></svg>",
+        "\"><svg><use href=\"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=#x\"/></svg>",
+        "\"><svg><image href=\"//evil.example/x.png\"/></svg>",
+        "\"><svg><path d=\"m0 0\" style=\"fill:url(//evil.example/p.svg#g)\"/></svg>",
+        "\"><svg><path d=\"m0 0\"/></svg><iframe src=\"//evil.example/\"></iframe>",
+        "\"><svg><foreignobject><iframe src=\"//evil.example/\"></iframe></foreignobject></svg>",
+        "\"><svg><desc><![cdata[</desc><img src=x onerror=alert(1)>]]></desc></svg>",
+        "\"><svg><g><rect width=\"9\" height=\"9\" onclick=\"alert(1)\"/></g></svg>",
+        "\"><svg><rect width=\"9\" style=\"background:image-set('//evil.example/x' 1x)\"/></svg>",
+        "\"><svg><rect width=\"9\" fill=\"\\75 rl(//evil.example/p.svg#g)\"/></svg>",
+    ] {
+        let s = score(&w, "query:q", attack);
+        assert!(s >= BLOCK, "{attack:?} scored {s}");
+    }
+    let icon = "data:image/svg xml,<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#333\" d=\"M12 2l3 7h7l-6 4 2 7-6-4-6 4 2-7-6-4h7z\"/></svg>";
+    let button = format!(
+        "{{\"classlist\":\"map-control\",\"destination\":\"\",\"id\":\"\",\"imageurl\":\"{}\",\"innertext\":\"\",\"numchildbuttons\":0,\"tag\":\"button\",\"type\":\"button\",\"name\":\"\",\"value\":\"\"}}",
+        icon.replace('"', "\\\"")
+    );
+    for (location, v) in [
+        ("query:cd[buttonFeatures]", button.as_str()),
+        (
+            "json.req[0].md.md[3].tagData.logo",
+            "data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" viewBox=\"0 0 200 80\"><path fill=\"#123456\" d=\"M10 10h50v20h-50z\"/><text x=\"70\" y=\"40\" font-size=\"20\">Shop</text></svg>",
+        ),
+        (
+            "path",
+            "/css/vendor/data:image/svg+xml;utf8,<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"16\" height=\"12\" viewBox=\"0 0 16 12\"><polygon points=\"0,0 16,0 8,12\" style=\"fill:rgb(40,40,40)\"></polygon></svg>",
+        ),
+        (
+            "json.resources[3].n",
+            "data:image/svg+xml;utf8,<svg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='40px' height='20px' viewBox='0 0 40 20' focusable='false'><defs><clipPath id='c'><rect width='40' height='20'/></clipPath></defs><line clip-path='url(#c)' fill='none' stroke='#000' x1='40' y1='0' x2='0' y2='20' style='stroke:rgb(200,200,200); stroke-width:2' /></svg>",
+        ),
+        (
+            "body:file",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"> <path d=\"M30,1h40l29,29v40l-29,29h-40l-29-29v-40z\" stroke=\"#000\" fill=\"none\"/> <text x=\"50\" y=\"68\" font-size=\"48\" fill=\"#fff\" text-anchor=\"middle\"><![CDATA[404]]></text> </svg>",
+        ),
+        // base64 of an SVG of a framed square with a non-scaling stroke
+        (
+            "json.variables.cartItems[0].configuration.outline",
+            "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj4KICA8ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1MCA1MCkiPgogICAgPHJlY3QgeD0iLTQwIiB5PSItNDAiIHdpZHRoPSI4MCIgaGVpZ2h0PSI4MCIgc3R5bGU9ImZpbGw6IG5vbmU7IHN0cm9rZTogYmx1ZTsgc3Ryb2tlLXdpZHRoOiAxOyB2ZWN0b3ItZWZmZWN0OiBub24tc2NhbGluZy1zdHJva2U7Ii8+CiAgPC9nPgo8L3N2Zz4=",
         ),
     ] {
         let s = score(&w, location, v);

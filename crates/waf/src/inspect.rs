@@ -614,6 +614,12 @@ impl Inspector {
                 if name == "js_uri_call" && inert_script_uris(v) {
                     continue;
                 }
+                // an SVG of shapes alone (`data:image/svg+xml,<svg …><path d="…"/></svg>`,
+                // a button's icon in a click tracker's record) runs and loads nothing, no
+                // more than a `<div>` does
+                if name == "dangerous_tag" && inert_svg_drawing(v) {
+                    continue;
+                }
                 // `query q($where: Filter) { items(where: $where) }`: a GraphQL variable
                 // that happens to be called `where`, not Mongo's `$where` key
                 if name == "mongo_where" && graphql_where_variables(v) {
@@ -1683,6 +1689,128 @@ fn void_literal_then_nothing(script: &str, opener: Option<char>) -> bool {
     name > 0 && param[name..].starts_with('=') && !param[name + 1..].starts_with(['=', '>'])
 }
 
+/// SVG elements that draw shapes and text, group and name them, or paint them with
+/// gradients, clips and masks: none runs script, loads a resource or navigates. Not in
+/// it: `a`, `image`, `use`, `foreignobject`, `script`, `style`, the animation elements
+/// (`set`, `animate`…, which can set an attribute to a script URI), `feimage`.
+const SVG_DRAWING: &[&str] = &[
+    "svg",
+    "g",
+    "defs",
+    "title",
+    "desc",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "text",
+    "tspan",
+    "lineargradient",
+    "radialgradient",
+    "stop",
+    "clippath",
+    "mask",
+];
+
+/// Attributes that load, link or submit (`xlink:href` included).
+const LOADING_ATTRIBUTES: &[&str] = &[
+    "href",
+    "src",
+    "srcdoc",
+    "srcset",
+    "action",
+    "formaction",
+    "background",
+    "lowsrc",
+    "dynsrc",
+    "data",
+];
+
+/// Whether `v` (decoded, lower-cased) is an SVG of shapes alone: it has an `<svg` tag,
+/// every tag in it, opening or closing, wherever it stands (in a comment or CDATA too, as
+/// HTML outside SVG would read those) is one of [`SVG_DRAWING`], and nothing in it is an
+/// event handler (`on…=`), an attribute of [`LOADING_ATTRIBUTES`], a CSS `url(` other than
+/// a reference inside the document (`url(#clip)`), another CSS function that loads
+/// (`image-set(`…), a backslash that could be a CSS escape, `expression(`, `@import`, a
+/// behaviour binding or a script URI. Such markup runs and loads nothing wherever it is
+/// reflected:
+/// as page content it draws; after a quote breaks out of an attribute, what follows is
+/// shapes, which HTML outside SVG reads as unknown, inert elements; served as an image or
+/// a file it is a picture.
+fn inert_svg_drawing(v: &str) -> bool {
+    let b = v.as_bytes();
+    let mut svg = false;
+    for (i, _) in v.match_indices('<') {
+        // `< svg`, `</ svg>` as the tag indicators read them
+        let rest = v[i + 1..].trim_start();
+        let rest = rest.strip_prefix('/').map_or(rest, str::trim_start);
+        if !rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue; // `<!--`, `<![cdata[`, `<?xml`, `< 3`
+        }
+        let len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
+            .unwrap_or(rest.len());
+        let name = &rest[..len];
+        if !SVG_DRAWING.contains(&name) {
+            return false;
+        }
+        svg |= name == "svg";
+    }
+    if !svg {
+        return false;
+    }
+    // `name` as an attribute: not glued to a longer name before it, `=` after it
+    let attribute = |name: &str| {
+        v.match_indices(name).any(|(i, _)| {
+            let glued =
+                i > 0 && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'-' | b'_'));
+            !glued && v[i + name.len()..].trim_start().starts_with('=')
+        })
+    };
+    let handler = v.match_indices("on").any(|(i, _)| {
+        let glued = i > 0 && b[i - 1].is_ascii_alphanumeric();
+        let rest = &v[i + 2..];
+        let len = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .len();
+        !glued && len > 0 && rest[len..].trim_start().starts_with('=')
+    });
+    let outside_url = v.match_indices("url(").any(|(i, _)| {
+        !v[i + 4..]
+            .trim_start()
+            .trim_start_matches(['"', '\''])
+            .starts_with('#')
+    });
+    // a backslash other than JSON's `\"` and `\/` could be a CSS escape (`\75 rl(` is
+    // `url(`)
+    let css_escape = v
+        .match_indices('\\')
+        .any(|(i, _)| !v[i + 1..].starts_with(['"', '/']));
+    !handler
+        && !outside_url
+        && !css_escape
+        && !LOADING_ATTRIBUTES.iter().any(|a| attribute(a))
+        && ![
+            "image-set(",
+            "image(",
+            "cross-fade(",
+            "src(",
+            "expression(",
+            "@import",
+            "behavior",
+            "-moz-binding",
+            "javascript:",
+            "vbscript:",
+            "livescript:",
+        ]
+        .iter()
+        .any(|p| v.contains(p))
+}
+
 /// Whether `v` (decoded, lower-cased) is a GraphQL operation in which every `$where` is a
 /// variable: declared with a type in the operation's variable list
 /// (`query offers($id: ID!, $where: OfferFilter) {`) or passed as an argument after it
@@ -2354,6 +2482,39 @@ mod tests {
         ] {
             assert!(score("query:link_url", v) >= 7.0, "{v}");
             assert!(score("cookie:s_x", v) >= 7.0, "{v}");
+        }
+    }
+
+    /// Shapes, text, gradients, clips: inert. Anything that runs, loads, links, animates or
+    /// could hide a CSS function in an escape: not.
+    #[test]
+    fn inert_svg_drawing_is_shapes_alone() {
+        for v in [
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"m0 0h9\"/></svg>",
+            "data:image/svg+xml,<svg viewbox=\"0 0 9 9\"><g><rect width=\"9\"/><text>a</text></g></svg>",
+            "<svg><defs><clippath id=\"c\"><rect/></clippath></defs><path clip-path=\"url(#c)\" d=\"m0\"/></svg>",
+            "{\"icon\":\"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\"><path d=\\\"m0\\\"/><\\/svg>\"}",
+            "<?xml version=\"1.0\"?><svg><polygon points=\"0,0 9,0 4,9\"/></svg>",
+        ] {
+            assert!(inert_svg_drawing(v), "{v}");
+        }
+        for v in [
+            "<path d=\"m0\"/>",
+            "<svg><path/></svg><img src=x>",
+            "<svg><image href=\"//x.example/a.png\"/></svg>",
+            "<svg><use href=\"#a\"/></svg>",
+            "<svg><path xlink:href=\"//x.example/\"/></svg>",
+            "<svg/onload=x()>",
+            "<svg><path d=\"m0\" data-x=\"1\" onclick=\"x()\"/></svg>",
+            "<svg><path d=\"m0\" style=\"fill:url(http://x.example/#a)\"/></svg>",
+            "<svg><rect style=\"background:image-set('//x.example/a' 1x)\"/></svg>",
+            "<svg><rect fill=\"\\75 rl(//x.example/a#b)\"/></svg>",
+            "<svg><!-- <script>x()</script> --></svg>",
+            "<svg><desc><![cdata[</desc><b>x</b>]]></desc></svg>",
+            "<svg><text>javascript:x()</text></svg>",
+            "<svg><animate attributename=\"fill\" to=\"red\"/></svg>",
+        ] {
+            assert!(!inert_svg_drawing(v), "{v}");
         }
     }
 
