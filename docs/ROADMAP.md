@@ -13,7 +13,7 @@ mode on a real site for 30 days without a wrong block on a money path.
 
 | Stage | Work | Done when | Now |
 |---|---|---|---|
-| **1. Stop blocking real users** | Reduce the WAF's false positives on recorded real traffic, working on the development half of the sites only ([BENCHMARKS.md](BENCHMARKS.md), open-appsec set) | The hold-out half shows **under 0.5 % of legitimate requests blocked**, with the attacks blocked on that set no lower than 83 % | 3.17 % blocked (whole set, 2026-12-02) |
+| **1. Stop blocking real users** | Reduce the WAF's false positives on recorded real traffic, working on the development half of the sites only ([BENCHMARKS.md](BENCHMARKS.md), open-appsec set) | The hold-out half shows **under 0.5 % of legitimate requests blocked**, with the attacks blocked on that set no lower than 83 % | **Met 2026-12-05:** 0.475 % blocked on the hold-out half, attacks 83.37 % ([BENCHMARKS.md](BENCHMARKS.md#after-fb3b294-2026-12-05)) |
 | **2. Prove it on a real deployment** | Deploy the current build; close live findings A-1 to A-7 ([LIVE-FINDINGS.md](LIVE-FINDINGS.md)), each with its seven clean days; then prevent mode for the WAF with the behavioural engine watching (`detect_layers = ["behaviour"]`) | **30 days in that mode with no wrong block** in the weekly reviews | detect mode since 2026-11-29; A-1 to A-3 and A-6 in their clean days |
 | **3. Catch more, without undoing stage 1** | The known misses, largest first: path traversal, then cross-site scripting and command injection | The outside attack set **above 90 %** and GoTestWAF **above 80**, with stage 1's number still holding on the hold-out half | 83.3 % and 70.15 |
 | **4. Cut it down and ship** | Split the features into core (proven in stages 1 to 3) and experimental (off by default, labelled); final docs; release | Every core feature has outside or live evidence, and 1.0 is tagged | about 110 features, most tested by us only |
@@ -65,13 +65,14 @@ Measured by tools and data we did not write (2026-12-02, [BENCHMARKS.md](BENCHMA
 3.17 % of 1 012 258 recorded legitimate requests blocked and 83.3 % of 73 924 attacks
 blocked (open-appsec's comparison set); GoTestWAF 70.15 of 100; 2 188 of 2 989 OWASP CRS
 tests passed through go-ftw; slowloris and slow body withstood, slow read cut after a
-minute (slowhttptest).
+minute (slowhttptest). Since then (2026-12-05): 0.475 % of the hold-out half blocked, attacks
+unchanged.
 
 ## 3. KPIs (tracked every release)
 
 | KPI | Now | Target for 1.0 |
 |---|---|---|
-| Legit requests **blocked**, recorded traffic of real sites (open-appsec set, hold-out half) | 3.17 % (whole set) | ≤ 0.5 % to leave stage 1; ≤ 0.1 % for 1.0 |
+| Legit requests **blocked**, recorded traffic of real sites (open-appsec set, hold-out half) | 0.475 % (hold-out half, 2026-12-05) | ≤ 0.5 % to leave stage 1; ≤ 0.1 % for 1.0 |
 | Legit requests **blocked**, real shadow traffic | 0 wrong WAF blocks in the first reviews (one small API) | ≤ 0.05 % |
 | Legit requests challenged, real shadow traffic | unknown | ≤ 0.5 % |
 | WAF hold-out detection (SecLists/fuzzdb, never tuned on), per class | 75–99 % | ≥ 85 % every class |

@@ -124,7 +124,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Far fewer false positives on recorded browsing** (WAF): on the hold-out half of the
-  open-appsec legitimate set, 0.51 % of requests are blocked at paranoia 1 (2.67 % before),
+  open-appsec legitimate set, 0.475 % of requests are blocked at paranoia 1 (2.67 % before),
   with the attack set, GoTestWAF and the hold-out attack lists unchanged or slightly up
   ([benchmarks](docs/BENCHMARKS.md#after-the-false-positive-work-of-2026-12-04)). Shell
   commands are read by a shell's grammar; SQL breakouts must go on as SQL; session fixation

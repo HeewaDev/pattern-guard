@@ -110,7 +110,26 @@ Left, on the development half: Java serialised objects in one site's cookie (1 6
 serialisation streams), SQL indicators on analytics text and query languages in parameters
 (830), shell indicators on bot-sensor strings (751), bodies over `inspect_body_bytes`
 (about 345), HTML in rich-text fields. The stage-1 target of docs/ROADMAP.md is below 0.5 %
-on the hold-out half: 0.51 % is not there yet.
+on the hold-out half: 0.51 % is not there yet (met on 2026-12-05, below).
+
+### After `fb3b294` (2026-12-05)
+
+One more narrowing on the development half (`quote_tautology`: `or` / `and` as whole words,
+SQL operands around arithmetic), then the hold-out half and the attack set measured again
+through the gateway (`[waf] paranoia = 1`, at `a218562`, the same WAF code):
+
+| | 2026-12-04 | 2026-12-05 |
+|---|---|---|
+| Development half, legitimate requests blocked (`oa_replay`) | 4 635 (0.90 %) | 4 392 of 515 194 (0.85 %) |
+| **Hold-out half, legitimate requests blocked** | 2 538 of 497 064 (0.51 %) | **2 360 of 497 064 (0.475 %)** |
+| Attacks blocked | 61 628 of 73 924 (83.37 %) | 61 628 (83.37 %) |
+
+The stage-1 target of [ROADMAP.md](ROADMAP.md), below 0.5 % on the hold-out half with the
+attacks blocked no lower than 83 %, is met. Largest causes left on the hold-out half (decision
+log, strongest finding): bodies over `inspect_body_bytes` (405), `shell_chained_command` (398),
+`quote_comment` (263), `html_breakout` (203), `restricted_file` (185), `body_charset` (152).
+
+Reproduce: `HALF=holdout PARANOIA=1 scripts/bench_openappsec.sh`.
 
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two
