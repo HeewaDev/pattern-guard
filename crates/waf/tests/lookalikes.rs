@@ -199,6 +199,55 @@ fn void_script_uri_closed_by_its_own_quote_runs_nothing() {
     }
 }
 
+/// A NUL in a JSON string counts where it cuts a file name or path short; binary data sent
+/// as a JSON string and a bot-manager sensor string with a `%00` by chance are not paths.
+/// Everywhere else a NUL counts as before.
+#[test]
+fn nul_in_json_counts_where_it_ends_a_path() {
+    let w = Inspector::new();
+    for (location, attack) in [
+        ("json.file", "shell.php\0.jpg"),
+        ("json.file", "shell.php%00.jpg"),
+        ("json.avatar", "../../uploads/avatar.png\0"),
+        ("json.template", "/var/www/html/index.php\0"),
+        ("json.path", "c:\\inetpub\\wwwroot\\web.config\0.txt"),
+        ("json.lang", "..\\..\\x\0"),
+        ("json.include", "http://evil.example/x.txt?\0"),
+        ("json[0].name", "report.pdf\0junk\0.png"),
+        ("query:file", "abc\0def"),
+        ("cookie:lang", "2;0;x\0"),
+        ("body:name", "\u{1f}\u{8b}\u{8}\0\0"),
+    ] {
+        let s = score(&w, location, attack);
+        assert!(s >= BLOCK, "{location} {attack:?} scored {s}");
+    }
+    for (location, v) in [
+        (
+            "json.sensor_data",
+            "3;0;1;0;1234567;Qm9vbGVhbkZpZWxkcw0123456789AbCdEf=;9,17,0,1,2,56;t\"qx$\"d1\"%j=\"9p*t%hu?>w e4,q\"8j\"`c4r~r\"f%00dtv\"m*>\"@?||2",
+        ),
+        (
+            "json.sensor_data",
+            "2;0;3333333;4444444;8,20,0,0,1,0;y&l2$-!+!e,b m6i%00u%j%bz55(}q.c5#{b2v]gq&t1:c6",
+        ),
+        (
+            "json.pvvf[0].vid",
+            "[\"x^\u{8c}=\u{e}\u{80} \u{18}c\0\u{92}mz\"]",
+        ),
+        (
+            "json[0].eventBody.header.guid",
+            "\u{e8}t\u{2}m\u{80}\u{e6}@\0\u{83}\0",
+        ),
+        (
+            "json.setup",
+            "data:application/zip;base92,=/fc)f/6#`k=f}o%00t?b4gf0",
+        ),
+    ] {
+        let s = score(&w, location, v);
+        assert!(s < BLOCK, "{location} {v:?} scored {s}");
+    }
+}
+
 /// GraphQL queries, delimited lists, beacons and stack traces.
 #[test]
 fn shell_lookalikes_stay_below_block() {

@@ -147,6 +147,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `void('0')`. Script after the URI, or a quote that didn't open it (`void(0);'<b>…'`),
   still blocks. Development half of the open-appsec legitimate set, `oa_replay`: 4 392 to
   4 363 requests blocked (XSS 385 to 356), none newly blocked. Tested by us only.
+- **A NUL in a JSON string counts where it cuts a path short** (WAF): `null_byte` (7) in a
+  JSON value or key now needs a file name or path before the first NUL (`shell.php\0.jpg`,
+  `../x\0`: at most 4 096 bytes, a `.`, `/` or `\`, no control characters, `<>"|;` or
+  backtick), not binary data sent as a JSON string or a bot-manager sensor string with a
+  `%00` by chance. Query, form, cookie and path values are unchanged. Development half of
+  the open-appsec legitimate set, `oa_replay`: 4 363 to 4 300 requests blocked (path
+  traversal 260 to 196), none newly blocked. Tested by us only.
 - New indicators from the CRS SQL injection and RCE work (shell names split by quotes or
   built by expansions, Windows and PowerShell commands, Shellshock, fork bombs, SQL dialect
   and JSON operators), XML attribute values and text inspected as values, and

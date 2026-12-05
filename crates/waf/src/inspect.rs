@@ -719,10 +719,12 @@ impl Inspector {
                 }
             }
             // Binary upload bodies and files legitimately contain NUL bytes; parameters
-            // never should.
+            // never should. A JSON string carries binary data and bot-manager sensor
+            // strings as text, so there a NUL counts where it cuts a file name short.
             if location != "body"
                 && !scan.in_file.get()
                 && (decoded.contains('\0') || raw.to_ascii_lowercase().contains("%00"))
+                && (!location.starts_with("json") || nul_ends_a_path(&decoded))
             {
                 add(PathTraversal, "null_byte", 7.0);
             }
@@ -1462,6 +1464,27 @@ fn path_value(v: &str) -> bool {
             || v.starts_with('.')
             || v.starts_with("file:")
             || (b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')))
+}
+
+/// Whether the first NUL in `v` (decoded) ends what reads as a file name or path: the part
+/// a C-level file API keeps when it stops at the NUL (`shell.php` of `shell.php\0.jpg`,
+/// `../x` of `../x\0`), the only thing a NUL does in a JSON string that other indicators
+/// don't see. That part is at most 4 096 bytes (`PATH_MAX`), has a `.`, `/` or `\` in it (a
+/// name with an extension, or a path), and holds no control characters, `<` `>` `"` `|`
+/// (which a Windows file name can't hold), `;` or backtick. Binary data sent as a JSON
+/// string and bot-manager sensor strings (`2;0;…`, random punctuation with a `%00` by
+/// chance) have a NUL after other text.
+fn nul_ends_a_path(v: &str) -> bool {
+    let Some(end) = v.find('\0') else {
+        return false;
+    };
+    let before = &v[..end];
+    !before.is_empty()
+        && before.len() <= 4096
+        && before.contains(['.', '/', '\\'])
+        && !before
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | ';' | '`'))
 }
 
 fn diverse(v: &str) -> bool {
