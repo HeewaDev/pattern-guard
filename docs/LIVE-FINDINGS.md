@@ -139,8 +139,8 @@ logged as a would-be WAF block at `cookie:a`.
 
 ### Days 3 and 4 on `3c4b304` (2026-12-04 22:02 to 2026-12-05 19:58 UTC)
 
-The decision log keeps about 22 hours; this is all of it when read. Read by a script that prints
-counts and shapes only.
+The decision log's current file; earlier days are rotated daily and kept compressed beside it.
+Read by a script that prints counts and shapes only.
 
 | | |
 |---|---|
