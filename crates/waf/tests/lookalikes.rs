@@ -217,7 +217,7 @@ fn nul_in_json_counts_where_it_ends_a_path() {
         ("json[0].name", "report.pdf\0junk\0.png"),
         ("query:file", "abc\0def"),
         ("cookie:lang", "2;0;x\0"),
-        ("body:name", "\u{1f}\u{8b}\u{8}\0\0"),
+        ("body:name", "test\0"),
     ] {
         let s = score(&w, location, attack);
         assert!(s >= BLOCK, "{location} {attack:?} scored {s}");
@@ -243,6 +243,37 @@ fn nul_in_json_counts_where_it_ends_a_path() {
             "json.setup",
             "data:application/zip;base92,=/fc)f/6#`k=f}o%00t?b4gf0",
         ),
+    ] {
+        let s = score(&w, location, v);
+        assert!(s < BLOCK, "{location} {v:?} scored {s}");
+    }
+}
+
+/// A NUL after control characters is part of binary data (a gzip body read as a form
+/// field's name, a cookie of raw bytes), not a path cut short; a NUL after text, a name or
+/// a path still counts in every location.
+#[test]
+fn nul_in_binary_data_is_no_truncation() {
+    let w = Inspector::new();
+    for (location, attack) in [
+        ("query:test", "test1%00"),
+        ("query:op", "/etc/passwd%00"),
+        ("cookie:lang", "../../../etc/passwd%00"),
+        ("cookie:theme", "dark%00.css"),
+        ("body:file", "shell.php%00.jpg"),
+        ("param-name:test", "test\0"),
+        ("query:x", "\u{e9}t\u{e9}%00"),
+    ] {
+        let s = score(&w, location, attack);
+        assert!(s >= BLOCK, "{location} {attack:?} scored {s}");
+    }
+    for (location, v) in [
+        (
+            "body-name",
+            "\u{1f}\u{8b}\u{8}\0\0\0\0\0\0\u{3}\u{ed}vms\u{f3}f",
+        ),
+        ("cookie:zsc", "%a3%03v%d1%a3%29x%2d%18%00w%9c%3b"),
+        ("cookie:zsc", "s%ff%06%e2%1a%20%ad%18%00%c4"),
     ] {
         let s = score(&w, location, v);
         assert!(s < BLOCK, "{location} {v:?} scored {s}");

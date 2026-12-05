@@ -725,11 +725,14 @@ impl Inspector {
                 }
             }
             // Binary upload bodies and files legitimately contain NUL bytes; parameters
-            // never should. A JSON string carries binary data and bot-manager sensor
-            // strings as text, so there a NUL counts where it cuts a file name short.
+            // never should, unless the NUL is part of binary data (control characters
+            // before it: no path to cut short). A JSON string carries binary data and
+            // bot-manager sensor strings as text, so there a NUL counts where it cuts a
+            // file name short.
             if location != "body"
                 && !scan.in_file.get()
                 && (decoded.contains('\0') || raw.to_ascii_lowercase().contains("%00"))
+                && !nul_in_binary(&decoded)
                 && (!location.starts_with("json") || nul_ends_a_path(&decoded))
             {
                 add(PathTraversal, "null_byte", 7.0);
@@ -1491,6 +1494,15 @@ fn nul_ends_a_path(v: &str) -> bool {
         && !before
             .chars()
             .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | ';' | '`'))
+}
+
+/// Whether control characters (other than white space, which `v`, decoded, holds as
+/// spaces) come before the first NUL in `v`: binary data (a gzip header read as a form
+/// field's name, a cookie of raw bytes), not a path that the NUL cuts short, since no file
+/// an attacker wants to reach has a control character in its name.
+fn nul_in_binary(v: &str) -> bool {
+    v.find('\0')
+        .is_some_and(|end| v[..end].chars().any(char::is_control))
 }
 
 fn diverse(v: &str) -> bool {

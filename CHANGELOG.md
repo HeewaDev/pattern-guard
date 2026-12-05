@@ -165,6 +165,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `oa_replay`: 4 300 to 4 263 requests blocked (XSS 356 to 319), none newly blocked.
   OWASP CRS negative test 933100-64 (an empty SVG) scores 0 instead of 4. Tested by us
   only.
+- **A NUL inside binary data is no truncated path** (WAF): `null_byte` no longer counts
+  when control characters come before the first NUL (a gzip body read as a form field's
+  name, a cookie of raw bytes): no file an attacker wants has a control character in its
+  name. A NUL after text, a name or a path counts in every location as before
+  (`test1%00`, `/etc/passwd%00`). Development half of the open-appsec legitimate set,
+  `oa_replay`: 4 263 to 4 252 requests blocked (path traversal 196 to 185), none newly
+  blocked. Tested by us only.
 - New indicators from the CRS SQL injection and RCE work (shell names split by quotes or
   built by expansions, Windows and PowerShell commands, Shellshock, fork bombs, SQL dialect
   and JSON operators), XML attribute values and text inspected as values, and
