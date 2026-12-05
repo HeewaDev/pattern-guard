@@ -541,9 +541,10 @@ impl Shell {
                     let before = body[..i].chars().next_back();
                     let after = body[i + shape.len()..].chars().next();
                     // whole names, and a background `&` that is not `&&`
-                    !before.is_some_and(word)
-                        && !after.is_some_and(word)
-                        && !(shape.ends_with('&') && after == Some('&'))
+                    let part_of_more = before.is_some_and(word)
+                        || after.is_some_and(word)
+                        || (shape.ends_with('&') && after == Some('&'));
+                    !part_of_more
                 })
             })
         })
