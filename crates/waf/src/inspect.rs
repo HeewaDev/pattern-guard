@@ -1546,20 +1546,25 @@ fn is_table_row(v: &str) -> bool {
 }
 
 /// Whether every script URI in `v` (decoded, lower-cased) whose script starts with a name
-/// is `javascript:void` of a number (`void(0)`, `void 0`) that nothing extends into more
-/// code. A browser runs a `javascript:` URI's whole text as one script, and these leave it
-/// inert:
+/// is `javascript:void` of a number or a plain string (`void(0)`, `void 0`, `void('0')`)
+/// that nothing extends into more code. A browser runs a `javascript:` URI's whole text as
+/// one script, and these leave it inert:
 /// - the end of the value, or `;` (the statement ends);
 /// - `&name=`, the next parameter of a value that holds parameters (an analytics cookie
 ///   recording the clicked link): as script, `void(0)&name=…` assigns to an expression,
 ///   a syntax error, so nothing runs whatever follows;
 /// - a bracket that nothing opened (`void(0);}&…`): a syntax error as well;
 /// - a quote right after `void(0)` (the end of an HTML attribute): a string after an
-///   expression is a syntax error too.
+///   expression is a syntax error too;
+/// - after `;`, the quote that opened the URI (`"destination":"javascript:void(0);"`, a
+///   JSON string; `href='javascript:void(0);'`), then the end or what can follow a
+///   string there (`,` `}` `]` `)` `>` `/` `&` `;` or white space): the string, and with
+///   it the URI, ends at that quote, so its script is `void(0);` alone.
 ///
 /// Anything else is code: `void(0);alert(1)`, `void(alert(1))`, `void(0)&alert(1)`,
-/// `void(0)||x()`, a line break, comment or `,` before more script, and every
-/// `vbscript:` call.
+/// `void(0)||x()`, a line break, comment or `,` before more script, `void(0);'…'` (a
+/// string result replaces the page) unless that quote closes one that opened the URI,
+/// and every `vbscript:` call.
 fn inert_script_uris(v: &str) -> bool {
     let mut inert = false;
     for (i, _) in v.match_indices("script") {
@@ -1579,7 +1584,12 @@ fn inert_script_uris(v: &str) -> bool {
         if !named {
             continue;
         }
-        if vb || !void_literal_then_nothing(script) {
+        // the quote right before the scheme, if one opened the URI
+        let opener = v[..i - if vb { 2 } else { 4 }]
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, '"' | '\''));
+        if vb || !void_literal_then_nothing(script, opener) {
             return false;
         }
         inert = true;
@@ -1587,16 +1597,27 @@ fn inert_script_uris(v: &str) -> bool {
     inert
 }
 
-/// `void(0)`, `void 0` (any number) followed by what can't make it run code (see
-/// [`inert_script_uris`]).
-fn void_literal_then_nothing(script: &str) -> bool {
+/// `void(0)`, `void 0` (any number), `void('0')` (a string without quotes, backslashes or
+/// line breaks in it) followed by what can't make it run code (see [`inert_script_uris`]).
+/// `opener` is the quote that opened the URI, if one did.
+fn void_literal_then_nothing(script: &str, opener: Option<char>) -> bool {
     let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    // a string literal: its length with both quotes, 0 if `s` doesn't start with one
+    let string = |s: &str| {
+        let Some(q) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return 0;
+        };
+        match s[1..].find([q, '\\', '\n', '\r']) {
+            Some(end) if s[1 + end..].starts_with(q) => end + 2,
+            _ => 0,
+        }
+    };
     let Some(r) = script.strip_prefix("void") else {
         return false;
     };
     let rest = if let Some(inner) = r.trim_start().strip_prefix('(') {
         let inner = inner.trim_start();
-        let n = digits(inner);
+        let n = digits(inner).max(string(inner));
         match inner[n..].trim_start().strip_prefix(')') {
             Some(rest) if n > 0 => rest,
             _ => return false,
@@ -1620,6 +1641,13 @@ fn void_literal_then_nothing(script: &str) -> bool {
     // the end, or a bracket that nothing opened (`void(0);}`): a syntax error
     if rest.is_empty() || rest.starts_with([')', ']', '}']) {
         return true;
+    }
+    // the quote that opened the URI closes it, and the value goes on as a JSON document,
+    // an HTML tag or parameters would
+    if let Some(after) = opener.and_then(|q| rest.strip_prefix(q)) {
+        return after.is_empty()
+            || after.starts_with(char::is_whitespace)
+            || after.starts_with([',', '}', ']', ')', '>', '/', '&', ';']);
     }
     // `&name=` (not `==`, not `=>`): an assignment to `void(0)&name`
     let Some(param) = rest.strip_prefix('&') else {
@@ -2276,6 +2304,15 @@ mod tests {
         assert!(!inert_script_uris("javascript:void(0);'<b>'"));
         assert!(!inert_script_uris("javascript:void(0) 'x'"));
         assert!(!inert_script_uris("javascript:void(0)&x=>alert(1)"));
+        // the quote that opened the URI closes it after `;`; a string literal in `void()`
+        assert!(inert_script_uris("{\"d\":\"javascript:void(0);\",\"x\":1}"));
+        assert!(inert_script_uris("<a href='javascript:void(0);'>"));
+        assert!(inert_script_uris("javascript:void('0');"));
+        assert!(!inert_script_uris("\"javascript:void(0);\"+import('//x')"));
+        assert!(!inert_script_uris("'javascript:void(0);\""));
+        assert!(!inert_script_uris("javascript:void(0);\"x\""));
+        assert!(!inert_script_uris("javascript:void('0'+x());"));
+        assert!(!inert_script_uris("javascript:void('\\');x()//');"));
         for v in [
             "javascript:void(0);alert(1)",
             "javascript:void(alert(1))",

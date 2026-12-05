@@ -141,6 +141,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   830 to 571), none newly blocked. Given up: three OWASP CRS tests of paranoia-2 rules that
   matched for a wrong reason (`'2021-04-11'` read as a subtraction, `'5'orig…` as `or`,
   `' or-- -`). Tested by us only.
+- **`javascript:void(0);` closed by its own quote runs nothing** (WAF): a click tracker's
+  `"destination":"javascript:void(0);"` (a JSON string) or `href='javascript:void(0);'`
+  ends at the quote that opened it, so `js_uri_call` no longer fires there, nor on
+  `void('0')`. Script after the URI, or a quote that didn't open it (`void(0);'<b>…'`),
+  still blocks. Development half of the open-appsec legitimate set, `oa_replay`: 4 392 to
+  4 363 requests blocked (XSS 385 to 356), none newly blocked. Tested by us only.
 - New indicators from the CRS SQL injection and RCE work (shell names split by quotes or
   built by expansions, Windows and PowerShell commands, Shellshock, fork bombs, SQL dialect
   and JSON operators), XML attribute values and text inspected as values, and
