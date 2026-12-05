@@ -48,7 +48,7 @@ about false negatives. The WAF saw no payload attack, only path probes.
 | A-2 | 1 | A mobile-app user's first two requests (answered 200) would have been blocked and delayed | behaviour: `shared_evidence_only`, `client_new_actor_share`, `actor_fail_ratio`, `client_fail_ratio` | Reproduced (0.958 and 0.773; live 0.956 and 0.77, same reasons and order). The first hypothesis (many installs share one user agent) was wrong. The condition: the address's only earlier request failed (one 401 or 404) and the app's user agent had almost no other traffic for about 10 minutes. One failure out of one answer makes `actor_fail_ratio` 0.40 (+2.93) and the sparse pool makes `client_new_actor_share` 0.5 (+4.72). With 30 other app sessions in the window the same user scores 0.30 and is allowed. Which request failed live is unknown | fixed in the engine (`adaptive.evidence_half`): the same history now scores 0.442 and 0.185, forwarded. Deployed 2026-11-30 22:09 UTC. Closes after 7 clean live days |
 | A-3 | 2 | The fallback for uncertain behaviour is a proof-of-work challenge, which neither a mobile app nor a server can solve. With the challenge enabled, A-1 and A-2 would still fail | design | The engine has one idea of a legitimate client: a browser | fixed: `[clients]` declares each route's clients (browser, app, server), and an engine that is only unsure never blocks. Deployed 2026-11-30 22:09 UTC with every route `app` and the webhook routes `server`. Closes after 7 clean live days |
 | A-4 | 2 | False negatives can't be measured on this deployment | observability | `log.include_allowed` was off | turned on 2026-11-30 20:44 UTC; closes at the first review that reads allowed lines |
-| A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | fixed in the gateway: the block that reaches `bans.threshold` is logged with `would ban for <n>s`, and nothing is banned. Tested by us only (a regression test replays repeated blocks in detect mode). Deployed 2026-12-02 00:06 UTC. Closes when a live scan shows the note |
+| A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | fixed in the gateway: the block that reaches `bans.threshold` is logged with `would ban for <n>s`, and nothing is banned. Deployed 2026-12-02 00:06 UTC. **Closed 2026-12-05:** a live scan (240 requests in 4 s) logged `would ban for 600s` and nothing was banned (see days 3 and 4 below) |
 | A-6 | 1 | A supplier's webhook carries its secret as a path segment (that supplier does not sign its deliveries), and the decision log wrote it in clear: 3 lines in the first day. Turning on `log.include_allowed` would have written it on every delivery | log masking | `mask_url` masked a token only in the segment right after a credential word (`/webhooks/<token>`); here a provider name sits between (`/webhooks/<provider>/<token>`) | fixed (`b3c537c`): past `/webhooks/` or `/hooks/` a token is masked wherever it sits. Deployed 2026-11-30 22:09 UTC; a made-up secret sent afterwards was logged masked. The old lines were rewritten with the segment removed on 2026-12-01. Closes after 7 clean live days |
 | A-7 | 2 | The gateway's container runs with an open-file limit of 1 024 (15 in use when read, 2026-12-01). A proxied request takes two descriptors, so about 500 requests or held connections at once exhaust it; in the slowhttptest runs a gateway at that limit refused new clients for about a minute a wave under slow read | deployment (container defaults) | Docker's default soft limit; the compose file we shipped did not set `ulimits: nofile`, and the gateway said nothing at start. On this deployment a reverse proxy sits in front and holds the client connections, so the gateway sees only its pooled ones: low exposure today | fixed: the shipped compose file sets 65 536 and the gateway warns at start below 4 096. Deployed 2026-12-02 00:06 UTC with the same line in the deployment's compose file: the running container reads 65 536 and starts without the warning. Closed by that reading (a setting, not a decision on traffic) |
 
@@ -136,3 +136,22 @@ with it from 2026-11-29 to this upgrade, in detect mode, so nothing depended on 
 decision logs of that time can't say whether anyone used it, because such a header left no
 finding. Checked on live after the upgrade: an XSS cookie followed by a non-ASCII byte is
 logged as a would-be WAF block at `cookie:a`.
+
+### Days 3 and 4 on `3c4b304` (2026-12-04 22:02 to 2026-12-05 19:58 UTC)
+
+The decision log keeps about 22 hours; this is all of it when read. Read by a script that prints
+counts and shapes only.
+
+| | |
+|---|---|
+| Lines (every request: allowed ones are logged) | 5 778 |
+| Allowed | 5 559, of them 5 515 answered 2xx or 3xx; the highest risk among those was 0.16 |
+| Would have been mitigated | 219 (208 blocks, 11 delays), all on requests answered 4xx, from 2 addresses |
+| Supplier webhooks | 1 delivery (`POST`, answered 200), allowed at risk 0.095: the value A-1's fix gives |
+| 5xx answers | 0 |
+
+The 219: one scanner sent 240 requests in 4 seconds (WordPress and framework probes, all 404),
+218 of them judged by the behavioural engine; one other address asked for `/.env` and met the
+WAF. **A-5 seen live:** the scanner's block that reached `bans.threshold` carries
+`would ban for 600s`, and its later requests were judged as before (no `deny_list` decision),
+so nothing was banned. A-5 is closed by this line. No wrong decision in the window.
