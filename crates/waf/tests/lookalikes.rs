@@ -32,6 +32,12 @@ fn shell_and_sql_attacks_still_block() {
         "127.0.0.1\nuname -a",
         "127.0.0.1\n/usr/bin/id",
         "127.0.0.1 | id",
+        // a command line appended to the value a field holds, after a URL-encoded line
+        // break, or alone after a separator
+        "127.0.0.1%0aid",
+        "127.0.0.1%0d%0awhoami",
+        "127.0.0.1;pwd",
+        "| sleep 5",
         "x;id;whoami;uname",
         "d=/dev&&(sh)0>$d/tcp/10.0.0.1/4444",
         "' or 1=1--",
@@ -351,6 +357,8 @@ fn shell_lookalikes_stay_below_block() {
         ),
         ("json.query", "{\n  viewer {\n    id\n    login\n  }\n}"),
         ("body:c9", "color|cat|size"),
+        ("body:fields", "name\nid"),
+        ("json.label", "& More"),
         ("cookie:pv", "shop.example|cc|tabs|cart"),
         (
             "body",

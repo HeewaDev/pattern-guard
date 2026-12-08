@@ -4874,14 +4874,15 @@ async fn near_duplicates_of_a_blocked_payload_block_and_ban_the_iterating_client
     let attacker = "203.0.113.60";
     assert_eq!(post(attacker, "127.0.0.1; id").await, StatusCode::FORBIDDEN);
     // the payload with its trigger hidden still looks like command injection (score 5,
-    // below block_score): blocked for this client only, as a near-duplicate
+    // below block_score): blocked for this client only, as a near-duplicate (with an
+    // argument: `127.0.0.1; i\d` alone is a whole command line, blocked by itself)
     assert_eq!(
-        post("203.0.113.62", "127.0.0.1; i\\d").await,
+        post("203.0.113.62", "127.0.0.1; i\\d x").await,
         StatusCode::OK,
         "a client without a block is not affected"
     );
     assert_eq!(
-        post(attacker, "127.0.0.1; i\\d").await,
+        post(attacker, "127.0.0.1; i\\d x").await,
         StatusCode::FORBIDDEN
     );
     // edits that hide it completely (score 0) are counted; the fifth bans the client
@@ -5024,7 +5025,7 @@ async fn near_duplicates_in_detect_mode_are_logged_not_enforced() {
         ("content-type", "application/x-www-form-urlencoded"),
         ("x-forwarded-for", "203.0.113.70"),
     ];
-    for host in ["127.0.0.1; id", "127.0.0.1; i\\d", "127.0.0.1; i$9d"] {
+    for host in ["127.0.0.1; id", "127.0.0.1; i\\d x", "127.0.0.1; i$9d"] {
         let r = send(gw.addr, "POST", "/tools/ping", &hdrs, &body(host)).await;
         assert_eq!(r.status, StatusCode::OK, "detect mode never interferes");
     }

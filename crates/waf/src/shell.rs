@@ -164,6 +164,46 @@ struct Found {
     closed: bool,
     /// it has a long flag (`--version`)
     long_flag: bool,
+    /// it follows the value's start, or the one word a field holds, and a separator
+    /// (`| id`, `127.0.0.1;pwd`, `127.0.0.1\nid`)
+    appended: bool,
+}
+
+/// How a value starts, for a command line appended to it (see [`Found::appended`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// with a separator
+    Blank,
+    /// with one word of the kind a field holds, then a separator
+    Word,
+    /// otherwise
+    Other,
+}
+
+/// Command names that show the attacker something with no argument (`id`, `pwd`,
+/// `uname`, `ipconfig`): what an injected command alone runs. Not one of the English
+/// words on the command list (`more`, `top`, `date`, `watch`), nor a name of two letters
+/// that also abbreviates a field (`ps`, `ip`, `cc`); `id` and `ls` are the exceptions
+/// every probe list starts with.
+const PROBES: &[&str] = &[
+    "id", "ls", "pwd", "dir", "env", "uname", "whoami", "hostname", "ifconfig", "ipconfig",
+    "netstat", "printenv", "lsof", "arp",
+];
+
+/// Whether the command `name` alone is a probe: one of [`PROBES`] or a Windows tool (no
+/// English words on those lists).
+fn probe(name: &str) -> bool {
+    PROBES.contains(&name) || WINDOWS.contains(&name) || WINDOWS_LONG.contains(&name)
+}
+
+/// One word of the kind a field passed to a command holds: an address, a host or file
+/// name, a number (`127.0.0.1`, `example.com`, `photo.jpg`, `42`). File-name characters
+/// with a digit or a dot, no `=` (`a=1&b` is a query string).
+fn field_word(w: &str) -> bool {
+    w.len() <= 255
+        && file_chars(w)
+        && !w.contains('=')
+        && w.bytes().any(|b| b.is_ascii_digit() || b == b'.')
 }
 
 /// Whether a segment has a long flag (`--version`): prose writes `--` with spaces
@@ -622,6 +662,12 @@ impl Shell {
         // whether all segments so far were blank (with `$` or a backtick) and their
         // separators `;`, `&`, `|`, `(` or a line break
         let mut lead = true;
+        // What the value starts with, when a command line may follow it to the value's
+        // end: nothing (`| id`, `& sleep 5`) or the one word a field holds (`127.0.0.1`,
+        // `example.com`, `photo.jpg`), then `;`, `|`, `&` or a line break.
+        let mut start = Start::Other;
+        // whether every segment after the first, so far, was blank (`&&`, `;\n`)
+        let mut gap = true;
         loop {
             let (raw_segment, after, next) = {
                 let b = rest.as_bytes();
@@ -710,12 +756,26 @@ impl Shell {
             let own_line = !first
                 && norm.as_bytes()[norm.len() - rest.len() - 1] == b'\n'
                 && matches!(after, None | Some(b'\n'));
+            if first {
+                start = match segment.trim() {
+                    _ if !after.is_some_and(|a| b";|&\n".contains(&a)) => Start::Other,
+                    "" => Start::Blank,
+                    w if field_word(w) => Start::Word,
+                    _ => Start::Other,
+                };
+            }
+            // the segment follows that start (and blank segments only)
+            let appended = !first && start != Start::Other && gap;
+            // A command alone on the value's last line counts after that start
+            // (`127.0.0.1\nid`): a list has more than one item before it.
+            let appended_line = appended && next.is_none_or(|n| n.trim().is_empty());
             let command = command.filter(|c| {
-                ends && !(own_line
+                let list_item = own_line
                     && c.bare
                     && !c.globbed
                     && !c.after_empty
-                    && !obfuscated_names.contains(&c.name))
+                    && !obfuscated_names.contains(&c.name);
+                ends && (!list_item || (appended_line && probe(&c.name)))
             });
             // Inside backticks a shell runs a command too. Markdown uses them for inline
             // code, so there only a command hidden behind wildcards counts, or one whose
@@ -764,6 +824,7 @@ impl Shell {
                     last,
                     closed,
                     long_flag: long_flag(segment),
+                    appended,
                 });
             }
             found.extend(in_backticks.map(|(c, _)| Found {
@@ -776,7 +837,11 @@ impl Shell {
                 last,
                 closed: false,
                 long_flag: false,
+                appended: false,
             }));
+            if !first {
+                gap &= segment.trim().is_empty();
+            }
             index += 1;
             first = false;
             at_command = next_at_command;
@@ -817,7 +882,26 @@ impl Shell {
             let short_ok = solid(f) || (next | before) & 2 != 0;
             piped_ok && short_ok
         };
-        for f in found.iter().filter(|f| counts(f)) {
+        let counted: Vec<&Found> = found.iter().filter(|f| counts(f)).collect();
+        // The whole value is one command line after a separator, or after the one word a
+        // field holds: `| dir`, `& sleep 5`, `\nid`, `127.0.0.1;pwd`, `127.0.0.1\nid`,
+        // `photo.jpg&net view`, the shape of a value made to be appended to a command
+        // (`ping $host`). The command reads like one: a shell's arguments or its own, or
+        // a probe on its own; and its output goes nowhere (`| id |` is a table row).
+        let whole_line = match counted[..] {
+            [f] => {
+                f.main
+                    && f.appended
+                    && f.last
+                    && !f.piped
+                    && (f.c.has_args
+                        || f.long_flag
+                        || f.c.own_args
+                        || (f.c.bare && probe(&f.c.name)))
+            }
+            _ => false,
+        };
+        for f in counted {
             let (c, at_value_start, long_flag) = (&f.c, f.at_value_start, f.long_flag);
             commands += 1;
             // a command that reads like one: shell arguments, none at all, or a
@@ -854,12 +938,15 @@ impl Shell {
             out.push(("shell_chained_command", 5.0));
             // `;ps`, `&& id`: a value that starts by ending a command is made to be
             // appended to one (`ping $host`), when the command is on its own or has a
-            // shell's arguments (`;top Something else` is prose). Not `|`: a Markdown
-            // table row starts so.
+            // shell's arguments (`;top Something else` is prose). Not any `|`: a Markdown
+            // table row starts so; a `|`, `&` or line break when the value is one command
+            // line after it.
             let lead = norm.trim_start();
             let leading = lead.starts_with(';') || lead.starts_with("&&") || lead.starts_with("||");
-            if leading && chained_shellish {
+            if (leading && chained_shellish) || (whole_line && start == Start::Blank) {
                 out.push(("shell_leading_separator", 2.0));
+            } else if whole_line {
+                out.push(("shell_appended_command", 2.0));
             }
         } else if at_start {
             out.push(("shell_command_word", 3.0));
@@ -1688,6 +1775,53 @@ mod tests {
             "TypeError: a is undefined\n    at render (<anonymous>:12:34)\n    at <inline>:485:17374\n    at w (app.js:1:200)",
             "q#;a,]r:n/as -x|k%b(6,/nl&8|w.5 3|sh9 ;z;ls <s{b^t",
             "x;cat -q#! /x9{z}",
+        ] {
+            assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
+        }
+    }
+
+    #[test]
+    fn a_command_line_appended_to_a_field_value_scores_high() {
+        let s = Shell::new();
+        // the whole value: a separator, or the one word a field holds and a separator,
+        // then one command line to the end
+        for v in [
+            "| dir",
+            "& pwd",
+            "| sleep 5",
+            "& sleep 10",
+            "\nwhoami",
+            "127.0.0.1;pwd",
+            "127.0.0.1|netstat",
+            "127.0.0.1&&uname",
+            "127.0.0.1\nid",
+            "127.0.0.1\r\nwhoami\n",
+            "example.com\nuname",
+            "example.com&sleep 5",
+            "photo.jpg&net view",
+            "image.jpg&dsquery user",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+        }
+        // English words on the command list, table rows, lists of words, query strings,
+        // two-letter fields, and a command line inside text
+        for v in [
+            "| more",
+            "& more",
+            "shoes, bags & more",
+            "| top",
+            "| pwd |",
+            "| id | name |",
+            "name\nid",
+            "items:\nid\nname",
+            "1.2\ndate",
+            "v1.2|date",
+            "host|ip",
+            "10|ps",
+            "a=1&pwd",
+            "brand|dir|size",
+            "eat; sleep 8; repeat",
+            "version 1.2; sleep 5 then retry",
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
         }
