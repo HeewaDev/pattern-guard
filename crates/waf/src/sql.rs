@@ -517,19 +517,17 @@ impl Sql {
                 quoted = true;
                 let after = &value[i + q.len_utf8()..];
                 let t = self.tokenize(after);
-                let quote = Quote {
+                let mut quote = Quote {
                     glued: after.starts_with(|c: char| !c.is_whitespace()),
                     first: value[..i].trim().is_empty(),
+                    opens_value: false,
                 };
-                // `<use xlink:href="#icon"/>`, `<font color="#f00">`: the quote opens an
-                // attribute's value in the value's own tag, and the same quote closes it;
-                // the `#` or `--` after it is the value's text (a fragment, a colour), not
-                // a comment after a string the query opened. A comment is all such a
-                // breakout would add: SQL after the quote still counts.
-                let markup_text = t == [Tok::Comment]
-                    && value.contains('<')
-                    && markup::read(value).value_quotes.contains(&i);
-                if breaks_out(&t, quote) && !markup_text {
+                let mut broke = breaks_out(&t, quote);
+                if broke && value.contains('<') {
+                    quote.opens_value = markup::read(value).value_quotes.contains(&i);
+                    broke = breaks_out(&t, quote);
+                }
+                if broke {
                     string_breakout = true;
                     break;
                 }
@@ -852,9 +850,17 @@ struct Quote {
     glued: bool,
     /// it opens the value (`' notnull --`)
     first: bool,
+    /// it opens an attribute's value in the value's own tag, and the same quote closes
+    /// it (`<use xlink:href="#icon"/>`, `<a href="/faq#returns">`, `<font color="#f00">`):
+    /// a `#` or `--` after it is the attribute's text (a fragment, a colour), not a
+    /// comment after a string the query opened
+    opens_value: bool,
 }
 
-/// Token sequence after a closing quote that only makes sense as SQL.
+/// Token sequence after a closing quote that only makes sense as SQL. After a quote
+/// that opens an attribute's value ([`Quote::opens_value`]) only SQL that runs counts
+/// (a condition, a call, a statement): what merely ends the query (a comment or `;`,
+/// or column names up to one) is the attribute's text there.
 fn breaks_out(t: &[Tok], quote: Quote) -> bool {
     let mut t = t;
     // `')` closes parentheses first
@@ -912,10 +918,10 @@ fn breaks_out(t: &[Tok], quote: Quote) -> bool {
         ] => true,
         [Tok::Keyword, Tok::Keyword, Tok::Num, ..] => true, // order by 1
         // '-- · '# · '; (end of the query)
-        [Tok::Comment] | [Tok::Semi] | [Tok::Semi, Tok::Comment] => true,
+        [Tok::Comment] | [Tok::Semi] | [Tok::Semi, Tok::Comment] => !quote.opens_value,
         _ => false,
     };
-    shaped || ends_query(t, quote)
+    shaped || (!quote.opens_value && ends_query(t, quote))
 }
 
 /// `' notnull --` · `x'|email--` · `user'collate nocase--` · `z'or email notnull--` ·
@@ -1127,6 +1133,9 @@ mod tests {
             "<font color=\"#ff0000\">red</font>",
             "<a href=\"#\">top</a>",
             "<td bgcolor = \"#ccc\">x</td>",
+            // a path and a fragment: `"/faq#returns` is no `'|email--`
+            "<p>see <a href=\"/faq#returns\">returns</a></p>",
+            "<svg><use href=\"/sprite.svg#cart\"/></svg>",
         ] {
             assert!(!breakout(v), "{v}: {:?}", s.scan(v));
         }
@@ -1139,6 +1148,9 @@ mod tests {
             "x\"#<b>",
             "<a href=\"#x\">' or 1=1#",
             "<a title=\"' or 1=1 --\">",
+            "x\"|email--",
+            "<a title=\" or 1=1-- \">",
+            "<a title=\"; drop table users--\">",
         ] {
             assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
         }
