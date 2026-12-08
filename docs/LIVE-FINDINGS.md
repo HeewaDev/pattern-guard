@@ -17,9 +17,9 @@ Detect mode. Running: the WAF with `[waf.near_duplicate]`, the behavioural engin
 `[sessions]` (log). Also running, because they are on by default and act in detect mode too
 ([what detect mode still does](GATEWAY.md#what-detect-mode-still-does)): `[protocol]` (judged,
 not enforced), `max_body_bytes` and `[limits]` (refusals before any layer: 413, 408, 503,
-400, 429) and the API inventory. `[bans]` is enabled in the config but records nothing in
-detect mode on the deployed build (A-5). Gateway at commit `b3c537c` since 2026-11-30
-22:09 UTC (`395b45b` before).
+400, 429) and the API inventory. `[bans]` is enabled in the config; in detect mode it logs
+`would ban` and bans nothing (A-5). Gateway at commit `3c4b304` since 2026-12-02 00:06 UTC
+(`b3c537c` from 2026-11-30 22:09 UTC, `395b45b` before).
 
 ### Review 1: first 22 hours (2026-11-29 22:02 to 2026-11-30 20:30 UTC)
 
@@ -40,16 +40,16 @@ credentials, AI-tool settings), all answered 404 by the application; a crawler p
 Not measured: missed attacks. Allowed requests were not logged, so nothing can be said
 about false negatives. The WAF saw no payload attack, only path probes.
 
-### Open faults
+### Faults
 
 | Id | Severity | What happened | Layer and reasons | Cause | Status |
 |---|---|---|---|---|---|
-| A-1 | 1 | A supplier's webhook (`POST`, server to server, answered 200) would have been blocked twice and delayed once, from two supplier addresses | behaviour: `shared_evidence_only`, `client_new_actor_share`, `cold_write` | Reproduced (risk 0.937, the live value, same reasons). Needs nothing but the webhook itself: a first-contact write from a client whose user agent had no other traffic in the last minutes. `cold_write` adds +3.53 log-odds (the same request as a `GET` scores 0.25) and `client_new_actor_share` is 1.0 because its pool is this one request. A write-only client never reads, so `cold_write` never clears. The second address's 0.864 was not matched (0.937 here) | fixed in the engine: 0.821 with `adaptive.evidence_half`, 0.095 (allowed) once the route is declared as called by servers (`[clients]`, `kind = "server"`). Deployed 2026-11-30 22:09 UTC. Closes after 7 clean live days |
-| A-2 | 1 | A mobile-app user's first two requests (answered 200) would have been blocked and delayed | behaviour: `shared_evidence_only`, `client_new_actor_share`, `actor_fail_ratio`, `client_fail_ratio` | Reproduced (0.958 and 0.773; live 0.956 and 0.77, same reasons and order). The first hypothesis (many installs share one user agent) was wrong. The condition: the address's only earlier request failed (one 401 or 404) and the app's user agent had almost no other traffic for about 10 minutes. One failure out of one answer makes `actor_fail_ratio` 0.40 (+2.93) and the sparse pool makes `client_new_actor_share` 0.5 (+4.72). With 30 other app sessions in the window the same user scores 0.30 and is allowed. Which request failed live is unknown | fixed in the engine (`adaptive.evidence_half`): the same history now scores 0.442 and 0.185, forwarded. Deployed 2026-11-30 22:09 UTC. Closes after 7 clean live days |
-| A-3 | 2 | The fallback for uncertain behaviour is a proof-of-work challenge, which neither a mobile app nor a server can solve. With the challenge enabled, A-1 and A-2 would still fail | design | The engine has one idea of a legitimate client: a browser | fixed: `[clients]` declares each route's clients (browser, app, server), and an engine that is only unsure never blocks. Deployed 2026-11-30 22:09 UTC with every route `app` and the webhook routes `server`. Closes after 7 clean live days |
-| A-4 | 2 | False negatives can't be measured on this deployment | observability | `log.include_allowed` was off | turned on 2026-11-30 20:44 UTC; closes at the first review that reads allowed lines |
+| A-1 | 1 | A supplier's webhook (`POST`, server to server, answered 200) would have been blocked twice and delayed once, from two supplier addresses | behaviour: `shared_evidence_only`, `client_new_actor_share`, `cold_write` | Reproduced (risk 0.937, the live value, same reasons). Needs nothing but the webhook itself: a first-contact write from a client whose user agent had no other traffic in the last minutes. `cold_write` adds +3.53 log-odds (the same request as a `GET` scores 0.25) and `client_new_actor_share` is 1.0 because its pool is this one request. A write-only client never reads, so `cold_write` never clears. The second address's 0.864 was not matched (0.937 here) | fixed in the engine: 0.821 with `adaptive.evidence_half`, 0.095 (allowed) once the route is declared as called by servers (`[clients]`, `kind = "server"`). Deployed 2026-11-30 22:09 UTC. **Closed 2026-12-08:** 37 webhook deliveries in eight days, all allowed, the highest risk 0.095 (see the closing review below) |
+| A-2 | 1 | A mobile-app user's first two requests (answered 200) would have been blocked and delayed | behaviour: `shared_evidence_only`, `client_new_actor_share`, `actor_fail_ratio`, `client_fail_ratio` | Reproduced (0.958 and 0.773; live 0.956 and 0.77, same reasons and order). The first hypothesis (many installs share one user agent) was wrong. The condition: the address's only earlier request failed (one 401 or 404) and the app's user agent had almost no other traffic for about 10 minutes. One failure out of one answer makes `actor_fail_ratio` 0.40 (+2.93) and the sparse pool makes `client_new_actor_share` 0.5 (+4.72). With 30 other app sessions in the window the same user scores 0.30 and is allowed. Which request failed live is unknown | fixed in the engine (`adaptive.evidence_half`): the same history now scores 0.442 and 0.185, forwarded. Deployed 2026-11-30 22:09 UTC. **Closed 2026-12-08:** 4 164 app requests in eight days, all allowed, 158 of them answered 4xx (see the closing review below) |
+| A-3 | 2 | The fallback for uncertain behaviour is a proof-of-work challenge, which neither a mobile app nor a server can solve. With the challenge enabled, A-1 and A-2 would still fail | design | The engine has one idea of a legitimate client: a browser | fixed: `[clients]` declares each route's clients (browser, app, server), and an engine that is only unsure never blocks. Deployed 2026-11-30 22:09 UTC with every route `app` and the webhook routes `server`. **Closed 2026-12-08:** in eight days no app or webhook request was delayed or blocked, and no challenge was issued |
+| A-4 | 2 | False negatives can't be measured on this deployment | observability | `log.include_allowed` was off | turned on 2026-11-30 20:44 UTC. **Closed:** every review since 2026-12-01 reads the allowed lines (71 991 in the closing review below) |
 | A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | fixed in the gateway: the block that reaches `bans.threshold` is logged with `would ban for <n>s`, and nothing is banned. Deployed 2026-12-02 00:06 UTC. **Closed 2026-12-05:** a live scan (240 requests in 4 s) logged `would ban for 600s` and nothing was banned (see days 3 and 4 below) |
-| A-6 | 1 | A supplier's webhook carries its secret as a path segment (that supplier does not sign its deliveries), and the decision log wrote it in clear: 3 lines in the first day. Turning on `log.include_allowed` would have written it on every delivery | log masking | `mask_url` masked a token only in the segment right after a credential word (`/webhooks/<token>`); here a provider name sits between (`/webhooks/<provider>/<token>`) | fixed (`b3c537c`): past `/webhooks/` or `/hooks/` a token is masked wherever it sits. Deployed 2026-11-30 22:09 UTC; a made-up secret sent afterwards was logged masked. The old lines were rewritten with the segment removed on 2026-12-01. Closes after 7 clean live days |
+| A-6 | 1 | A supplier's webhook carries its secret as a path segment (that supplier does not sign its deliveries), and the decision log wrote it in clear: 3 lines in the first day. Turning on `log.include_allowed` would have written it on every delivery | log masking | `mask_url` masked a token only in the segment right after a credential word (`/webhooks/<token>`); here a provider name sits between (`/webhooks/<provider>/<token>`) | fixed (`b3c537c`): past `/webhooks/` or `/hooks/` a token is masked wherever it sits. Deployed 2026-11-30 22:09 UTC; a made-up secret sent afterwards was logged masked. The old lines were rewritten with the segment removed on 2026-12-01. **Closed 2026-12-08:** no webhook secret and no other credential in eight days of the log (see the closing review below). The secret itself was not rotated: the owner's decision, an accepted risk |
 | A-7 | 2 | The gateway's container runs with an open-file limit of 1 024 (15 in use when read, 2026-12-01). A proxied request takes two descriptors, so about 500 requests or held connections at once exhaust it; in the slowhttptest runs a gateway at that limit refused new clients for about a minute a wave under slow read | deployment (container defaults) | Docker's default soft limit; the compose file we shipped did not set `ulimits: nofile`, and the gateway said nothing at start. On this deployment a reverse proxy sits in front and holds the client connections, so the gateway sees only its pooled ones: low exposure today | fixed: the shipped compose file sets 65 536 and the gateway warns at start below 4 096. Deployed 2026-12-02 00:06 UTC with the same line in the deployment's compose file: the running container reads 65 536 and starts without the warning. Closed by that reading (a setting, not a decision on traffic) |
 
 ### What the reproduction shows
@@ -73,6 +73,8 @@ logged masked. The seven clean days start here; the earliest close is 2026-12-07
 ### What these change
 
 - The behavioural engine must not be enforced on this deployment until A-1 to A-3 are closed.
+  They closed on 2026-12-08; the next step is the roadmap's stage 2, the WAF in prevent mode
+  with the behavioural engine still in detect mode (`detect_layers = ["behaviour"]`).
 - Every later review adds a section here, with the same table.
 
 ### Log audit and day 1 after the upgrade (2026-12-01, to 18:19 UTC)
@@ -155,3 +157,25 @@ The 219: one scanner sent 240 requests in 4 seconds (WordPress and framework pro
 WAF. **A-5 seen live:** the scanner's block that reached `bans.threshold` carries
 `would ban for 600s`, and its later requests were judged as before (no `deny_list` decision),
 so nothing was banned. A-5 is closed by this line. No wrong decision in the window.
+
+### Closing review: eight days on the fixes (2026-11-30 22:09 to 2026-12-08 22:49 UTC)
+
+Every daily file of the decision log since the upgrade to `b3c537c`, read by scripts that
+print counts and shapes only (no address, path, token or user agent), and the gateway's
+counters.
+
+| | |
+|---|---|
+| Lines (every request) | 72 234, all in detect mode, none enforced |
+| Allowed | 71 991. Of the 71 418 answered 2xx or 3xx, 6 scored in the warning band (0.3 to 0.6) and none higher |
+| Would have been mitigated | 243 (226 blocks, 17 delays). 240 were on requests answered 4xx, from at most 16 addresses (scanners and probes). The 3 answered 200 were our own tests on the health route: the rollout self-test at each upgrade and the cookie check of 2026-12-02 |
+| Supplier webhooks | 37 deliveries (`POST`, all answered 2xx), all allowed; the highest risk 0.095 |
+| Mobile app | 4 164 requests, all allowed. Of the 3 991 answered 2xx or 3xx, 2 scored in the warning band; the highest was 0.597 (a delay starts at 0.6) |
+| 5xx answers | 16, all on 2026-12-02 between 14:00 and 16:00 UTC (15 × 503, 1 × 502, `POST`, 15 of them from the app), all allowed. They came from the application: since its start (2026-12-02 00:06 UTC) the gateway counts 0 upstream errors, 0 internal errors and 0 refusals |
+| Secrets in the log | Webhook paths: no token left unmasked. Other long path segments: 1 282 UUIDs, each after an ordinary resource word (orders, customers, notifications and the like; none after a credential-like word), and lowercase slugs. These are identifiers, not credentials |
+| Probe-shaped paths (`/.env`, `.php`, `../` and the like) | 181: 164 would have been blocked or delayed, and 17 were allowed by the behavioural engine. All 181 were answered 4xx |
+
+No wrong decision in the eight days. A-1, A-2, A-3 and A-6 meet the closing rule (a
+regression test that reproduces them, and seven clean days of the same traffic) and are
+closed, and so is A-4. One thing to watch: the app's highest score, 0.597, sits just under
+the delay threshold. The behavioural engine stays in detect mode on this deployment.
