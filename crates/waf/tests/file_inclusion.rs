@@ -1,0 +1,40 @@
+//! Local and remote file inclusion: traversal depth, encodings that hide a traversal,
+//! and the wrappers PHP and Java open files through. Each test has attacks that must
+//! block (score ≥ 7) and legitimate look-alikes that must not.
+
+use pattern_guard_waf::Inspector;
+
+const BLOCK: f64 = 7.0;
+
+fn value_score(w: &Inspector, v: &str) -> f64 {
+    w.inspect_value("query:file", v, true)
+        .map_or(0.0, |f| f.score)
+}
+
+/// Doubled separators and `./` steps don't shorten a climb: `..//..//..//..//` is four
+/// levels up, as `../../../../` is. Two or three levels stay below the block score, as
+/// they do written plainly (relative links and imports).
+#[test]
+fn traversal_depth_counts_padded_steps() {
+    let w = Inspector::new();
+    for attack in [
+        "/..//..//..//..//",
+        "..\\\\..\\\\..\\\\..\\\\",
+        "/\\../\\../\\../\\../",
+        "/./.././.././.././../",
+        "/.\\..\\.\\..\\.\\..\\.\\..\\",
+        "/../..//../..//",
+        "/../../../././..\\ ../../etc/master.passwd",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "./../../lib/utils.js",
+        "../.././../assets/app.css",
+        "..//images//logo.png",
+        "see ./docs/../README.md",
+        "http://example.com//a//..//b",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}

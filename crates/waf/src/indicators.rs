@@ -525,8 +525,21 @@ pub(crate) fn indicators() -> Vec<Indicator> {
         ),
         // ---- path traversal ----
         i(PathTraversal, "dotdot", 3.0, r"\.\.[/\\]"),
-        i(PathTraversal, "dotdot_multi", 3.0, r"(\.\.[/\\]){2,}"),
-        i(PathTraversal, "dotdot_deep", 2.0, r"(\.\.[/\\]){4,}"),
+        // levels are counted as the file system resolves them: a run of separators is
+        // one (`..//`, `..\/`) and `./` stays put (`./.././../`), so padding the steps
+        // doesn't make a deep climb look shallow
+        i(
+            PathTraversal,
+            "dotdot_multi",
+            3.0,
+            r"(\.\.[/\\]+(\.[/\\]+)*){2,}",
+        ),
+        i(
+            PathTraversal,
+            "dotdot_deep",
+            2.0,
+            r"(\.\.[/\\]+(\.[/\\]+)*){4,}",
+        ),
         i(
             PathTraversal,
             "sensitive_file",
