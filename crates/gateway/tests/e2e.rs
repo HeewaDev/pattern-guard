@@ -5159,9 +5159,9 @@ async fn answers_that_show_an_exploit_worked_are_replaced_and_the_client_banned(
             assert_eq!(r.status, StatusCode::OK, "{i} {path}");
         }
     }
-    // a traversal the WAF scores low: the answer is /etc/passwd, to a request that asked
-    // for it
-    let r = get("203.0.113.80", "/file?name=..//..//..//etc//passwd").await;
+    // a traversal the WAF scores low (two steps to a name no list knows): the answer is
+    // /etc/passwd, to a request that asked for it
+    let r = get("203.0.113.80", "/file?name=../../passwd").await;
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!r.body.contains("root:x:0:0"), "{}", r.body);
     let bans = send(gw.admin, "GET", "/bans", &[], "").await.body;
@@ -5233,7 +5233,7 @@ async fn exploit_detection_in_detect_mode_and_in_log_action_only_logs() {
         let r = send(
             gw.addr,
             "GET",
-            "/file?name=..//..//..//etc//passwd",
+            "/file?name=../../passwd",
             &[("x-forwarded-for", "203.0.113.82")],
             "",
         )

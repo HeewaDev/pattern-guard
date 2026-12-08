@@ -12,8 +12,8 @@ use regex::{Regex, RegexSet, RegexSetBuilder};
 use crate::body;
 use crate::crlf::Crlf;
 use crate::decode::{
-    base64_variants, decode, decode_keep_case, fold_html_lookalikes, fold_path_lookalikes,
-    percent_decode, utf7_decode,
+    base64_variants, canonical_path, decode, decode_keep_case, fold_html_lookalikes,
+    fold_path_lookalikes, percent_decode, utf7_decode,
 };
 use crate::exclusion::Exclusion;
 use crate::indicators::AttackClass::{self, *};
@@ -785,6 +785,33 @@ impl Inspector {
                 && (!location.starts_with("json") || nul_ends_a_path(&decoded))
             {
                 add(PathTraversal, "null_byte", 7.0);
+            }
+            // The path a file API opens for the value (`\` read as `/`, `/etc//passwd` and
+            // `/./etc/./passwd` as `/etc/passwd`, full-width letters folded): the traversal
+            // indicators and the OS-file lists read it too. Only them: the folding means
+            // nothing to other classes.
+            let canonical = canonical_path(&decoded);
+            if let Some(form) = &canonical {
+                // the traversal indicators one by one (a handful: cheaper than the whole
+                // set); the look-alike variant may be this form, scanned already
+                if !variants.contains(form) {
+                    for (idx, &(class, name, w)) in self.meta.iter().enumerate() {
+                        if class == PathTraversal
+                            && self.paranoia[idx] <= scan.limits.paranoia
+                            && self.each[idx].is_match(form)
+                        {
+                            add(class, name, w);
+                        }
+                    }
+                }
+                for (class, name, w) in self.lexicons.scan(location, form) {
+                    if class == PathTraversal {
+                        add(class, name, w);
+                        if name == "lfi_os_file" && path_value(form) {
+                            add(PathTraversal, "lfi_path_value", 4.0);
+                        }
+                    }
+                }
             }
             let lower_raw = raw.to_ascii_lowercase();
             // A traversal that only appears once the dots are decoded (`%2e`, double

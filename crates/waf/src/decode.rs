@@ -126,6 +126,89 @@ pub(crate) fn fold_path_lookalikes(s: &str) -> Option<String> {
     (folded != s).then_some(folded)
 }
 
+/// `s` (decoded, lowercased) as a file API reads it as a path, for the traversal
+/// indicators and the OS-file list: full-width ASCII (`ｅｔｃ`, NFKC and Windows best-fit
+/// mapping fold it) and look-alike dots and slashes folded, `\` read as `/` (Windows, and
+/// Java, PHP and .NET there), a run of separators read as one and `.` segments dropped
+/// (`/etc//passwd`, `/./etc/./passwd`). `name/..` is left as written: the climb is what
+/// the indicators count. `None` when this changes nothing.
+pub(crate) fn canonical_path(s: &str) -> Option<String> {
+    let folded = fold_path_chars(s)?;
+    let canonical = path_segments(&folded);
+    (canonical != s).then_some(canonical)
+}
+
+/// A dot, slash or backslash look-alike that path canonicalisers fold (full-width `．`
+/// `／` `＼`, one-dot leader, small full stop, division and fraction slashes, set minus),
+/// as a path reads it: a dot or `/`.
+fn path_lookalike(c: char) -> Option<char> {
+    Some(match c {
+        '\u{ff0e}' | '\u{2024}' | '\u{fe52}' => '.',
+        '\u{ff0f}' | '\u{2215}' | '\u{2044}' | '\u{29f8}' | '\u{ff3c}' | '\u{2216}'
+        | '\u{fe68}' | '\u{29f9}' => '/',
+        _ => return None,
+    })
+}
+
+/// `s` with look-alike dots and slashes and full-width ASCII folded to ASCII and `\` read
+/// as `/`; `None` when it has nothing a path canonicaliser would change. Full-width
+/// letters are folded only in a value with a separator: in text they are just text.
+fn fold_path_chars(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let ascii_sep = b.iter().any(|&c| c == b'/' || c == b'\\');
+    let wide = !s.is_ascii()
+        && s.chars().any(|c| {
+            path_lookalike(c).is_some() || (ascii_sep && ('\u{ff01}'..='\u{ff5e}').contains(&c))
+        });
+    // `//` after a scheme's `:` is a URL, not a run of separators
+    let run = s
+        .match_indices("//")
+        .any(|(i, _)| i == 0 || b[i - 1] != b':');
+    let changes = wide || b.contains(&b'\\') || run || s.contains("./");
+    if !changes {
+        return None;
+    }
+    Some(
+        s.chars()
+            .map(|c| match c {
+                '\\' => '/',
+                c if wide => path_lookalike(c).unwrap_or_else(|| match c {
+                    '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0)
+                        .unwrap_or(c)
+                        .to_ascii_lowercase(),
+                    c => c,
+                }),
+                c => c,
+            })
+            .collect(),
+    )
+}
+
+/// `/`-separated `p` with empty segments (runs of separators) and `.` segments dropped;
+/// a leading `/` is kept.
+fn path_segments(p: &str) -> String {
+    let mut out = String::with_capacity(p.len());
+    if p.starts_with('/') {
+        out.push('/');
+    }
+    let mut first = true;
+    for seg in p.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if !first {
+            out.push('/');
+        }
+        out.push_str(seg);
+        first = false;
+    }
+    // `../.` is a directory, as `../` is
+    if !first && (p.ends_with('/') || p.ends_with("/.")) {
+        out.push('/');
+    }
+    out
+}
+
 /// UTF-7 (`+ADw-script+AD4-` is `<script>`), which some browsers and parsers honour
 /// when a charset says so. Returns `None` unless decoding produced HTML or quote syntax.
 pub(crate) fn utf7_decode(s: &str) -> Option<String> {
@@ -496,6 +579,27 @@ mod tests {
         );
         assert_eq!(fold_path_lookalikes("plain ../path"), None);
         assert_eq!(fold_path_lookalikes("café"), None);
+    }
+
+    #[test]
+    fn paths_read_as_a_file_api_reads_them() {
+        let c = |s: &str| canonical_path(s);
+        assert_eq!(
+            c("..\\..\\etc\\passwd").as_deref(),
+            Some("../../etc/passwd")
+        );
+        assert_eq!(c("/etc//passwd").as_deref(), Some("/etc/passwd"));
+        assert_eq!(c("/./etc/./passwd").as_deref(), Some("/etc/passwd"));
+        assert_eq!(c("..//..//x/").as_deref(), Some("../../x/"));
+        assert_eq!(c("..\\.").as_deref(), Some("../"));
+        assert_eq!(
+            c("\u{ff0e}\u{ff0e}\u{ff0f}\u{ff45}\u{ff54}\u{ff43}/passwd").as_deref(),
+            Some("../etc/passwd")
+        );
+        // nothing a canonicaliser changes, a URL's `//`, full-width text without a path
+        assert_eq!(c("../../etc/passwd"), None);
+        assert_eq!(c("https://example.com/a/b"), None);
+        assert_eq!(c("\u{ff21}\u{ff22}\u{ff23}\u{ff01}"), None);
     }
 
     #[test]

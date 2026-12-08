@@ -734,9 +734,9 @@ fn traversal_grammar() {
 
 /// Floors of the sample's catch rates: climbs that must block, the weakest value of any
 /// dimension (one encoding, separator, step...), and absolute paths.
-const MUST_BLOCK_PCT: f64 = 91.0;
-const WEAKEST_PCT: f64 = 65.0;
-const ABSOLUTE_PCT: f64 = 83.0;
+const MUST_BLOCK_PCT: f64 = 94.0;
+const WEAKEST_PCT: f64 = 77.5;
+const ABSOLUTE_PCT: f64 = 97.0;
 
 /// The climbs that must block and don't, counted by step, separator, hidden dots, target
 /// and location, a larger sample than the test's; with `MISS_FILTER=<part of a key>` the
