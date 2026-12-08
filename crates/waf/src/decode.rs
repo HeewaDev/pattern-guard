@@ -129,7 +129,8 @@ pub(crate) fn fold_path_lookalikes(s: &str) -> Option<String> {
 /// `s` (decoded, lowercased) as a file API reads it as a path, for the traversal
 /// indicators and the OS-file list: full-width ASCII (`ｅｔｃ`, NFKC and Windows best-fit
 /// mapping fold it) and look-alike dots and slashes folded, `\` read as `/` (Windows, and
-/// Java, PHP and .NET there), a run of separators read as one and `.` segments dropped
+/// Java, PHP and .NET there), each segment's `;` parameters dropped (Tomcat and Jetty
+/// resolve `..;/` as `../`), a run of separators read as one and `.` segments dropped
 /// (`/etc//passwd`, `/./etc/./passwd`). `name/..` is left as written: the climb is what
 /// the indicators count. `None` when this changes nothing.
 pub(crate) fn canonical_path(s: &str) -> Option<String> {
@@ -164,7 +165,7 @@ fn fold_path_chars(s: &str) -> Option<String> {
     let run = s
         .match_indices("//")
         .any(|(i, _)| i == 0 || b[i - 1] != b':');
-    let changes = wide || b.contains(&b'\\') || run || s.contains("./");
+    let changes = wide || b.iter().any(|&c| c == b'\\' || c == b';') || run || s.contains("./");
     if !changes {
         return None;
     }
@@ -184,15 +185,25 @@ fn fold_path_chars(s: &str) -> Option<String> {
     )
 }
 
-/// `/`-separated `p` with empty segments (runs of separators) and `.` segments dropped;
-/// a leading `/` is kept.
+/// `/`-separated `p` with each segment's `;` parameters dropped, empty segments (runs of
+/// separators) and `.` segments dropped; a leading `/` is kept. A parameter is a name
+/// and value (`;jsessionid=a1`) or nothing (`..;/`): random text (a bot manager's sensor
+/// string) with a `;` somewhere before a `/` keeps its segment whole.
 fn path_segments(p: &str) -> String {
+    let param = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'=' | b'_' | b'-' | b'.' | b';'))
+    };
     let mut out = String::with_capacity(p.len());
     if p.starts_with('/') {
         out.push('/');
     }
     let mut first = true;
     for seg in p.split('/') {
+        let seg = match seg.split_once(';') {
+            Some((name, params)) if param(params) => name,
+            _ => seg,
+        };
         if seg.is_empty() || seg == "." {
             continue;
         }
@@ -588,16 +599,24 @@ mod tests {
             c("..\\..\\etc\\passwd").as_deref(),
             Some("../../etc/passwd")
         );
+        assert_eq!(
+            c("..;/..;/web-inf/web.xml").as_deref(),
+            Some("../../web-inf/web.xml")
+        );
+        assert_eq!(c("/x/..;jsessionid=1/a").as_deref(), Some("/x/../a"));
         assert_eq!(c("/etc//passwd").as_deref(), Some("/etc/passwd"));
         assert_eq!(c("/./etc/./passwd").as_deref(), Some("/etc/passwd"));
         assert_eq!(c("..//..//x/").as_deref(), Some("../../x/"));
         assert_eq!(c("..\\.").as_deref(), Some("../"));
+        assert_eq!(c("..;/.").as_deref(), Some("../"));
         assert_eq!(
             c("\u{ff0e}\u{ff0e}\u{ff0f}\u{ff45}\u{ff54}\u{ff43}/passwd").as_deref(),
             Some("../etc/passwd")
         );
-        // nothing a canonicaliser changes, a URL's `//`, full-width text without a path
+        // nothing a canonicaliser changes, a URL's `//`, full-width text without a path,
+        // random punctuation after a `;` (a sensor string), which is no parameter
         assert_eq!(c("../../etc/passwd"), None);
+        assert_eq!(c("..;7^x/b"), None);
         assert_eq!(c("https://example.com/a/b"), None);
         assert_eq!(c("\u{ff21}\u{ff22}\u{ff23}\u{ff01}"), None);
     }

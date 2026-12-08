@@ -786,10 +786,10 @@ impl Inspector {
             {
                 add(PathTraversal, "null_byte", 7.0);
             }
-            // The path a file API opens for the value (`\` read as `/`, `/etc//passwd` and
-            // `/./etc/./passwd` as `/etc/passwd`, full-width letters folded): the traversal
-            // indicators and the OS-file lists read it too. Only them: the folding means
-            // nothing to other classes.
+            // The path a file API opens for the value (`\` read as `/`, Tomcat's `..;/` as
+            // `../`, `/etc//passwd` and `/./etc/./passwd` as `/etc/passwd`, full-width
+            // letters folded): the traversal indicators and the OS-file lists read it too.
+            // Only them: the folding means nothing to other classes.
             let canonical = canonical_path(&decoded);
             if let Some(form) = &canonical {
                 // the traversal indicators one by one (a handful: cheaper than the whole
@@ -815,14 +815,16 @@ impl Inspector {
             }
             let lower_raw = raw.to_ascii_lowercase();
             // A traversal that only appears once the dots are decoded (`%2e`, double
-            // encoding, overlong UTF-8, `%u` or look-alike characters, `0x2e`, entities) was
-            // disguised on purpose: browsers and HTTP libraries never encode `.`, only `/`
-            // and `\` (`..%2F`, which is why that alone stays weak). Base64 decodings are
-            // left out: random tokens can contain `../` by chance.
+            // encoding, overlong UTF-8, `%u` or look-alike characters, `0x2e`, entities) or
+            // once a path parameter is dropped (`..;/`) was disguised on purpose: browsers
+            // and HTTP libraries never encode `.`, only `/` and `\` (`..%2F`, which is why
+            // that alone stays weak), and write no `..;/`. Base64 decodings are left out:
+            // random tokens can contain `../` by chance.
             let plain = lower_raw.replace("%2f", "/").replace("%5c", "\\");
             let plain_traversal = plain.contains("../") || plain.contains("..\\");
             let decoded_traversal = variants[..n_plain]
                 .iter()
+                .chain(&canonical)
                 .any(|v| v.contains("../") || v.contains("..\\"));
             if decoded_traversal && !plain_traversal {
                 add(PathTraversal, "disguised_traversal", 5.0);
