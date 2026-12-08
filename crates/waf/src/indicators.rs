@@ -701,11 +701,14 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             3.0,
             r"\$_(get|post|request|cookie|server|files|env|session)\b",
         ),
+        // PHP's own stream wrappers, every one an `include`/`fopen` accepts: `php://` I/O
+        // streams, compression and archive readers (`zip://upload.jpg#shell.php`), SSH2.
+        // No browser, app or other language sends these scheme names.
         i(
             PhpInjection,
             "php_stream_wrapper",
             7.0,
-            r"\bphp://(filter|input|fd|memory|temp|stdin)|\bdata://text/plain|\b(compress\.zlib|compress\.bzip2|glob)://",
+            r"\bphp://(filter|input|fd|memory|temp|stdin|stdout|stderr|output)|\bdata://text/plain|\b(compress\.zlib|compress\.bzip2|glob|zip|rar|ogg|ssh2\.(shell|exec|tunnel|sftp|scp))://",
         ),
         // PHP filter-chain RCE (2022): `convert.iconv.UTF8.CSISO2022KR|convert.base64-decode…`
         // builds code out of charset conversions; the pieces mean nothing outside PHP filters

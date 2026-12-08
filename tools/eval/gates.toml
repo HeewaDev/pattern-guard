@@ -35,7 +35,7 @@ negatives_blocked_pct = { max = 10.8 }    # 10.33 % of 765: 79, all attack paylo
 cat930_blocked_pct = { min = 80.1 }       # 80.60 % of 67, local file inclusion
 cat931_blocked_pct = { min = 27.0 }       # 29.73 % of 37, remote file inclusion
 cat932_blocked_pct = { min = 60.0 }       # 60.53 % of 793, remote code execution
-cat933_blocked_pct = { min = 46.5 }       # 47.09 % of 327, PHP injection
+cat933_blocked_pct = { min = 48.7 }       # 49.24 % of 327, PHP injection
 cat934_blocked_pct = { min = 70.7 }       # 71.25 % of 240, generic (SSRF / SSTI / Node)
 cat941_blocked_pct = { min = 63.6 }       # 64.11 % of 209, XSS
 cat942_blocked_pct = { min = 51.9 }       # 52.47 % of 871, SQL injection

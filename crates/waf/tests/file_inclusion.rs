@@ -57,3 +57,29 @@ fn lone_overlong_lead_bytes_hide_a_traversal() {
         assert!(value_score(&w, benign) < BLOCK, "{benign}");
     }
 }
+
+/// Every PHP stream wrapper an `include` accepts, not only `php://filter`: the other
+/// `php://` streams, archive readers (`zip://avatar.jpg#shell.php`) and SSH2.
+#[test]
+fn php_stream_wrappers() {
+    let w = Inspector::new();
+    for attack in [
+        "php://stdout",
+        "php://output",
+        "zip://uploads/avatar.jpg%23shell.php",
+        "rar://uploads/a.rar%23x.php",
+        "ssh2.exec://user:pass@example.com:22/usr/bin/id",
+        "ssh2.sftp://user:pass@example.com:22/etc/passwd",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "archive.zip",
+        "download the zip from https://example.com/a.zip",
+        "gzip://not-a-wrapper",
+        "php 8.3 release notes",
+        "ssh2 library",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
