@@ -192,6 +192,10 @@ struct Command {
     after_empty: bool,
     /// the command that runs it, when it was reached through one (`time`, `env`)
     wrapper: Option<String>,
+    /// arguments in the command's own syntax rather than a shell's: a number of seconds
+    /// (`sleep 5`), a subcommand (`net view`), a Windows tool's words (`netsh firewall
+    /// set opmode disable`), a Windows path (`type c:\…`)
+    own_args: bool,
 }
 
 /// Commands that run the command after them (with their own flags first).
@@ -591,7 +595,8 @@ impl Shell {
         let mut at_start = false;
         let mut args = false;
         let mut dangerous = false;
-        // a chained command with a shell's arguments, or on its own (`;ps`, `;perf -v`)
+        // a chained command with a shell's arguments, or its own (`;perf -v`, `;sleep 5`,
+        // `;net view`), or on its own (`;ps`)
         let mut chained_shellish = false;
         // a dangerous command run through another (`time sh -c whoami`, `nohup bash -i`)
         let mut wrapped_dangerous = false;
@@ -837,7 +842,8 @@ impl Shell {
             dangerous |= !at_value_start
                 && (c.has_args || c.bare)
                 && self.dangerous.contains(c.name.as_str());
-            chained_shellish |= !at_value_start && (c.has_args || c.bare || long_flag);
+            chained_shellish |=
+                !at_value_start && (c.has_args || c.bare || long_flag || c.own_args);
             wrapped_dangerous |=
                 c.wrapped && (c.has_args || c.bare) && self.dangerous.contains(c.name.as_str());
         }
@@ -1045,6 +1051,19 @@ impl Shell {
         });
         // `reg` is one only with a verb and a registry key: a command line in itself
         let has_args = has_args || name == "reg";
+        // Arguments in the command's own syntax: what blind injection waits with
+        // (`sleep 5`), a subcommand (`net view`), the words a Windows tool takes (`netsh
+        // firewall set opmode disable`). `type` is a command only with a Windows path.
+        let own_args = match name.as_str() {
+            "sleep" => matches!(rest[..], [n] if seconds(n)),
+            "net" => rest.first().is_some_and(|a| NET_COMMANDS.contains(a)),
+            "type" => true,
+            n => {
+                (WINDOWS.contains(&n) || WINDOWS_LONG.contains(&n))
+                    && !rest.is_empty()
+                    && rest.iter().all(|a| file_chars(a))
+            }
+        };
         Some(Command {
             name,
             has_args,
@@ -1054,6 +1073,7 @@ impl Shell {
             wrapped: false,
             after_empty,
             wrapper: None,
+            own_args,
         })
     }
 
@@ -1139,16 +1159,55 @@ const REG_VERBS: &[&str] = &[
     "compare",
 ];
 
-/// The Windows command `base` runs that is too common a word to be one by its name alone:
-/// `reg` with a verb and a registry key (`reg add hklm\…`, `reg save hklm\sam x`), as only
-/// `reg.exe` is written.
+/// The Windows command `base` runs where its name is too common a word to be one alone:
+/// `reg` with a verb and a registry key (`reg add hklm\…`, `reg save hklm\sam x`), `type`
+/// with a Windows path (`type c:\boot.ini`, `type %systemroot%\repair\sam`).
 fn windows_builtin(base: &str, args: &[&str]) -> Option<&'static str> {
     match (base, args) {
         ("reg", [verb, key, ..]) if REG_VERBS.contains(verb) && key.starts_with("hk") => {
             Some("reg")
         }
+        ("type", [path, ..]) if drive_path(path) || env_path(path) => Some("type"),
         _ => None,
     }
+}
+
+/// A Windows path from an environment variable: `%systemroot%repairsam` for
+/// `%systemroot%\repair\sam` (the backslashes are gone).
+fn env_path(a: &str) -> bool {
+    a.strip_prefix('%')
+        .and_then(|r| r.split_once('%'))
+        .is_some_and(|(var, _)| {
+            !var.is_empty() && var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        && file_chars(a)
+}
+
+/// Subcommands of Windows' `net` (`net user`, `net view`, `net localgroup`).
+const NET_COMMANDS: &[&str] = &[
+    "accounts",
+    "computer",
+    "config",
+    "file",
+    "group",
+    "localgroup",
+    "session",
+    "share",
+    "start",
+    "statistics",
+    "stop",
+    "use",
+    "user",
+    "view",
+];
+
+/// A number of seconds as `sleep` takes it: `5`, `10`, `0.5`, `5s`.
+fn seconds(a: &str) -> bool {
+    let n = a.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(a);
+    let (int, frac) = n.split_once('.').unwrap_or((n, "0"));
+    (1..=4).contains(&int.len())
+        && (1..=3).contains(&frac.len())
+        && int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
 }
 
 /// A Windows program's name without its extension (`certutil.exe` → `certutil`).
@@ -1444,6 +1503,15 @@ mod tests {
             "x&& dir c:\\users",
             "x|reg add \"hklm\\system\\currentcontrolset\\control\\terminal server\" /v fdenytsconnections /t reg_dword /d 0 /f",
             "x;reg save hklm\\sam c:\\sam",
+            // a value that starts by ending a command, then one with its own arguments
+            "; sleep 5",
+            "&& sleep 10",
+            "|| sleep 0.5",
+            "; net view",
+            "&& net user hacker",
+            "; netsh firewall set opmode disable",
+            "; type c:\\winnt\\repair\\sam",
+            "&& type %systemroot%\\repair\\system",
         ] {
             assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
         }
@@ -1460,6 +1528,13 @@ mod tests {
             "car reg: ab12 cde; reg add-on ordered",
             "see the dir; dir listing is long",
             "dir c:\\users",
+            // `sleep`, `net` and `type` in sentences
+            "eat; sleep 8; repeat",
+            "; sleep tight",
+            "; sleep 8 hours a night",
+            "; net income was up",
+            "open run; type c:\\setup.exe and press enter",
+            "type c:\\windows into the address bar",
         ] {
             assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
         }
