@@ -53,6 +53,14 @@ async fn stub() -> SocketAddr {
 fn setup() -> &'static Setup {
     static S: OnceLock<Setup> = OnceLock::new();
     S.get_or_init(|| {
+        // libFuzzer supplies `main`, so Rust's start-up code that ignores SIGPIPE never
+        // runs here. Without this, a write to a socket the other end has closed (hyper's
+        // vectored writes use writev, which doesn't suppress the signal) kills the whole
+        // process instead of returning EPIPE, as it does in the gateway's own binary.
+        // SAFETY: called once, before any thread of this process writes to a socket.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

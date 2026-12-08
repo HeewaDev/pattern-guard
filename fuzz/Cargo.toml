@@ -15,6 +15,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+libc = "0.2"
 libfuzzer-sys = "0.4"
 pattern-guard = { path = "../crates/engine" }
 pattern-guard-waf = { path = "../crates/waf" }
