@@ -189,6 +189,24 @@ fn data_uri_type(uri: &str) -> Option<&str> {
     Some(rest[..end].trim())
 }
 
+/// Whether the URL `u` can lead to another host: it has a scheme (`https:`, `data:`) or
+/// starts with two slashes, which browsers also read with backslashes (`//x`, `\\x`,
+/// `/\x`). Tabs and line breaks inside are dropped, as browsers do.
+fn off_site(u: &str) -> bool {
+    let u: String = u
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let slashes = u.chars().take(2).all(|c| c == '/' || c == '\\') && u.len() >= 2;
+    let scheme = u.split_once(':').is_some_and(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    slashes || scheme
+}
+
 /// The XSS indicators that `v`'s markup gives (start tags only: browsers ignore an end
 /// tag's attributes):
 /// - `tag_event_handler`: an event handler attribute with a value, wherever the
@@ -199,8 +217,10 @@ fn data_uri_type(uri: &str) -> Option<&str> {
 ///   an event handler (`<set attributename="onmouseover" to="alert(1)">`): the animation
 ///   writes script into the handler. Animations of drawings change `opacity`, `fill`,
 ///   `transform`, never a handler;
-/// - `base_href`: a `<base href>`, which moves every relative URL of the page after it,
-///   scripts included, to another host;
+/// - `base_href`: a `<base href>` to another host (or without a value: a probe), which
+///   moves every relative URL of the page after it, scripts included, there. A path
+///   (`<base href="/checkout">`, a single-page app's base in a session-replay tool's
+///   copy of the page) stays on the page's own host;
 /// - `meta_refresh`: a `<meta http-equiv="refresh">` with a URL (or no `content`), which
 ///   navigates the page (`content="0;url=javascript:…"`, an open redirect);
 /// - `frame_data_document`: a frame, embed or object that shows an HTML, SVG, XML or
@@ -236,8 +256,15 @@ pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
                     add("svg_animated_handler", 7.0);
                 }
             }
-            "base" if tag.attributes.iter().any(|(n, _)| *n == "href") => {
-                add("base_href", 3.0);
+            "base" => {
+                let elsewhere = tag
+                    .attributes
+                    .iter()
+                    .find(|(n, _)| *n == "href")
+                    .is_some_and(|(_, h)| h.is_none_or(off_site));
+                if elsewhere {
+                    add("base_href", 3.0);
+                }
             }
             "meta" => {
                 let refresh = tag
@@ -399,6 +426,8 @@ mod tests {
             ),
             ("<base href=//0>", "base_href"),
             ("<base dsfds href / =", "base_href"),
+            (r#"<base href="https://evil.example/">"#, "base_href"),
+            ("<base href='/\\evil.example/'>", "base_href"),
             (
                 r#"<meta http-equiv="refresh" content="0;url=//evil.example">"#,
                 "meta_refresh",
@@ -425,6 +454,8 @@ mod tests {
             r#"<a href="/x" data-online="yes" title="see online=yes">x</a>"#,
             r#"<button onclick="">x</button></a onclick=x>"#,
             r#"<base target="_blank">"#,
+            r#"<base href="/complete-purchase">"#,
+            r#"<base href="checkout/"><base href="">"#,
             r#"<meta http-equiv="refresh" content="300">"#,
             r#"<meta http-equiv="content-type" content="text/html; charset=utf-8">"#,
             r#"<img src="data:image/svg+xml;base64,phn2zz4=">"#,

@@ -72,6 +72,8 @@ fn base_href_and_meta_refresh() {
     }
     for legit in [
         "<base target=_blank><p>Links open in a new tab.</p>",
+        // a session-replay tool's copy of a single-page app: its base is a path
+        "<head><meta name=\"viewport\" content=\"width=device-width\"><title>Review and pay</title><base href=\"/complete-purchase\"><link rel=\"stylesheet\" href=\"styles.css\"></head>",
         "<meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">",
         "<meta http-equiv=refresh content=600><p>Live scores</p>",
         "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\"><meta http-equiv=\"refresh\" content=\"600\"><meta name=\"viewport\" content=\"width=device-width\"></head><body><table role=\"presentation\"><tr><td>Hello</td></tr></table></body></html>",
