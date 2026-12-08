@@ -611,6 +611,16 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             r"\b(gopher|dict|ldap|tftp|jar|netdoc|expect|phar|local_file)://",
         ),
         i(Ssrf, "file_scheme", 6.0, r"\bfile://"),
+        // a whole value that Java's `URL` opens as an archive entry (`jar:http://x/a.zip!/b`,
+        // `jar:file:/app.jar!/x`) or as a file behind the `url:` prefix it strips
+        // (`url:file:///etc/passwd`, past a check for `file:` at the start). A stack trace
+        // that mentions `jar:file:…!/` has words around it.
+        i(
+            Ssrf,
+            "java_url_wrapper",
+            7.0,
+            r"^\s*(url:)?jar:[a-z][a-z0-9+.\-]*:[^\s!]*!|^\s*url:(file|jar|netdoc):",
+        ),
         i(
             Ssrf,
             "internal_url",

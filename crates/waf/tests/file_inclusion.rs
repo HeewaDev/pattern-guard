@@ -83,3 +83,29 @@ fn php_stream_wrappers() {
         assert!(value_score(&w, benign) < BLOCK, "{benign}");
     }
 }
+
+/// A whole value that Java's `URL` opens as an archive entry or a file: `jar:` URLs and
+/// the `url:` prefix it strips. The same text inside a sentence (a pasted error) is not
+/// a URL the server opens.
+#[test]
+fn java_jar_and_url_prefixed_urls() {
+    let w = Inspector::new();
+    for attack in [
+        "jar:http://evil.example/b.zip!a",
+        "jar:file:/path/to/myApp.jar!/com/example/data.txt",
+        "jar:https://evil.example/x.jar!/",
+        "url:file:///etc/passwd",
+        "URL:file://etc/services",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "could not open jar:file:/opt/app.jar!/config.yml after the upgrade",
+        "jar: file is broken!",
+        "url:https://example.com",
+        "url: see the file: settings",
+        "https://example.com/app.jar",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
