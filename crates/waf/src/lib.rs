@@ -16,6 +16,7 @@ mod decode;
 mod exclusion;
 mod indicators;
 mod inspect;
+mod java_serial;
 mod ldap;
 mod lexicon;
 mod markup;

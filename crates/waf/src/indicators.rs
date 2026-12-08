@@ -777,11 +777,15 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             r"\b(eval|assert|system|passthru|shell_exec|popen|proc_open|pcntl_exec|create_function|call_user_func(_array)?)\s*\(",
         ),
         // ---- Java attacks (deserialization, expression / class abuse) ----
+        // A Java serialized object: AC ED 00 05 in base64 at each of its three alignments,
+        // or in hex. The stream is read by `java_serial.rs` (`inspect.rs` scores it by the
+        // classes it names). `KztAA`, not CRS's `KztAAU`: the sixth character holds the top
+        // bits of the next byte, and every object's first byte (0x70–0x7E) makes it `V`.
         i(
             JavaInjection,
             "java_serialized_object",
             8.0,
-            r"\b(ro0ab|kztaau|cs7qaf|aced0005)",
+            r"\b(ro0ab|kztaa|cs7qaf|aced0005)",
         ),
         i(
             JavaInjection,

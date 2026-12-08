@@ -18,6 +18,7 @@ use crate::decode::{
 use crate::exclusion::Exclusion;
 use crate::indicators::AttackClass::{self, *};
 use crate::indicators::indicators;
+use crate::java_serial::{Streams, Verdict};
 use crate::ldap::Ldap;
 use crate::lexicon::Lexicons;
 use crate::markup;
@@ -466,9 +467,11 @@ impl Inspector {
         if inspected.len() < raw.len() && scan.oversize_value.borrow().is_none() {
             *scan.oversize_value.borrow_mut() = Some(location.to_string());
         }
+        // Java serialized objects are read whole, once, whichever window shows a signature
+        let java = Streams::new(inspected, form);
         windows(inspected)
             .into_iter()
-            .filter_map(|w| self.score_window(scan, location, w, form, jndi_only))
+            .filter_map(|w| self.score_window(scan, location, w, form, jndi_only, &java))
             .max_by(|a, b| a.score.total_cmp(&b.score))
     }
 
@@ -493,8 +496,8 @@ impl Inspector {
         found
     }
 
-    /// Scores one value of at most about `WINDOW` bytes; each counts against the
-    /// request's value budget.
+    /// Scores one value of at most about `WINDOW` bytes (of the whole value `java` reads);
+    /// each counts against the request's value budget.
     fn score_window(
         &self,
         scan: &Scan,
@@ -502,6 +505,7 @@ impl Inspector {
         raw: &str,
         form: bool,
         jndi_only: bool,
+        java: &Streams,
     ) -> Option<Finding> {
         if raw.is_empty() {
             return None;
@@ -549,6 +553,8 @@ impl Inspector {
             resolved,
             decoded.clone(),
         ];
+        // the value's own decodings (not base64, UTF-7 or look-alike folds of it)
+        let n_basic = variants.len();
         // Payloads hidden in base64 (whole values or fragments).
         let kept_case = decode_keep_case(raw, form);
         // UTF-7 (`+ADw-script+AD4-`)
@@ -646,6 +652,20 @@ impl Inspector {
                 // that happens to be called `where`, not Mongo's `$where` key
                 if name == "mongo_where" && graphql_where_variables(v) {
                     continue;
+                }
+                // A Java serialized object (`rO0AB…`) is scored by the classes it names:
+                // an application's own objects pass, a gadget chain's classes block, and a
+                // stream that can't be read whole keeps the signature's weight. At paranoia
+                // 2, and for a signature only a further decoding shows, any object does.
+                if name == "java_serialized_object" && vi < n_basic && scan.limits.paranoia < 2 {
+                    match java.verdict() {
+                        Verdict::Ordinary => continue,
+                        Verdict::Gadget => {
+                            add(JavaInjection, "java_serialized_gadget", 9.0);
+                            continue;
+                        }
+                        Verdict::Unreadable => {}
+                    }
                 }
                 add(class, name, w);
                 // a header never holds shell command substitution legitimately
