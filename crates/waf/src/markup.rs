@@ -30,6 +30,9 @@ pub(crate) struct Markup<'a> {
     /// Byte offsets of the quotes (`"`, `'`, `` ` ``) that stand in text, outside every
     /// tag and comment.
     pub(crate) text_quotes: Vec<usize>,
+    /// Byte offsets of the quotes that open a quoted attribute value of a tag (`"` in
+    /// `href="#a"`), when the same quote closes it within the value.
+    pub(crate) value_quotes: Vec<usize>,
 }
 
 /// A start or end tag: its name and attributes as written (the inspected values are
@@ -75,7 +78,8 @@ pub(crate) fn read(v: &str) -> Markup<'_> {
                     };
                 } else if letter_at(i + 1) || (b.get(i + 1) == Some(&b'/') && letter_at(i + 2)) {
                     let end = b[i + 1] == b'/';
-                    let (tag, next) = read_tag(v, if end { i + 2 } else { i + 1 }, end);
+                    let start = if end { i + 2 } else { i + 1 };
+                    let (tag, next) = read_tag(v, start, end, &mut m.value_quotes);
                     m.tags.push(tag);
                     i = next;
                 } else if matches!(b.get(i + 1), Some(b'!' | b'?' | b'/')) {
@@ -91,8 +95,14 @@ pub(crate) fn read(v: &str) -> Markup<'_> {
     m
 }
 
-/// The tag whose name starts at `start`, and the offset after its `>` (or the end).
-fn read_tag(v: &str, start: usize, end: bool) -> (Tag<'_>, usize) {
+/// The tag whose name starts at `start`, and the offset after its `>` (or the end). The
+/// opening quotes of its closed quoted values go to `value_quotes`.
+fn read_tag<'a>(
+    v: &'a str,
+    start: usize,
+    end: bool,
+    value_quotes: &mut Vec<usize>,
+) -> (Tag<'a>, usize) {
     let b = v.as_bytes();
     let space = |c: u8| c.is_ascii_whitespace();
     let mut i = start;
@@ -134,7 +144,11 @@ fn read_tag(v: &str, start: usize, end: bool) -> (Tag<'_>, usize) {
         }
         let value = match b.get(i) {
             Some(&q @ (b'"' | b'\'')) => {
-                let end = find(b, i + 1, &[q]).unwrap_or(b.len());
+                let closed = find(b, i + 1, &[q]);
+                if closed.is_some() {
+                    value_quotes.push(i);
+                }
+                let end = closed.unwrap_or(b.len());
                 let value = &v[i + 1..end];
                 i = (end + 1).min(b.len());
                 value
@@ -397,6 +411,9 @@ mod tests {
         );
         // `"hi"` and `it's`; none of the quotes inside `<img …>`
         assert_eq!(m.text_quotes.len(), 3);
+        // the quotes that open `"a b.png"` and `'x"y'`
+        let img = v.find("<img").unwrap();
+        assert_eq!(m.value_quotes, [img + 9, img + 23]);
         // comments, bogus comments and `<` in text open no tag
         let v = r#"<!-- <b class="x"> --><!doctype html><?xml version="1.0"?>a < b <3 </ x>"#;
         assert!(names(v).is_empty());
@@ -405,6 +422,8 @@ mod tests {
         let m = read(r#"<b title="a"><i title="b>c<d"#);
         assert_eq!(m.tags.len(), 2);
         assert_eq!(m.tags[1].attributes, [("title", Some("b>c<d"))]);
+        // only the closed value's quote opens an attribute's value
+        assert_eq!(m.value_quotes, [9]);
     }
 
     #[test]

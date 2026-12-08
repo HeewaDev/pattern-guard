@@ -14,6 +14,8 @@ use std::collections::HashSet;
 
 use regex::Regex;
 
+use crate::markup;
+
 /// Functions attackers call to fingerprint, delay, read files or exfiltrate.
 const DANGEROUS_FUNCTIONS: &[&str] = &[
     "sleep",
@@ -519,7 +521,15 @@ impl Sql {
                     glued: after.starts_with(|c: char| !c.is_whitespace()),
                     first: value[..i].trim().is_empty(),
                 };
-                if breaks_out(&t, quote) {
+                // `<use xlink:href="#icon"/>`, `<font color="#f00">`: the quote opens an
+                // attribute's value in the value's own tag, and the same quote closes it;
+                // the `#` or `--` after it is the value's text (a fragment, a colour), not
+                // a comment after a string the query opened. A comment is all such a
+                // breakout would add: SQL after the quote still counts.
+                let markup_text = t == [Tok::Comment]
+                    && value.contains('<')
+                    && markup::read(value).value_quotes.contains(&i);
+                if breaks_out(&t, quote) && !markup_text {
                     string_breakout = true;
                     break;
                 }
@@ -1099,6 +1109,36 @@ mod tests {
             // a value that continues a condition without its number
             "and 7639=(",
             "or 1='",
+        ] {
+            assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
+        }
+    }
+
+    /// A quote that opens an attribute's value in the value's own markup, closed by the
+    /// same quote, is followed by the value's text: `#icon`, `#f00` are no comment. A quote
+    /// that closes a string before a comment, or SQL after any quote, still counts.
+    #[test]
+    fn a_fragment_or_colour_in_an_attribute_is_no_comment() {
+        let s = Sql::new();
+        let breakout = |v: &str| s.scan(v).iter().any(|(n, _)| *n == "sql_string_breakout");
+        for v in [
+            "<svg><use xlink:href=\"#icon\"/></svg>",
+            "<svg class=\"i\"><use href='#i-check'></use></svg>",
+            "<font color=\"#ff0000\">red</font>",
+            "<a href=\"#\">top</a>",
+            "<td bgcolor = \"#ccc\">x</td>",
+        ] {
+            assert!(!breakout(v), "{v}: {:?}", s.scan(v));
+        }
+        for v in [
+            "admin\"#",
+            "admin'#",
+            // a quote that opens a value nothing closes: no attribute's value
+            "<a href=\"#",
+            // the quote closes the string before the tag: `"` then `>`… is no comment
+            "x\"#<b>",
+            "<a href=\"#x\">' or 1=1#",
+            "<a title=\"' or 1=1 --\">",
         ] {
             assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
         }
