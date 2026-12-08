@@ -389,11 +389,22 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             3.0,
             r"\b(java|vb|live)script\s*:",
         ),
+        // A script URI whose script is code: a browser runs the URI's whole text as one
+        // script. After the scheme, JavaScript skips white space and comments (a `//`
+        // comment ends at a line break, `javascript://%0aalert(1)`; decoded values have
+        // their line breaks as spaces, and the comment doesn't run past a quote or `<`
+        // `>`, which end an attribute's value or a tag); a call may come after one
+        // statement or operand (`1;alert(1)`, `0,alert(1)`), behind unary operators, a
+        // block, parentheses or an arrow function's head (`!alert(1)`, `{alert(1)}`,
+        // `(()=>alert(1))()`) or `void`, `typeof`, `await`, `new`, `delete`, with its
+        // callee in parentheses (`(alert)(1)`) or optional (`alert?.(1)`); an assignment
+        // of a value (`location=name`, `a=alert;a(1)`) runs as well. `javascript:void(0)`
+        // and the like are let through where the indicator is scored.
         i(
             CrossSiteScripting,
             "js_uri_call",
             7.0,
-            r"\b(java|vb)script\s*:\s*[\w.\[\]]+\s*[(`]",
+            r#"\b(java|vb)script\s*:(\s|//[^"'<>]*?\s|/\*([^*]|\*+[^*/])*\*+/)*(([\w.$'\[\]=]+|'[^'\n]*'|\x22[^\x22\n]*\x22)\s*[;,]\s*)?[!~+\-({\s]*((\(\s*\)|[\w$]+)\s*=>\s*[({\s]*)?((void|typeof|await|new|delete)\s+)?([\w.$\[\]]+\s*\)*\s*(\?\.\s*)?[(`]|[\w$]+(\.[\w$]+|\[[^\]\n]*\])*=\s*[\w$'"`(\[!~+\-])"#,
         ),
         // a script URI as a link or form target: the browser runs it on a click
         // (`<a href="vbscript:MsgBox 1">`: VBScript calls take no parentheses)
