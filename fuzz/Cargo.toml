@@ -47,6 +47,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "waf_java_stream"
+path = "fuzz_targets/waf_java_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "engine_log_line"
 path = "fuzz_targets/engine_log_line.rs"
 test = false

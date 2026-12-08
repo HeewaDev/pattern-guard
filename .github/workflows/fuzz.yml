@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [waf_inspect, waf_multipart, waf_value, engine_log_line, config, gateway_request]
+        target: [waf_inspect, waf_multipart, waf_value, waf_java_stream, engine_log_line, config, gateway_request]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
