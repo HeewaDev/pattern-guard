@@ -1,0 +1,237 @@
+//! Markup in a value read the way a browser's HTML tokenizer reads it: where tags start
+//! and end, their names and attributes.
+//!
+//! The XSS indicators are patterns over the value's text. Some attacks are only plain in
+//! the markup's structure, which attribute belongs to which element: an SVG animation
+//! that writes an event handler (`<set attributeName="onmouseover" to="alert(1)">`).
+//! The reading is the tokenizer's: a tag is `<` and a letter (or `</` and a letter); its
+//! attribute values are quoted with `"` or `'`, or unquoted up to white space or `>`; a
+//! comment is `<!--` to `-->`; `<!…>`, `<?…>` and `</` without a letter are bogus
+//! comments up to `>`. A value that never closes a tag or a quoted attribute value runs
+//! on to its end, as in a browser.
+
+/// What a value's markup holds.
+#[derive(Default)]
+pub(crate) struct Markup<'a> {
+    /// Start and end tags, in order.
+    pub(crate) tags: Vec<Tag<'a>>,
+}
+
+/// A start or end tag: its name and attributes as written (the inspected values are
+/// already decoded and lower-cased).
+pub(crate) struct Tag<'a> {
+    pub(crate) name: &'a str,
+    /// `</name …>`: browsers ignore an end tag's attributes.
+    pub(crate) end: bool,
+    /// Name and value; the value is `None` when no `=` follows the name.
+    pub(crate) attributes: Vec<(&'a str, Option<&'a str>)>,
+}
+
+impl Tag<'_> {
+    /// The value of the first attribute called `name`, if it has one.
+    fn attribute(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, v)| *v)
+    }
+}
+
+/// Reads `v`'s markup.
+pub(crate) fn read(v: &str) -> Markup<'_> {
+    let b = v.as_bytes();
+    let mut m = Markup::default();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'<' => {
+                let letter_at = |k: usize| b.get(k).is_some_and(u8::is_ascii_alphabetic);
+                if b[i + 1..].starts_with(b"!--") {
+                    // a comment, to `-->` (`<!-->` closes at once)
+                    let body = i + 4;
+                    i = if b[body..].starts_with(b">") {
+                        body + 1
+                    } else {
+                        find(b, body, b"-->").map_or(b.len(), |e| e + 3)
+                    };
+                } else if letter_at(i + 1) || (b.get(i + 1) == Some(&b'/') && letter_at(i + 2)) {
+                    let end = b[i + 1] == b'/';
+                    let (tag, next) = read_tag(v, if end { i + 2 } else { i + 1 }, end);
+                    m.tags.push(tag);
+                    i = next;
+                } else if matches!(b.get(i + 1), Some(b'!' | b'?' | b'/')) {
+                    // a bogus comment: `<!doctype html>`, `<?xml …?>`, `</ x>`
+                    i = find(b, i + 2, b">").map_or(b.len(), |e| e + 1);
+                } else {
+                    i += 1; // `<` in text: `a < b`, `<3`
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    m
+}
+
+/// The tag whose name starts at `start`, and the offset after its `>` (or the end).
+fn read_tag(v: &str, start: usize, end: bool) -> (Tag<'_>, usize) {
+    let b = v.as_bytes();
+    let space = |c: u8| c.is_ascii_whitespace();
+    let mut i = start;
+    while i < b.len() && !space(b[i]) && b[i] != b'/' && b[i] != b'>' {
+        i += 1;
+    }
+    let mut tag = Tag {
+        name: &v[start..i],
+        end,
+        attributes: Vec::new(),
+    };
+    loop {
+        while i < b.len() && (space(b[i]) || b[i] == b'/') {
+            i += 1;
+        }
+        if i >= b.len() {
+            return (tag, i);
+        }
+        if b[i] == b'>' {
+            return (tag, i + 1);
+        }
+        // the name: its first character may be anything but white space, `/` and `>`
+        let name_start = i;
+        i += 1;
+        while i < b.len() && !space(b[i]) && !matches!(b[i], b'/' | b'>' | b'=') {
+            i += 1;
+        }
+        let name = &v[name_start..i];
+        while i < b.len() && space(b[i]) {
+            i += 1;
+        }
+        if b.get(i) != Some(&b'=') {
+            tag.attributes.push((name, None));
+            continue;
+        }
+        i += 1;
+        while i < b.len() && space(b[i]) {
+            i += 1;
+        }
+        let value = match b.get(i) {
+            Some(&q @ (b'"' | b'\'')) => {
+                let end = find(b, i + 1, &[q]).unwrap_or(b.len());
+                let value = &v[i + 1..end];
+                i = (end + 1).min(b.len());
+                value
+            }
+            _ => {
+                let value_start = i;
+                while i < b.len() && !space(b[i]) && b[i] != b'>' {
+                    i += 1;
+                }
+                &v[value_start..i]
+            }
+        };
+        tag.attributes.push((name, Some(value)));
+    }
+}
+
+fn find(b: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    b.get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
+}
+
+/// `onclick`, `onxxx`, `x:ontimer`: an event handler attribute's name (a namespace
+/// prefix aside), `on` and at least three letters.
+fn event_handler_name(name: &str) -> bool {
+    let local = name.rsplit(':').next().unwrap_or(name);
+    local.len() >= 5
+        && local.starts_with("on")
+        && local[2..].bytes().all(|c| c.is_ascii_alphabetic())
+}
+
+/// The XSS indicators that `v`'s markup gives (start tags only: browsers ignore an end
+/// tag's attributes):
+/// - `svg_animated_handler`: an SVG `set` or `animate…` element whose `attributeName` is
+///   an event handler (`<set attributename="onmouseover" to="alert(1)">`): the animation
+///   writes script into the handler. Animations of drawings change `opacity`, `fill`,
+///   `transform`, never a handler.
+pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
+    let mut out = Vec::new();
+    let mut add = |name, w| {
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, w));
+        }
+    };
+    for tag in m.tags.iter().filter(|t| !t.end) {
+        let animation = matches!(
+            tag.name,
+            "set" | "animate" | "animatemotion" | "animatetransform" | "animatecolor"
+        );
+        if animation
+            && tag
+                .attribute("attributename")
+                .is_some_and(|a| event_handler_name(a.trim()))
+        {
+            add("svg_animated_handler", 7.0);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(v: &str) -> Vec<&str> {
+        read(v).tags.iter().map(|t| t.name).collect()
+    }
+
+    fn found(v: &str) -> Vec<&'static str> {
+        indicators(&read(v)).into_iter().map(|(n, _)| n).collect()
+    }
+
+    #[test]
+    fn tags_and_attributes() {
+        let v = r#"say "hi" <img src="a b.png" alt='x"y' width=9 hidden/><br></p> it's"#;
+        let m = read(v);
+        assert_eq!(names(v), ["img", "br", "p"]);
+        assert!(m.tags[2].end);
+        assert_eq!(
+            m.tags[0].attributes,
+            [
+                ("src", Some("a b.png")),
+                ("alt", Some("x\"y")),
+                ("width", Some("9")),
+                ("hidden", None)
+            ]
+        );
+        // comments, bogus comments and `<` in text open no tag
+        let v = r#"<!-- <b class="x"> --><!doctype html><?xml version="1.0"?>a < b <3 </ x>"#;
+        assert!(names(v).is_empty());
+        // a tag or a quoted value that never ends runs to the end of the value
+        let m = read(r#"<b title="a"><i title="b>c<d"#);
+        assert_eq!(m.tags.len(), 2);
+        assert_eq!(m.tags[1].attributes, [("title", Some("b>c<d"))]);
+    }
+
+    #[test]
+    fn markup_indicators() {
+        for (v, name) in [
+            (
+                r#"<set attributename="onmouseover" to="alert(1)"/>"#,
+                "svg_animated_handler",
+            ),
+            (
+                r#"<svg><animate to="alert(1)" attributename=onunload />"#,
+                "svg_animated_handler",
+            ),
+        ] {
+            assert_eq!(found(v), [name], "{v}");
+        }
+        for v in [
+            r#"<svg><animate attributename="opacity" from="0" to="1" dur="1s"/></svg>"#,
+            r#"<set attributename="fill" to="red"></set attributename="onclick">"#,
+        ] {
+            assert!(found(v).is_empty(), "{v}: {:?}", found(v));
+        }
+    }
+}

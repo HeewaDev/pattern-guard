@@ -18,6 +18,7 @@ mod indicators;
 mod inspect;
 mod ldap;
 mod lexicon;
+mod markup;
 mod multipart;
 mod scanner;
 mod shell;

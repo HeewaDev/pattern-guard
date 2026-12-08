@@ -20,6 +20,7 @@ use crate::indicators::AttackClass::{self, *};
 use crate::indicators::indicators;
 use crate::ldap::Ldap;
 use crate::lexicon::Lexicons;
+use crate::markup;
 use crate::multipart;
 use crate::scanner::Scanners;
 use crate::shell::Shell;
@@ -630,6 +631,12 @@ impl Inspector {
                 // (Shellshock-era payloads in User-Agent, Referer, X-Forwarded-For)
                 if name.starts_with("backtick_command") && location.starts_with("header:") {
                     add(CommandInjection, "header_command_substitution", 4.0);
+                }
+            }
+            // tags and attributes as a browser's tokenizer reads them
+            if !jndi_only && v.contains('<') {
+                for (name, w) in markup::indicators(&markup::read(v)) {
+                    add(CrossSiteScripting, name, w);
                 }
             }
         }
