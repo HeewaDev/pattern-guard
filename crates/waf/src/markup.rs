@@ -3,7 +3,9 @@
 //!
 //! The XSS indicators are patterns over the value's text. Some attacks are only plain in
 //! the markup's structure, which attribute belongs to which element: an SVG animation
-//! that writes an event handler (`<set attributeName="onmouseover" to="alert(1)">`).
+//! that writes an event handler (`<set attributeName="onmouseover" to="alert(1)">`), an
+//! event handler glued to a quoted value (`<x a="1"onclick=…>`) or after a `>` inside a
+//! quoted value (`<x a=">" onclick=…>`).
 //! The reading is the tokenizer's: a tag is `<` and a letter (or `</` and a letter); its
 //! attribute values are quoted with `"` or `'`, or unquoted up to white space or `>`; a
 //! comment is `<!--` to `-->`; `<!…>`, `<?…>` and `</` without a letter are bogus
@@ -150,6 +152,10 @@ fn event_handler_name(name: &str) -> bool {
 
 /// The XSS indicators that `v`'s markup gives (start tags only: browsers ignore an end
 /// tag's attributes):
+/// - `tag_event_handler`: an event handler attribute with a value, wherever the
+///   tokenizer finds one, also where the pattern of that name doesn't: glued to a quoted
+///   value (`<x a="1"onclick=…>`), after a `>` inside a quoted value (`<x a=">" b
+///   onclick=…>`), with a namespace prefix (`x:ontimer=`);
 /// - `svg_animated_handler`: an SVG `set` or `animate…` element whose `attributeName` is
 ///   an event handler (`<set attributename="onmouseover" to="alert(1)">`): the animation
 ///   writes script into the handler. Animations of drawings change `opacity`, `fill`,
@@ -162,6 +168,13 @@ pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
         }
     };
     for tag in m.tags.iter().filter(|t| !t.end) {
+        if tag
+            .attributes
+            .iter()
+            .any(|(n, v)| event_handler_name(n) && v.is_some_and(|v| !v.trim().is_empty()))
+        {
+            add("tag_event_handler", 8.0);
+        }
         let animation = matches!(
             tag.name,
             "set" | "animate" | "animatemotion" | "animatetransform" | "animatecolor"
@@ -216,6 +229,12 @@ mod tests {
     #[test]
     fn markup_indicators() {
         for (v, name) in [
+            (r#"<x 1="1"onxxx=1"#, "tag_event_handler"),
+            (r#"<x 1=">" onxxx=1"#, "tag_event_handler"),
+            (
+                r#"<x:template x:ontimer="alert(1)"><x:timer value="1"/>"#,
+                "tag_event_handler",
+            ),
             (
                 r#"<set attributename="onmouseover" to="alert(1)"/>"#,
                 "svg_animated_handler",
@@ -230,6 +249,8 @@ mod tests {
         for v in [
             r#"<svg><animate attributename="opacity" from="0" to="1" dur="1s"/></svg>"#,
             r#"<set attributename="fill" to="red"></set attributename="onclick">"#,
+            r#"<a href="/x" data-online="yes" title="online help">x</a>"#,
+            r#"<button onclick="">x</button></a onclick=x>"#,
         ] {
             assert!(found(v).is_empty(), "{v}: {:?}", found(v));
         }
