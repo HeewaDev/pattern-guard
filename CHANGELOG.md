@@ -123,6 +123,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **More file inclusion, command injection and XSS caught, with fewer false positives**
+  (WAF). On the open-appsec attack set, which none of this work was tuned on, 85.50 % of
+  the 73 924 attacks are blocked at paranoia 1 (83.37 % before); on the hold-out half of its
+  legitimate set 0.437 % of requests are blocked (0.442 % before), both by `oa_replay`
+  ([benchmarks](docs/BENCHMARKS.md#after-the-waf-work-of-2026-12-09)).
+  - File inclusion: a traversal's depth counts through doubled separators and `./` steps
+    (`/..//..//`, `/./.././../`); a lone overlong lead byte before a dot or slash
+    (`..%c0%2f`) is read as a lenient decoder reads it; every PHP stream wrapper an include
+    opens (`zip://`, `php://output`, `ssh2.exec://`, …); a whole value that Java opens as a
+    jar entry or a `url:`-prefixed file (`java_url_wrapper`).
+  - Command injection: a value that is one command line after a separator, or after one
+    field-like word (`127.0.0.1%0aid`, `example.com&sleep 5`, `| dir`); a command's own
+    arguments after a value's leading separator (`; net view`, `; sleep 5`); `dir` with a
+    drive path and `reg` with a registry key.
+  - XSS: a new reader of a value's markup as a browser's tokenizer reads it
+    (`crates/waf/src/markup.rs`) finds event handlers the patterns missed (glued to a quoted
+    value, after a `>` inside one, namespaced), an SVG animation that writes a handler, a
+    `<base href>` to another host, a meta refresh to a URL, a frame of an HTML, SVG or XML
+    document from a `data:` URI (base64 ones decoded), globals reached by a computed name
+    (`top[…](1)`), and a value that ends a script statement and comments out the rest.
+  - **Behaviour change:** in a request body (JSON, form, multipart, XML), a quote that
+    ends an attribute of the value's own tag (`<p><img src="a.png"><br>`) is no longer
+    `html_breakout` or `attribute_breakout_handler`; only a quote standing in text, outside
+    every tag, is. Rich text with an image or video was blocked as XSS. URLs, cookies and
+    headers are unchanged. Given up in bodies: a breakout quote hidden inside a tag of the
+    attacker's own, followed by a tag with no script, handler or script URI.
+  Development data (gated): file inclusion 66.05 % to 81.76 %, command injection 63.43 % to
+  76.85 %, XSS 58.39 % to 59.70 %; development half of the legitimate set 4 252 to 4 194
+  requests blocked, none newly blocked. The hold-out attack lists barely moved (9 806 to
+  9 809 of 10 173). Tested by us only, apart from the open-appsec figures.
 - **Far fewer false positives on recorded browsing** (WAF): on the hold-out half of the
   open-appsec legitimate set, 0.475 % of requests are blocked at paranoia 1 (2.67 % before),
   with the attack set, GoTestWAF and the hold-out attack lists unchanged or slightly up

@@ -131,6 +131,38 @@ log, strongest finding): bodies over `inspect_body_bytes` (405), `shell_chained_
 
 Reproduce: `HALF=holdout PARANOIA=1 scripts/bench_openappsec.sh`.
 
+### After the WAF work of 2026-12-09
+
+File inclusion, command injection and XSS, each worked on the development data only
+(PayloadsAllTheThings, the OWASP CRS regression tests and the development half of the
+legitimate set), then measured once on data none of it was tuned on. All figures by
+`oa_replay` at paranoia 1, `ba95067` (before) and `602e9d7` (after), on macOS:
+
+| | Before | After |
+|---|---|---|
+| **Attacks blocked** (all 73 924, never tuned on) | 61 628 (83.37 %) | **63 208 (85.50 %)** |
+| **Hold-out half, legitimate requests blocked** | 2 197 of 497 064 (0.442 %) | **2 171 (0.437 %)** |
+| Development half, legitimate requests blocked | 4 252 of 515 194 (0.825 %) | 4 194 (0.814 %), none newly blocked |
+
+On the attack set `oa_replay` gives the running gateway's own count before the change
+(61 628, the bold figure of 2026-12-05), so the two agree there; the after figures have not
+yet been taken through the running gateway (`scripts/bench_openappsec.sh` needs Linux for
+its `--network host` container). The hold-out figure before is lower than 2026-12-05's
+0.475 % because of the commits between `a218562` and `ba95067`.
+
+Our own sets (`scripts/eval_gates.sh`, 35 of 35 gates): development file inclusion
+66.05 % to 81.76 %, command injection 63.43 % to 76.85 %, XSS 58.39 % to 59.70 %, all
+development attacks 83.43 % to 87.58 %; CRS 930 79.10 to 80.60, 931 29.73 to 43.24, 932
+60.15 to 60.40, 933 46.79 to 49.24, 941 64.11 to 64.59, CRS negatives unchanged. The
+hold-out lists (SecLists, fuzzdb) barely moved: 9 806 to 9 809 of 10 173 (command
+injection 99.2 % to 99.3 %, file inclusion 84.0 % and XSS 89.3 % unchanged), so most of the
+development gain is in shapes those lists don't hold. Inspection time (`inspect_bench`)
+unchanged within 0.6 %.
+
+Reproduce: `cargo run --release -p pattern-guard-redteam --bin oa_replay --
+tools/eval/data/openappsec/datasets/Malicious` (and `datasets-holdout/Legitimate`, made by
+`tools/eval/openappsec/split.py`).
+
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two
 minutes; on the development half it gives the gateway's count exactly (18 748). It is our
