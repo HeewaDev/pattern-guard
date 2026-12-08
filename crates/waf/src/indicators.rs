@@ -479,7 +479,15 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             CrossSiteScripting,
             "js_bracket_global",
             7.0,
-            r#"\b(window|self|top|parent|globalthis|frames|document|content|opener)\s*\[\s*['"`]"#,
+            r#"\b(window|self|top|parent|globalthis|frames|document|content|opener)\s*\)?\s*\[\s*['"`]"#,
+        ),
+        // `top[/al/.source+/ert/.source](1)`, `self[8680439..tostring(30)](1)`: a global
+        // function called by a name the payload computes, so that no name shows
+        i(
+            CrossSiteScripting,
+            "js_computed_global_call",
+            7.0,
+            r#"\b(window|self|top|parent|globalthis|frames)\s*\)?\s*\[[^\[\]\s]*[+(/'"`][^\[\]\s]*\]\s*\("#,
         ),
         i(
             CrossSiteScripting,

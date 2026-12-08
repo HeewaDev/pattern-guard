@@ -157,3 +157,26 @@ fn svg_animation_of_an_event_handler() {
         passes(&w, "json.body", legit);
     }
 }
+
+/// A global reached through parentheses (`(document)["cookie"]`) or called by a name the
+/// payload computes (`top[…](1)`); Markdown links and prose with brackets are neither.
+#[test]
+fn globals_through_parentheses_and_computed_names() {
+    let w = Inspector::new();
+    for attack in [
+        "(document)[\"cookie\"]",
+        "(document/*foo*/)[\"cookie\"]",
+        "top[8680439..toString(30)](1)",
+        "self[atob('YWxlcnQ=')](1)",
+        "(window)[`al`+`ert`](1)",
+    ] {
+        blocks(&w, "json.q", attack);
+    }
+    for legit in [
+        "Back to top[1](#top), and see the parent[2](notes) section",
+        "Set the window [width] (in pixels) and the top [margin] (in points)",
+        "| top[0] | self[1] |",
+    ] {
+        passes(&w, "json.body", legit);
+    }
+}
