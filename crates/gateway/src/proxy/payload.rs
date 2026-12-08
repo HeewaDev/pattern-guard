@@ -180,6 +180,94 @@ mod tests {
         assert_eq!(waf_block(&c, &found.findings).is_some(), top >= 10.0);
     }
 
+    /// Padding a body past `inspect_body_bytes` must not hide a payload at any size: at
+    /// 64, 128, 256 and 512 KiB, a payload past the first 64 KiB, at the end of a body just
+    /// under the size, across the size, in the middle of a body twice as long and at its
+    /// end, in a JSON, form or multipart body, is blocked: by its own finding when the body
+    /// is inspected whole, at least by `inspection_limit` when it isn't.
+    #[test]
+    fn padded_payloads_are_blocked_at_every_inspected_size() {
+        let waf = Inspector::new();
+        let pad = |n: usize| {
+            let mut s = "padding text, ".repeat(n / 14 + 1);
+            s.truncate(n);
+            s
+        };
+        // (name, content type, body) with `payload` between `before` and `after` bytes
+        let bodies = |payload: &str, before: usize, after: usize| {
+            let (b, a) = (pad(before), pad(after));
+            let form = payload.replace(' ', "+");
+            let mut multipart = String::new();
+            for (name, value) in [("pad", &b), ("q", &payload.to_string()), ("more", &a)] {
+                multipart.push_str(&format!(
+                    "--XyZ\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                ));
+            }
+            multipart.push_str("--XyZ--\r\n");
+            [
+                (
+                    "JSON",
+                    "application/json",
+                    format!("{{\"pad\":\"{b}\",\"q\":\"{payload}\",\"more\":\"{a}\"}}"),
+                ),
+                (
+                    "form",
+                    "application/x-www-form-urlencoded",
+                    format!("pad={b}&q={form}&more={a}"),
+                ),
+                ("multipart", "multipart/form-data; boundary=XyZ", multipart),
+            ]
+        };
+        let payloads = [
+            "' UNION SELECT username,password FROM users--",
+            "<script>alert(document.cookie)</script>",
+        ];
+        for kib in [64, 128, 256, 512] {
+            let n = kib * 1024;
+            let c = compiled(&format!("inspect_body_bytes = {n}"));
+            let places = [
+                ("past the first 64 KiB", 70_000, 0),
+                ("at the end, just under the size", n - 1024, 0),
+                ("across the size", n - 20, 1000),
+                ("in the middle", n, n),
+                ("at the end", 2 * n, 0),
+            ];
+            for (k, (place, before, after)) in places.into_iter().enumerate() {
+                for (p, payload) in payloads.iter().enumerate() {
+                    for (s, (shape, ct, body)) in
+                        bodies(payload, before, after).into_iter().enumerate()
+                    {
+                        // one payload per place and shape, in turn (a test build is slow)
+                        if (k + p + s) % 2 == 1 {
+                            continue;
+                        }
+                        let what = format!("{kib} KiB, {shape}, {place}: {payload}");
+                        let head = hyper::Request::builder()
+                            .method("POST")
+                            .uri("/submit")
+                            .header("host", "shop.example")
+                            .header("content-type", ct)
+                            .body(())
+                            .unwrap()
+                            .into_parts()
+                            .0;
+                        let found = inspect_waf(&c, &waf, &head, "/submit", body.as_bytes(), None);
+                        assert!(waf_block(&c, &found.findings).is_some(), "{what}");
+                        let flagged = |f: &Finding| f.indicators == ["inspection_limit"];
+                        if body.len() <= n {
+                            // inspected whole: found for what it is, and not flagged
+                            assert!(
+                                found.findings.iter().any(|f| f.score >= 7.0 && !flagged(f)),
+                                "{what}"
+                            );
+                            assert!(!found.findings.iter().any(flagged), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn exclude_paths_and_skip_waf_turn_inspection_off() {
         let c = compiled("exclude_paths = [\"/healthz\"]");
