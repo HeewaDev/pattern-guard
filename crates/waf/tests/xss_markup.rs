@@ -180,3 +180,26 @@ fn globals_through_parentheses_and_computed_names() {
         passes(&w, "json.body", legit);
     }
 }
+
+/// A value that ends the page's script statement or block, calls, and comments out the
+/// rest of the line: the shape of scanners' script-context probes. Code in prose opens
+/// what it closes.
+#[test]
+fn script_statement_breakout() {
+    let w = Inspector::new();
+    for attack in [
+        "48e71;alert(1)//503466e3",
+        "a29b1;alert(888)//a62b7156d82",
+        "}alert(/x/);{//",
+        "1;confirm(1)<!--",
+    ] {
+        blocks(&w, "json.q", attack);
+    }
+    for legit in [
+        "function save(){ store(); } alert(\"saved\"); // done",
+        "if (ok) { next(); }; alert(msg); // show it",
+        "Step 3; alert (the on-call team) // see the runbook",
+    ] {
+        passes(&w, "json.body", legit);
+    }
+}

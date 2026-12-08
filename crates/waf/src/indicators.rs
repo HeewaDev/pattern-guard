@@ -489,6 +489,16 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             7.0,
             r#"\b(window|self|top|parent|globalthis|frames)\s*\)?\s*\[[^\[\]\s]*[+(/'"`][^\[\]\s]*\]\s*\("#,
         ),
+        // `48e71;alert(1)//x`, `}alert(1);{//`: a value that starts by ending the page's
+        // script statement or block (one token, then `;` or `}`), calls, and comments out
+        // or opens a block for the rest of the page's line. Code (`f(){ x(); } alert(…);
+        // // done`) opens what it closes, so it doesn't start that way.
+        i(
+            CrossSiteScripting,
+            "js_statement_breakout",
+            4.0,
+            r"^[^\s(){};]{0,40}[;}]\s*(alert|prompt|confirm)\s*\([^()]{0,100}\)\s*;?\s*(//|<!--|\{)",
+        ),
         i(
             CrossSiteScripting,
             "js_cookie_domain",
