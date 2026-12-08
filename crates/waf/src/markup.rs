@@ -1,5 +1,6 @@
 //! Markup in a value read the way a browser's HTML tokenizer reads it: where tags start
-//! and end, their names and attributes.
+//! and end, their names and attributes, and which characters stand in text outside every
+//! tag and comment.
 //!
 //! The XSS indicators are patterns over the value's text. Some attacks are only plain in
 //! the markup's structure, which attribute belongs to which element: an SVG animation
@@ -7,7 +8,12 @@
 //! event handler glued to a quoted value (`<x a="1"onclick=…>`) or after a `>` inside a
 //! quoted value (`<x a=">" onclick=…>`), a `<base href>` that moves every relative URL of
 //! the page, a `<meta>` refresh that navigates, a frame that loads an HTML or SVG
-//! document from a `data:` URI.
+//! document from a `data:` URI. And some patterns mean an attack in one place of the
+//! markup only: a quote followed by `>` and a tag (`"><svg …`) breaks out of an HTML
+//! attribute when it stands in text, where the value was put into an attribute of the
+//! page; inside the value's own tag (`<img src="a.png"><br>`, every rich-text body with
+//! an image) the same characters end an attribute that the value opened itself.
+//!
 //! The reading is the tokenizer's: a tag is `<` and a letter (or `</` and a letter); its
 //! attribute values are quoted with `"` or `'`, or unquoted up to white space or `>`; a
 //! comment is `<!--` to `-->`; `<!…>`, `<?…>` and `</` without a letter are bogus
@@ -21,6 +27,9 @@ use crate::decode::base64_variants;
 pub(crate) struct Markup<'a> {
     /// Start and end tags, in order.
     pub(crate) tags: Vec<Tag<'a>>,
+    /// Byte offsets of the quotes (`"`, `'`, `` ` ``) that stand in text, outside every
+    /// tag and comment.
+    pub(crate) text_quotes: Vec<usize>,
 }
 
 /// A start or end tag: its name and attributes as written (the inspected values are
@@ -50,6 +59,10 @@ pub(crate) fn read(v: &str) -> Markup<'_> {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
+            b'"' | b'\'' | b'`' => {
+                m.text_quotes.push(i);
+                i += 1;
+            }
             b'<' => {
                 let letter_at = |k: usize| b.get(k).is_some_and(u8::is_ascii_alphabetic);
                 if b[i + 1..].starts_with(b"!--") {
@@ -296,6 +309,38 @@ pub(crate) fn data_uri_documents(v: &str) -> Vec<String> {
     out
 }
 
+/// Whether a quote in `v`'s text, outside every tag and comment, is followed by `>` and
+/// a tag (`"><svg …`, `'/> <iframe …`): the quote ends the HTML attribute the value was
+/// put into, `>` the tag, and the value's own markup follows.
+pub(crate) fn tag_breakout(v: &str, m: &Markup<'_>) -> bool {
+    m.text_quotes.iter().any(|&q| {
+        if v.as_bytes()[q] == b'`' {
+            return false;
+        }
+        let rest = v[q + 1..].trim_start();
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        rest.strip_prefix('>')
+            .is_some_and(|r| r.trim_start().starts_with('<'))
+    })
+}
+
+/// Whether a quote in `v`'s text, outside every tag and comment, is followed by an event
+/// handler or a navigating attribute (`" onfocus=…`, `' formaction=…`): the quote ends
+/// the HTML attribute the value was put into, and the value adds attributes of its own.
+pub(crate) fn attribute_breakout(v: &str, m: &Markup<'_>) -> bool {
+    m.text_quotes.iter().any(|&q| {
+        let rest = v[q + 1..].trim_start();
+        let rest = rest.strip_prefix('/').map_or(rest, str::trim_start);
+        let name_len = rest
+            .find(|c: char| !(c.is_ascii_alphabetic() || c == ':'))
+            .unwrap_or(rest.len());
+        let name = &rest[..name_len];
+        let handler = name.len() <= 42 && !name.contains(':') && event_handler_name(name);
+        (handler || matches!(name, "formaction" | "srcdoc" | "xlink:href"))
+            && rest[name_len..].trim_start().starts_with('=')
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,9 +368,12 @@ mod tests {
                 ("hidden", None)
             ]
         );
+        // `"hi"` and `it's`; none of the quotes inside `<img …>`
+        assert_eq!(m.text_quotes.len(), 3);
         // comments, bogus comments and `<` in text open no tag
         let v = r#"<!-- <b class="x"> --><!doctype html><?xml version="1.0"?>a < b <3 </ x>"#;
         assert!(names(v).is_empty());
+        assert!(read(v).text_quotes.is_empty());
         // a tag or a quoted value that never ends runs to the end of the value
         let m = read(r#"<b title="a"><i title="b>c<d"#);
         assert_eq!(m.tags.len(), 2);
@@ -374,7 +422,7 @@ mod tests {
         for v in [
             r#"<svg><animate attributename="opacity" from="0" to="1" dur="1s"/></svg>"#,
             r#"<set attributename="fill" to="red"></set attributename="onclick">"#,
-            r#"<a href="/x" data-online="yes" title="online help">x</a>"#,
+            r#"<a href="/x" data-online="yes" title="see online=yes">x</a>"#,
             r#"<button onclick="">x</button></a onclick=x>"#,
             r#"<base target="_blank">"#,
             r#"<meta http-equiv="refresh" content="300">"#,
@@ -405,6 +453,38 @@ mod tests {
             "data:text/html,<p>hello</p>",
         ] {
             assert!(data_uri_documents(v).is_empty(), "{v}");
+        }
+    }
+
+    #[test]
+    fn breakouts_stand_in_text() {
+        let read_both = |v: &str| {
+            let m = read(v);
+            (tag_breakout(v, &m), attribute_breakout(v, &m))
+        };
+        for v in [
+            r#""><svg onload=alert(1)>"#,
+            r#"x' /> <iframe src=//evil.example>"#,
+            r#"<b>bold</b>"><img src=x>"#,
+        ] {
+            assert!(read_both(v).0, "{v}");
+        }
+        for v in [
+            r#"x" onfocus=alert(1) autofocus x=""#,
+            r#"' formaction=//evil.example"#,
+            r#"x`/onmouseover=alert(1)"#,
+        ] {
+            assert!(read_both(v).1, "{v}");
+        }
+        for v in [
+            r#"<p><img src="/uploads/a.png" alt="logo"></p><p>caption</p>"#,
+            r#"<video controls="controls"><source src="m.mp4" type="video/mp4"></video>"#,
+            r##"<svg><use x="0" xlink:href="#i-check"/></svg>"##,
+            r#"<button type="submit" formaction="/save">save</button>"#,
+            r#"<!--[if mso]><td style="width:600px"><![endif]--><p>hi</p>"#,
+            r#"he said "go" and left"#,
+        ] {
+            assert_eq!(read_both(v), (false, false), "{v}");
         }
     }
 }

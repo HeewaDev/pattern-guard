@@ -586,6 +586,7 @@ impl Inspector {
             if variants[..vi].contains(v) {
                 continue;
             }
+            let mut read_markup = None;
             for idx in self.indicator_matches(v, per_regex, jndi_only) {
                 if jndi_only && !self.jndi_only[idx] {
                     continue;
@@ -623,6 +624,24 @@ impl Inspector {
                 if name == "dangerous_tag" && inert_svg_drawing(v) {
                     continue;
                 }
+                // `<p><img src="a.png"><br>`, a rich-text body: in a request body (JSON,
+                // form, multipart, XML), a quote that ends an attribute of the value's own
+                // tag breaks out of nothing; only one in text, outside every tag, does
+                // (`"><svg …`). URLs, cookies and headers carry no rich text, and there
+                // any quote before `>` and a tag still counts.
+                if matches!(name, "html_breakout" | "attribute_breakout_handler")
+                    && (location.starts_with("body") || location.starts_with("json"))
+                {
+                    let m = read_markup.get_or_insert_with(|| markup::read(v));
+                    let breakout = if name == "html_breakout" {
+                        markup::tag_breakout(v, m)
+                    } else {
+                        markup::attribute_breakout(v, m)
+                    };
+                    if !breakout {
+                        continue;
+                    }
+                }
                 // `query q($where: Filter) { items(where: $where) }`: a GraphQL variable
                 // that happens to be called `where`, not Mongo's `$where` key
                 if name == "mongo_where" && graphql_where_variables(v) {
@@ -637,7 +656,8 @@ impl Inspector {
             }
             // tags and attributes as a browser's tokenizer reads them
             if !jndi_only && v.contains('<') {
-                for (name, w) in markup::indicators(&markup::read(v)) {
+                let m = read_markup.get_or_insert_with(|| markup::read(v));
+                for (name, w) in markup::indicators(m) {
                     add(CrossSiteScripting, name, w);
                 }
             }
