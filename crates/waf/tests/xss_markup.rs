@@ -79,6 +79,33 @@ fn base_href_and_meta_refresh() {
     }
 }
 
+/// A frame, embed or object that shows an HTML, SVG or XML document from a `data:` URI
+/// runs its script. Images, SVG ones included, and PDF previews run none.
+#[test]
+fn data_documents_in_frames() {
+    let w = Inspector::new();
+    for (loc, attack) in [
+        (
+            "json.body",
+            "<embed src=\"data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+\">",
+        ),
+        (
+            "query:q",
+            "<object data=data:application/xhtml+xml;base64,PHgvPg== width=9>",
+        ),
+        ("json.body", "<iframe src=' data:text/xml,<x/>'>"),
+    ] {
+        blocks(&w, loc, attack);
+    }
+    for legit in [
+        "<img src=\"data:image/svg+xml;base64,PHN2Zz48cGF0aCBkPSJtMCAwIi8+PC9zdmc+\" alt=\"chart\">",
+        "<embed src=\"data:application/pdf;base64,JVBERi0xLjQKJcOkw7zDtsOf\" type=\"application/pdf\">",
+        "<iframe src=\"https://www.youtube.com/embed/abc\" allowfullscreen></iframe>",
+    ] {
+        passes(&w, "json.body", legit);
+    }
+}
+
 /// An SVG animation that writes script into an event handler attribute; animations of
 /// presentation attributes are drawings.
 #[test]

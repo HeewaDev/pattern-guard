@@ -6,7 +6,8 @@
 //! that writes an event handler (`<set attributeName="onmouseover" to="alert(1)">`), an
 //! event handler glued to a quoted value (`<x a="1"onclick=…>`) or after a `>` inside a
 //! quoted value (`<x a=">" onclick=…>`), a `<base href>` that moves every relative URL of
-//! the page, a `<meta>` refresh that navigates.
+//! the page, a `<meta>` refresh that navigates, a frame that loads an HTML or SVG
+//! document from a `data:` URI.
 //! The reading is the tokenizer's: a tag is `<` and a letter (or `</` and a letter); its
 //! attribute values are quoted with `"` or `'`, or unquoted up to white space or `>`; a
 //! comment is `<!--` to `-->`; `<!…>`, `<?…>` and `</` without a letter are bogus
@@ -151,6 +152,28 @@ fn event_handler_name(name: &str) -> bool {
         && local[2..].bytes().all(|c| c.is_ascii_alphabetic())
 }
 
+/// Media types of documents that run script when a frame, embed or object shows them.
+const SCRIPT_DOCUMENTS: &[&str] = &[
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "text/xml",
+    "application/xml",
+    "text/javascript",
+    "application/javascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "application/ecmascript",
+];
+
+/// The media type of a `data:` URI (`data:text/html;base64,…` → `text/html`), if `uri`
+/// is one.
+fn data_uri_type(uri: &str) -> Option<&str> {
+    let rest = uri.trim_start().strip_prefix("data:")?.trim_start();
+    let end = rest.find([';', ',']).unwrap_or(rest.len());
+    Some(rest[..end].trim())
+}
+
 /// The XSS indicators that `v`'s markup gives (start tags only: browsers ignore an end
 /// tag's attributes):
 /// - `tag_event_handler`: an event handler attribute with a value, wherever the
@@ -164,12 +187,16 @@ fn event_handler_name(name: &str) -> bool {
 /// - `base_href`: a `<base href>`, which moves every relative URL of the page after it,
 ///   scripts included, to another host;
 /// - `meta_refresh`: a `<meta http-equiv="refresh">` with a URL (or no `content`), which
-///   navigates the page (`content="0;url=javascript:…"`, an open redirect).
+///   navigates the page (`content="0;url=javascript:…"`, an open redirect);
+/// - `frame_data_document`: a frame, embed or object that shows an HTML, SVG, XML or
+///   script document from a `data:` URI (`<embed src="data:image/svg+xml;base64,…">`),
+///   which runs the document's script.
 ///
-/// The last two come with `dangerous_tag` for the same tag and only add to it. A
+/// The last three come with `dangerous_tag` for the same tag and only add to it. A
 /// rich-text fragment has no `<base>` or `<meta>`; a whole e-mail template or page has a
 /// `<meta>` content type, `<base target>`, or a refresh that reloads it, none of which
-/// counts.
+/// counts. Images in rich text come as `<img src="data:image/png;…">`, not in frames,
+/// and a PDF preview's `data:application/pdf` is no script document.
 pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
     let mut out = Vec::new();
     let mut add = |name, w| {
@@ -211,6 +238,16 @@ pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
                 });
                 if refresh && url {
                     add("meta_refresh", 3.0);
+                }
+            }
+            "iframe" | "frame" | "embed" | "object" => {
+                let document = ["src", "data"].iter().any(|a| {
+                    tag.attribute(a)
+                        .and_then(data_uri_type)
+                        .is_some_and(|t| SCRIPT_DOCUMENTS.contains(&t))
+                });
+                if document {
+                    add("frame_data_document", 3.0);
                 }
             }
             _ => {}
@@ -283,6 +320,14 @@ mod tests {
                 "meta_refresh",
             ),
             (r#"<meta http-equiv="refresh""#, "meta_refresh"),
+            (
+                r#"<embed src="data:image/svg+xml;base64,phn2zz4=">"#,
+                "frame_data_document",
+            ),
+            (
+                r#"<object data=" data:text/html,<p>x">"#,
+                "frame_data_document",
+            ),
         ] {
             assert_eq!(found(v), [name], "{v}");
         }
@@ -294,6 +339,9 @@ mod tests {
             r#"<base target="_blank">"#,
             r#"<meta http-equiv="refresh" content="300">"#,
             r#"<meta http-equiv="content-type" content="text/html; charset=utf-8">"#,
+            r#"<img src="data:image/svg+xml;base64,phn2zz4=">"#,
+            r#"<iframe src="https://www.youtube.com/embed/x"></iframe>"#,
+            r#"<embed src="data:application/pdf;base64,jvberi0=">"#,
         ] {
             assert!(found(v).is_empty(), "{v}: {:?}", found(v));
         }
