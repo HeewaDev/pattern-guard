@@ -8,6 +8,8 @@ use crate::indicators::AttackClass;
 /// Where a list applies and what a hit must look like.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
+    /// Any inspected value, the URL path too.
+    Any,
     /// Any inspected value except the URL path.
     Values,
     /// Only the URL path.
@@ -40,11 +42,14 @@ fn phrases(data: &str) -> Vec<String> {
 impl Lexicons {
     pub(crate) fn new() -> Self {
         let lists = [
+            // in the URL path too, as a climb's target there
+            // (`/static/..%2f..%2fetc/nginx/nginx.conf`); alone a hit stays below the
+            // block score, so a page path that names such a file is not blocked for it
             (
                 "lfi_os_file",
                 AttackClass::PathTraversal,
                 3.0,
-                Scope::Values,
+                Scope::Any,
                 include_str!("../data/crs/lfi-os-files.data"),
             ),
             (
@@ -126,7 +131,7 @@ impl Lexicons {
             let applies = match l.scope {
                 Scope::Path => is_path,
                 Scope::Values => !is_path,
-                Scope::Call => true,
+                Scope::Any | Scope::Call => true,
             };
             if !applies {
                 continue;
@@ -231,6 +236,8 @@ mod tests {
         );
         assert!(names(&l, "query:f", "../../etc/passwd").contains(&"lfi_os_file"));
         assert!(names(&l, "path", "/.git/config").contains(&"restricted_file"));
+        // OS files in the URL path too (a climb's target)
+        assert!(names(&l, "path", "/static/../../etc/nginx/nginx.conf").contains(&"lfi_os_file"));
         for p in [
             "/.cursor/mcp.json",
             "/app/.claude/settings.local.json",

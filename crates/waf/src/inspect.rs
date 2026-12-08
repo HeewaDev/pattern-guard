@@ -695,8 +695,9 @@ impl Inspector {
                     add(class, name, w);
                     // the whole value is the path of an OS file (`/etc/passwd`,
                     // `.ssh/id_rsa`, `c:\boot.ini`): a file-read attempt. In prose the same
-                    // path comes with words around it and stays at the list's weight.
-                    if name == "lfi_os_file" && path_value(v) {
+                    // path comes with words around it and stays at the list's weight. (Not
+                    // the URL path: that is always a path.)
+                    if name == "lfi_os_file" && location != "path" && path_value(v) {
                         add(PathTraversal, "lfi_path_value", 4.0);
                     }
                 }
@@ -809,7 +810,7 @@ impl Inspector {
                 for (class, name, w) in self.lexicons.scan(location, form) {
                     if class == PathTraversal {
                         add(class, name, w);
-                        if name == "lfi_os_file" && path_value(form) {
+                        if name == "lfi_os_file" && location != "path" && path_value(form) {
                             add(PathTraversal, "lfi_path_value", 4.0);
                         }
                     }
