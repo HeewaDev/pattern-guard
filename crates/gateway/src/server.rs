@@ -815,6 +815,11 @@ pub(crate) async fn serve_until(state: Arc<State>, listener: TcpListener, mut to
                     return;
                 }
             }
+            // the start can come in the same socket read as the handshake's last bytes:
+            // rustls then holds it, and no later read marks it; it is part of a head too
+            if !start.is_empty() {
+                seen.read.store(true, Relaxed);
+            }
             let stream = crate::tls::Prefixed::new(start, stream);
             let fp = ja4
                 .filter(|_| use_ja4)
