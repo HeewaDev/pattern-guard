@@ -269,6 +269,12 @@ fn fold_overlong(b: Vec<u8>) -> Vec<u8> {
                 out.push(((b[i] & 0x1F) << 6) | low(i + 1));
                 i += 2;
             }
+            // an overlong lead byte with plain ASCII after it (`..%c0%2f`, `%c0%2e%c0%2e/`):
+            // a decoder that skips invalid bytes keeps just the `.`, `/` or `\`. No text
+            // encoder writes 0xC0 or 0xC1 (Latin-1 `À` before a dot or slash at most).
+            0xC0 | 0xC1 if matches!(b.get(i + 1), Some(b'.' | b'/' | b'\\')) => {
+                i += 1;
+            }
             0xE0 if cont(i + 1) && cont(i + 2) && b[i + 1] < 0x82 => {
                 out.push((low(i + 1) << 6) | low(i + 2));
                 i += 3;
@@ -497,6 +503,12 @@ mod tests {
         assert_eq!(percent_decode("%c0%ae%c0%ae%c0%af", false), "../");
         assert_eq!(percent_decode("%e0%80%ae%e0%80%ae%e0%80%af", false), "../");
         assert_eq!(percent_decode("%f0%80%80%ae%c1%9c", false), ".\\");
+        // a lead byte before plain ASCII: the byte a lenient decoder skips
+        assert_eq!(
+            percent_decode("..%c0%2f%c0%2e%c0%2e%c1%5c", false),
+            "../..\\"
+        );
+        assert_eq!(percent_decode("%c0x", false), "\u{fffd}x");
         // valid UTF-8 is unchanged
         assert_eq!(
             percent_decode("caf%c3%a9 %e2%82%ac %f0%9f%98%80", false),

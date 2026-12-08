@@ -38,3 +38,22 @@ fn traversal_depth_counts_padded_steps() {
         assert!(value_score(&w, benign) < BLOCK, "{benign}");
     }
 }
+
+/// An overlong lead byte before a plain `.`, `/` or `\` (`..%c0%2f`): a decoder that
+/// skips the invalid byte reads `../`. Latin-1 text, where 0xC0 is `À`, stays clean.
+#[test]
+fn lone_overlong_lead_bytes_hide_a_traversal() {
+    let w = Inspector::new();
+    for attack in [
+        "..%c0%2f",
+        "/%c0%2e%c0%2e/",
+        "/%c0%2e%c0%2e%c0%2fconfig.php",
+        "..%c0%5c..%c0%5cboot.ini",
+        "..%c1%2fsecret",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in ["VOIL%C0.", "%C0/x", "D%C9J%C0 VU", "caf%C3%A9/menu"] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}
