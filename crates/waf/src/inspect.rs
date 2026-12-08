@@ -1751,13 +1751,17 @@ fn void_literal_then_nothing(script: &str, opener: Option<char>) -> bool {
 }
 
 /// SVG elements that draw shapes and text, group and name them, or paint them with
-/// gradients, clips and masks: none runs script, loads a resource or navigates. Not in
-/// it: `a`, `image`, `use`, `foreignobject`, `script`, `style`, the animation elements
+/// gradients, clips and masks: none runs script, loads a resource or navigates. `use`
+/// draws a copy of another element: of one in the same document when its `href` is a
+/// fragment (`<use href="#icon">`, an icon sprite), the only `href` an inert drawing has.
+/// Not in it: `a`, `image`, `foreignobject`, `script`, `style`, the animation elements
 /// (`set`, `animate`…, which can set an attribute to a script URI), `feimage`.
 const SVG_DRAWING: &[&str] = &[
     "svg",
     "g",
     "defs",
+    "symbol",
+    "use",
     "title",
     "desc",
     "path",
@@ -1793,7 +1797,8 @@ const LOADING_ATTRIBUTES: &[&str] = &[
 /// Whether `v` (decoded, lower-cased) is an SVG of shapes alone: it has an `<svg` tag,
 /// every tag in it, opening or closing, wherever it stands (in a comment or CDATA too, as
 /// HTML outside SVG would read those) is one of [`SVG_DRAWING`], and nothing in it is an
-/// event handler (`on…=`), an attribute of [`LOADING_ATTRIBUTES`], a CSS `url(` other than
+/// event handler (`on…=`), an attribute of [`LOADING_ATTRIBUTES`] (but an `href` to a
+/// fragment, `#icon`), a CSS `url(` other than
 /// a reference inside the document (`url(#clip)`), another CSS function that loads
 /// (`image-set(`…), a backslash that could be a CSS escape, `expression(`, `@import`, a
 /// behaviour binding or a script URI. Such markup runs and loads nothing wherever it is
@@ -1823,12 +1828,14 @@ fn inert_svg_drawing(v: &str) -> bool {
     if !svg {
         return false;
     }
-    // `name` as an attribute: not glued to a longer name before it, `=` after it
+    // `name` as an attribute: not glued to a longer name before it, `=` after it; an
+    // `href` (`xlink:href`) to a fragment of the same document loads nothing
     let attribute = |name: &str| {
         v.match_indices(name).any(|(i, _)| {
             let glued =
                 i > 0 && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'-' | b'_'));
-            !glued && v[i + name.len()..].trim_start().starts_with('=')
+            let value = v[i + name.len()..].trim_start().strip_prefix('=');
+            !glued && value.is_some_and(|a| name != "href" || markup::outside_reference(a))
         })
     };
     let handler = v.match_indices("on").any(|(i, _)| {
@@ -2556,6 +2563,10 @@ mod tests {
             "<svg><defs><clippath id=\"c\"><rect/></clippath></defs><path clip-path=\"url(#c)\" d=\"m0\"/></svg>",
             "{\"icon\":\"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\"><path d=\\\"m0\\\"/><\\/svg>\"}",
             "<?xml version=\"1.0\"?><svg><polygon points=\"0,0 9,0 4,9\"/></svg>",
+            // an icon sprite: a copy of an element of the same document
+            "<svg><use href=\"#a\"/></svg>",
+            "<svg class=\"i\"><use xlink:href='#i-check'></use></svg>",
+            "<svg><symbol id=\"a\"><path d=\"m0\"/></symbol></svg>",
         ] {
             assert!(inert_svg_drawing(v), "{v}");
         }
@@ -2563,7 +2574,9 @@ mod tests {
             "<path d=\"m0\"/>",
             "<svg><path/></svg><img src=x>",
             "<svg><image href=\"//x.example/a.png\"/></svg>",
-            "<svg><use href=\"#a\"/></svg>",
+            "<svg><use href=\"//x.example/s.svg#a\"/></svg>",
+            "<svg><use xlink:href=\"data:image/svg+xml,<svg id='a'>…</svg>#a\"/></svg>",
+            "<svg><use href=#a href=/s.svg#a /></svg>",
             "<svg><path xlink:href=\"//x.example/\"/></svg>",
             "<svg/onload=x()>",
             "<svg><path d=\"m0\" data-x=\"1\" onclick=\"x()\"/></svg>",
@@ -2576,6 +2589,36 @@ mod tests {
             "<svg><animate attributename=\"fill\" to=\"red\"/></svg>",
         ] {
             assert!(!inert_svg_drawing(v), "{v}");
+        }
+    }
+
+    /// An inline SVG sprite (`<use xlink:href="#icon">`) refers to an element of the same
+    /// document: no XSS and no SQL comment, in a form post, JSON or a query. The same
+    /// attributes with a script URI, a `data:` document or another host still block.
+    #[test]
+    fn svg_sprite_references_pass_and_references_elsewhere_block() {
+        let w = Inspector::new();
+        let score = |location: &str, v: &str| {
+            w.inspect_value(location, v, location.starts_with("query"))
+                .map_or(0.0, |f| f.score)
+        };
+        for location in ["body:comment", "json.html", "query:q"] {
+            for v in [
+                "<svg><use xlink:href=\"#icon\"/></svg>",
+                "<svg class=\"i\" aria-hidden=\"true\"><use xlink:href=\"#i-check\"></use></svg> Save",
+                "<svg><use href='#cart'></use></svg>",
+            ] {
+                assert!(score(location, v) < 7.0, "{location}: {v}");
+            }
+            for v in [
+                "<svg><a xlink:href=\"javascript:alert(1)\"><text y=\"9\">x</text></a></svg>",
+                "<svg><use xlink:href=\"data:image/svg+xml;base64,PHN2ZyBpZD0ieCI+PC9zdmc+#x\"/></svg>",
+                "x\" xlink:href=\"javascript:alert(1)",
+                "\"><svg><use xlink:href=\"//evil.example/x.svg#a\"/></svg>",
+                "<svg><animate xlink:href=\"#a\" attributename=\"href\" values=\"javascript:alert(1)\"/></svg>",
+            ] {
+                assert!(score(location, v) >= 7.0, "{location}: {v}");
+            }
         }
     }
 

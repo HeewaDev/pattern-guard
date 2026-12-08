@@ -439,11 +439,13 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             3.0,
             r"\b(alert|prompt|confirm|eval|settimeout|setinterval|atob)\s*(\(|`)",
         ),
+        // `xlink:href` with a value that isn't a fragment: `#icon` refers to an element of
+        // the same document (an SVG sprite's `<use>`), which loads and runs nothing
         i(
             CrossSiteScripting,
             "srcdoc",
             5.0,
-            r"\b(srcdoc|formaction|xlink:href)\s*=",
+            r##"\b(srcdoc|formaction)\s*=|\bxlink:href\s*=\s*(['"]\s*)?[^\s'"#]"##,
         ),
         i(
             CrossSiteScripting,
@@ -467,7 +469,7 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             CrossSiteScripting,
             "attribute_breakout_handler",
             7.0,
-            r#"["'`]\s*/?\s*(on[a-z]{3,40}|formaction|srcdoc|xlink:href)\s*="#,
+            r##"["'`]\s*/?\s*(on[a-z]{3,40}|formaction|srcdoc)\s*=|["'`]\s*/?\s*xlink:href\s*=\s*(['"]\s*)?[^\s'"#]"##,
         ),
         i(
             CrossSiteScripting,

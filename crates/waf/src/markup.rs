@@ -203,6 +203,17 @@ fn data_uri_type(uri: &str) -> Option<&str> {
     Some(rest[..end].trim())
 }
 
+/// Whether `after` (what follows an attribute's `=`) is a URL that refers outside the
+/// document: a value, quoted or not, that doesn't start with `#`. A fragment (`"#icon"`,
+/// `#a`) refers to an element of the same document (an SVG sprite's `<use>`, an in-page
+/// link, a gradient), which loads, runs and navigates to nothing; an empty value refers
+/// to nothing.
+pub(crate) fn outside_reference(after: &str) -> bool {
+    let v = after.trim_start();
+    let v = v.strip_prefix(['"', '\'']).unwrap_or(v).trim_start();
+    v.starts_with(|c: char| !matches!(c, '#' | '"' | '\''))
+}
+
 /// Whether the URL `u` can lead to another host: it has a scheme (`https:`, `data:`) or
 /// starts with two slashes, which browsers also read with backslashes (`//x`, `\\x`,
 /// `/\x`). Tabs and line breaks inside are dropped, as browsers do.
@@ -366,8 +377,9 @@ pub(crate) fn tag_breakout(v: &str, m: &Markup<'_>) -> bool {
 }
 
 /// Whether a quote in `v`'s text, outside every tag and comment, is followed by an event
-/// handler or a navigating attribute (`" onfocus=…`, `' formaction=…`): the quote ends
-/// the HTML attribute the value was put into, and the value adds attributes of its own.
+/// handler or a navigating attribute (`" onfocus=…`, `' formaction=…`, an `xlink:href`
+/// that refers outside the document): the quote ends the HTML attribute the value was
+/// put into, and the value adds attributes of its own.
 pub(crate) fn attribute_breakout(v: &str, m: &Markup<'_>) -> bool {
     m.text_quotes.iter().any(|&q| {
         let rest = v[q + 1..].trim_start();
@@ -377,8 +389,12 @@ pub(crate) fn attribute_breakout(v: &str, m: &Markup<'_>) -> bool {
             .unwrap_or(rest.len());
         let name = &rest[..name_len];
         let handler = name.len() <= 42 && !name.contains(':') && event_handler_name(name);
-        (handler || matches!(name, "formaction" | "srcdoc" | "xlink:href"))
-            && rest[name_len..].trim_start().starts_with('=')
+        let Some(after) = rest[name_len..].trim_start().strip_prefix('=') else {
+            return false;
+        };
+        handler
+            || matches!(name, "formaction" | "srcdoc")
+            || (name == "xlink:href" && outside_reference(after))
     })
 }
 
@@ -523,8 +539,14 @@ mod tests {
             r#"x" onfocus=alert(1) autofocus x=""#,
             r#"' formaction=//evil.example"#,
             r#"x`/onmouseover=alert(1)"#,
+            r#"x" xlink:href="javascript:alert(1)"#,
+            r#"x' xlink:href=//evil.example/s.svg#a"#,
         ] {
             assert!(read_both(v).1, "{v}");
+        }
+        // a fragment of the same document refers to nothing outside it
+        for v in [r##"x" xlink:href="#top"##, r##"x' xlink:href= #a"##] {
+            assert!(!read_both(v).1, "{v}");
         }
         for v in [
             r#"<p><img src="/uploads/a.png" alt="logo"></p><p>caption</p>"#,
