@@ -5,7 +5,8 @@
 //! the markup's structure, which attribute belongs to which element: an SVG animation
 //! that writes an event handler (`<set attributeName="onmouseover" to="alert(1)">`), an
 //! event handler glued to a quoted value (`<x a="1"onclick=…>`) or after a `>` inside a
-//! quoted value (`<x a=">" onclick=…>`).
+//! quoted value (`<x a=">" onclick=…>`), a `<base href>` that moves every relative URL of
+//! the page, a `<meta>` refresh that navigates.
 //! The reading is the tokenizer's: a tag is `<` and a letter (or `</` and a letter); its
 //! attribute values are quoted with `"` or `'`, or unquoted up to white space or `>`; a
 //! comment is `<!--` to `-->`; `<!…>`, `<?…>` and `</` without a letter are bogus
@@ -159,7 +160,16 @@ fn event_handler_name(name: &str) -> bool {
 /// - `svg_animated_handler`: an SVG `set` or `animate…` element whose `attributeName` is
 ///   an event handler (`<set attributename="onmouseover" to="alert(1)">`): the animation
 ///   writes script into the handler. Animations of drawings change `opacity`, `fill`,
-///   `transform`, never a handler.
+///   `transform`, never a handler;
+/// - `base_href`: a `<base href>`, which moves every relative URL of the page after it,
+///   scripts included, to another host;
+/// - `meta_refresh`: a `<meta http-equiv="refresh">` with a URL (or no `content`), which
+///   navigates the page (`content="0;url=javascript:…"`, an open redirect).
+///
+/// The last two come with `dangerous_tag` for the same tag and only add to it. A
+/// rich-text fragment has no `<base>` or `<meta>`; a whole e-mail template or page has a
+/// `<meta>` content type, `<base target>`, or a refresh that reloads it, none of which
+/// counts.
 pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
     let mut out = Vec::new();
     let mut add = |name, w| {
@@ -175,16 +185,35 @@ pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
         {
             add("tag_event_handler", 8.0);
         }
-        let animation = matches!(
-            tag.name,
-            "set" | "animate" | "animatemotion" | "animatetransform" | "animatecolor"
-        );
-        if animation
-            && tag
-                .attribute("attributename")
-                .is_some_and(|a| event_handler_name(a.trim()))
-        {
-            add("svg_animated_handler", 7.0);
+        match tag.name {
+            "set" | "animate" | "animatemotion" | "animatetransform" | "animatecolor" => {
+                if tag
+                    .attribute("attributename")
+                    .is_some_and(|a| event_handler_name(a.trim()))
+                {
+                    add("svg_animated_handler", 7.0);
+                }
+            }
+            "base" if tag.attributes.iter().any(|(n, _)| *n == "href") => {
+                add("base_href", 3.0);
+            }
+            "meta" => {
+                let refresh = tag
+                    .attribute("http-equiv")
+                    .is_some_and(|e| e.trim() == "refresh");
+                // `content="5"` reloads the page; a URL after the seconds navigates. No
+                // `content` at all: the value ends there (a probe, or a tag cut short).
+                let url = tag.attribute("content").is_none_or(|c| {
+                    !c.trim_start()
+                        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+                        .trim_start_matches([';', ',', ' '])
+                        .is_empty()
+                });
+                if refresh && url {
+                    add("meta_refresh", 3.0);
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -243,6 +272,17 @@ mod tests {
                 r#"<svg><animate to="alert(1)" attributename=onunload />"#,
                 "svg_animated_handler",
             ),
+            ("<base href=//0>", "base_href"),
+            ("<base dsfds href / =", "base_href"),
+            (
+                r#"<meta http-equiv="refresh" content="0;url=//evil.example">"#,
+                "meta_refresh",
+            ),
+            (
+                r#"<meta content="0; http://evil" http-equiv=refresh>"#,
+                "meta_refresh",
+            ),
+            (r#"<meta http-equiv="refresh""#, "meta_refresh"),
         ] {
             assert_eq!(found(v), [name], "{v}");
         }
@@ -251,6 +291,9 @@ mod tests {
             r#"<set attributename="fill" to="red"></set attributename="onclick">"#,
             r#"<a href="/x" data-online="yes" title="online help">x</a>"#,
             r#"<button onclick="">x</button></a onclick=x>"#,
+            r#"<base target="_blank">"#,
+            r#"<meta http-equiv="refresh" content="300">"#,
+            r#"<meta http-equiv="content-type" content="text/html; charset=utf-8">"#,
         ] {
             assert!(found(v).is_empty(), "{v}: {:?}", found(v));
         }

