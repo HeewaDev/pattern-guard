@@ -13,7 +13,7 @@ use crate::body;
 use crate::crlf::Crlf;
 use crate::decode::{
     base64_variants, canonical_path, decode, decode_keep_case, fold_html_lookalikes,
-    fold_path_lookalikes, percent_decode, utf7_decode,
+    fold_path_lookalikes, percent_decode, stripped_climb, utf7_decode,
 };
 use crate::exclusion::Exclusion;
 use crate::indicators::AttackClass::{self, *};
@@ -788,10 +788,12 @@ impl Inspector {
             }
             // The path a file API opens for the value (`\` read as `/`, Tomcat's `..;/` as
             // `../`, `/etc//passwd` and `/./etc/./passwd` as `/etc/passwd`, full-width
-            // letters folded): the traversal indicators and the OS-file lists read it too.
-            // Only them: the folding means nothing to other classes.
+            // letters folded), and the path a filter that strips `../` once leaves
+            // (`....//` and `..././` become `../`): the traversal indicators and the OS-file
+            // lists read those too. Only them: the folding means nothing to other classes.
             let canonical = canonical_path(&decoded);
-            if let Some(form) = &canonical {
+            let stripped = stripped_climb(&decoded);
+            for form in canonical.iter().chain(&stripped) {
                 // the traversal indicators one by one (a handful: cheaper than the whole
                 // set); the look-alike variant may be this form, scanned already
                 if !variants.contains(form) {
@@ -812,6 +814,11 @@ impl Inspector {
                         }
                     }
                 }
+            }
+            // a climb that only appears once a filter has stripped `../` was built to pass
+            // that filter
+            if stripped.is_some() {
+                add(PathTraversal, "stripped_traversal", 5.0);
             }
             let lower_raw = raw.to_ascii_lowercase();
             // A traversal that only appears once the dots are decoded (`%2e`, double

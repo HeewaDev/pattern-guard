@@ -139,6 +139,29 @@ pub(crate) fn canonical_path(s: &str) -> Option<String> {
     (canonical != s).then_some(canonical)
 }
 
+/// The path left when a filter removes `../` (or `..\`) once, as `str_replace('../', '',
+/// $p)` does, in [`canonical_path`] form, when that leaves more climbing steps than the
+/// path itself has: `....//` and `..././` are written to become `../` there.
+pub(crate) fn stripped_climb(s: &str) -> Option<String> {
+    if !s.contains("..") {
+        return None;
+    }
+    let folded = fold_path_chars(s).unwrap_or_else(|| s.to_string());
+    if !folded.contains("../") {
+        return None;
+    }
+    // climbing steps: `..` segments with a separator after them
+    let steps = |p: &str| {
+        let segs: Vec<&str> = p.split('/').collect();
+        segs[..segs.len() - 1]
+            .iter()
+            .filter(|seg| **seg == "..")
+            .count()
+    };
+    let stripped = path_segments(&folded.replace("../", ""));
+    (steps(&stripped) > steps(&path_segments(&folded))).then_some(stripped)
+}
+
 /// A dot, slash or backslash look-alike that path canonicalisers fold (full-width `．`
 /// `／` `＼`, one-dot leader, small full stop, division and fraction slashes, set minus),
 /// as a path reads it: a dot or `/`.
@@ -619,6 +642,21 @@ mod tests {
         assert_eq!(c("..;7^x/b"), None);
         assert_eq!(c("https://example.com/a/b"), None);
         assert_eq!(c("\u{ff21}\u{ff22}\u{ff23}\u{ff01}"), None);
+    }
+
+    #[test]
+    fn climbs_left_by_a_filter_that_strips_dot_dot_slash() {
+        assert_eq!(
+            stripped_climb("....//....//etc/passwd").as_deref(),
+            Some("../../etc/passwd")
+        );
+        assert_eq!(stripped_climb("..././..././x").as_deref(), Some("../../x"));
+        assert_eq!(stripped_climb("....\\\\x").as_deref(), Some("../x"));
+        // plain climbs, doubled separators and dots in text leave no more steps
+        assert_eq!(stripped_climb("../../etc/passwd"), None);
+        assert_eq!(stripped_climb("..//../x"), None);
+        assert_eq!(stripped_climb("wait.../ what..../"), None);
+        assert_eq!(stripped_climb("1.2..3"), None);
     }
 
     #[test]
