@@ -577,6 +577,8 @@ impl Inspector {
         }
         let n_plain = variants.len();
         variants.extend(base64_variants(&kept_case));
+        // HTML and script documents in base64 `data:` URIs (`data:text/html;base64,…`)
+        variants.extend(markup::data_uri_documents(&kept_case));
         let per_regex = scan.set_time.get() >= SET_BUDGET || variants.iter().any(|v| diverse(v));
         let started = (!per_regex).then(Instant::now);
         for (vi, v) in variants.iter().enumerate() {

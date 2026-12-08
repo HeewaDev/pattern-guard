@@ -14,6 +14,8 @@
 //! comments up to `>`. A value that never closes a tag or a quoted attribute value runs
 //! on to its end, as in a browser.
 
+use crate::decode::base64_variants;
+
 /// What a value's markup holds.
 #[derive(Default)]
 pub(crate) struct Markup<'a> {
@@ -256,6 +258,44 @@ pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
     out
 }
 
+/// The documents that base64 `data:` URIs of [`SCRIPT_DOCUMENTS`] types other than SVG
+/// in `v` carry (`data:text/html;base64,PHN2Zy9vbmxvYWQ9…` → `<svg/onload=…`), decoded
+/// and lower-cased, so the indicators read the page a frame or link would show. White
+/// space inside the base64 is dropped, as browsers do. SVG is left out: an SVG image
+/// in rich text (`<img src="data:image/svg+xml;base64,…">`) is a drawing, often with
+/// links and embedded images inside, and runs nothing as an image.
+pub(crate) fn data_uri_documents(v: &str) -> Vec<String> {
+    let lower = v.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for (i, _) in lower.match_indices("data:") {
+        // the media type and its parameters end at a comma, not far after `data:`
+        let head = &lower.as_bytes()[i..lower.len().min(i + 256)];
+        let Some(comma) = head.iter().position(|&c| c == b',') else {
+            continue;
+        };
+        let head = &lower[i..i + comma];
+        let script = data_uri_type(head)
+            .is_some_and(|t| t != "image/svg+xml" && SCRIPT_DOCUMENTS.contains(&t));
+        if !script || !head.contains(";base64") {
+            continue;
+        }
+        let payload: String = v[i + comma + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || "+/=-_ \t\r\n".contains(*c))
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        for d in base64_variants(&payload) {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +384,27 @@ mod tests {
             r#"<embed src="data:application/pdf;base64,jvberi0=">"#,
         ] {
             assert!(found(v).is_empty(), "{v}: {:?}", found(v));
+        }
+    }
+
+    #[test]
+    fn data_uri_documents_are_decoded() {
+        let d = data_uri_documents("data:text/html;base64,PHN2Zy9vbmxvYWQ9YWxlcnQoMik+");
+        assert!(d.contains(&"<svg/onload=alert(2)>".to_string()), "{d:?}");
+        let d = data_uri_documents(
+            r#"<iframe src="DATA:text/html;charset=utf-8;base64,PHNjcmlwdD5h bGVydCgxKTwvc2NyaXB0Pg==">"#,
+        );
+        assert!(
+            d.contains(&"<script>alert(1)</script>".to_string()),
+            "{d:?}"
+        );
+        // images, SVG drawings and plain (not base64) URIs are not documents to decode
+        for v in [
+            "data:image/svg+xml;base64,PHN2Zz48cGF0aCBkPSJtMCAwIi8+PC9zdmc+",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
+            "data:text/html,<p>hello</p>",
+        ] {
+            assert!(data_uri_documents(v).is_empty(), "{v}");
         }
     }
 }

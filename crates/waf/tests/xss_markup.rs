@@ -106,6 +106,37 @@ fn data_documents_in_frames() {
     }
 }
 
+/// The document in a base64 `data:` URI of an HTML or script type is read: what a frame
+/// or link would show. Images in rich text, SVG ones included, are pictures.
+#[test]
+fn base64_data_documents_are_read() {
+    let w = Inspector::new();
+    for (loc, attack) in [
+        (
+            "query:q",
+            "data:text/html;base64,PHN2Zy9vbmxvYWQ9YWxlcnQoMik+",
+        ),
+        (
+            "json.link",
+            "data:text/html;charset=utf-8;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+        ),
+        (
+            "json.href",
+            "<a href='data:application/xhtml+xml;base64,PHggb25tb3VzZW92ZXI9YWxlcnQoMSk+'>x</a>",
+        ),
+    ] {
+        blocks(&w, loc, attack);
+    }
+    // an SVG with an embedded raster image, as drawing programs export it
+    let svg = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxpbWFnZSB4bGluazpocmVmPSJkYXRhOmltYWdlL3BuZztiYXNlNjQsaVZCT1IiLz48L3N2Zz4=";
+    for legit in [
+        format!("<img src=\"data:image/svg+xml;base64,{svg}\" alt=\"chart\">"),
+        "<img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\">".to_string(),
+    ] {
+        passes(&w, "json.body", &legit);
+    }
+}
+
 /// An SVG animation that writes script into an event handler attribute; animations of
 /// presentation attributes are drawings.
 #[test]
