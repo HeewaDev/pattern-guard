@@ -4,8 +4,8 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -22,15 +22,27 @@ use tokio::net::{TcpListener, TcpStream};
 /// Upstream app: reads the request body, then answers 200 "ok". (Answering before the
 /// body is read races with the gateway still sending it, which shows up as a 502.)
 async fn start_upstream() -> SocketAddr {
+    start_recording_upstream(None).await
+}
+
+/// [`start_upstream`] that keeps each body it reads in `bodies`.
+async fn start_recording_upstream(bodies: Option<Arc<Mutex<Vec<Bytes>>>>) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
             let (s, _) = l.accept().await.unwrap();
+            let bodies = bodies.clone();
             tokio::spawn(async move {
-                let svc = service_fn(|req: Request<hyper::body::Incoming>| async move {
-                    let _ = req.into_body().collect().await;
-                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
+                let svc = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let bodies = bodies.clone();
+                    async move {
+                        let body = req.into_body().collect().await;
+                        if let (Some(bodies), Ok(body)) = (bodies, body) {
+                            bodies.lock().unwrap().push(body.to_bytes());
+                        }
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"ok"))))
+                    }
                 });
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(s), svc)
@@ -494,15 +506,21 @@ async fn stalled_body_gets_408_and_fast_bodies_pass() {
 }
 
 /// Bodies being buffered share one budget: 40 connections each withholding the last byte
-/// of a 10 MiB body used to hold 405 MiB. Over the budget → 503; the reservation is
-/// released when a request ends, however it ends.
+/// of a 10 MiB body used to hold 405 MiB. Over the budget → 503, and the body never
+/// reaches the upstream; the reservation is released when a request ends, however it
+/// ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn buffered_bodies_share_a_budget() {
     let mib = 1024 * 1024;
-    let (gw, state) = start_gateway(&format!(
-        "max_body_bytes = {mib}\n[limits]\nmax_buffered_body_bytes = {}\n",
-        2 * mib
-    ))
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let up = start_recording_upstream(Some(bodies.clone())).await;
+    let (gw, state) = start_gateway_for(
+        up,
+        &format!(
+            "max_body_bytes = {mib}\n[limits]\nmax_buffered_body_bytes = {}\n",
+            2 * mib
+        ),
+    )
     .await;
     let part = vec![b'a'; 900 * 1024];
     let a = start_upload(gw, mib, &part).await;
@@ -512,11 +530,17 @@ async fn buffered_bodies_share_a_budget() {
         m.buffered_body_bytes.load(Relaxed) == 2 * part.len() as u64
     })
     .await;
-    // a third body doesn't fit
-    let mut c = start_upload(gw, mib, &part).await;
-    let (status, head) = read_response(&mut c).await;
+    // a third body doesn't fit, sent whole (one the gateway let through would reach the
+    // upstream). The gateway answers and closes before it has read all of it, so sending
+    // the rest can fail with a reset (when the socket buffers hold less than what is
+    // still unsent); the answer went first and is read all the same
+    let mut c = TcpStream::connect(gw).await.unwrap();
+    let head = format!("POST /upload HTTP/1.1\r\nhost: x\r\ncontent-length: {mib}\r\n\r\n");
+    c.write_all(head.as_bytes()).await.unwrap();
+    let _ = c.write_all(&vec![b'c'; mib]).await;
+    let (status, answer) = read_response(&mut c).await;
     assert_eq!(status, 503);
-    assert!(head.contains("retry-after: 1"), "{head}");
+    assert!(answer.contains("retry-after: 1"), "{answer}");
     assert_eq!(state.runtime.metrics.rejected_body_budget.load(Relaxed), 1);
     assert_eq!(
         state.runtime.metrics.buffered_body_bytes.load(Relaxed),
@@ -530,9 +554,14 @@ async fn buffered_bodies_share_a_budget() {
     })
     .await;
     let mut d = TcpStream::connect(gw).await.unwrap();
-    let head = format!("POST /upload HTTP/1.1\r\nhost: x\r\ncontent-length: {mib}\r\n\r\n");
-    assert_eq!(roundtrip(&mut d, &head, &vec![b'b'; mib]).await, 200);
+    assert_eq!(roundtrip(&mut d, &head, &vec![b'd'; mib]).await, 200);
     assert_eq!(state.runtime.metrics.buffered_body_bytes.load(Relaxed), 0);
+    // the upstream got that one body whole, and nothing of the refused or abandoned ones
+    // (each as its length and first byte)
+    let got: Vec<_> = (bodies.lock().unwrap().iter())
+        .map(|b| (b.len(), b.first().copied()))
+        .collect();
+    assert_eq!(got, [(mib, Some(b'd'))]);
 }
 
 /// Behind a trusted proxy every client arrives from the proxy's address, which is exempt
