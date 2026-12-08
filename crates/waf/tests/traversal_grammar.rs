@@ -493,6 +493,8 @@ const ABSOLUTE: &[&str] = &[
     "file:///c:/windows/win.ini",
     "file:/etc/passwd",
     "c:\\inetpub\\wwwroot\\web.config::$DATA",
+    "/index.php::$DATA",
+    "/admin::$INDEX_ALLOCATION/config.txt",
     "/var/www/html/wp-config.php",
     "/var/www/.env",
 ];
@@ -555,6 +557,9 @@ const BENIGN: &[&str] = &[
     // PHP static properties are no NTFS streams
     "return self::$data;",
     "static::$instance",
+    "$rows = \\App\\Models\\User::$data;",
+    "return Image::$bitmap;",
+    "$dir = Storage::$index;",
 ];
 
 /// More benign values, in a query or form only: in the URL path they are names the
@@ -735,8 +740,8 @@ fn traversal_grammar() {
 
 /// Floors of the sample's catch rates: climbs that must block, the weakest value of any
 /// dimension (one encoding, separator, step...), and absolute paths.
-const MUST_BLOCK_PCT: f64 = 99.5;
-const WEAKEST_PCT: f64 = 98.5;
+const MUST_BLOCK_PCT: f64 = 99.8;
+const WEAKEST_PCT: f64 = 99.0;
 const ABSOLUTE_PCT: f64 = 97.0;
 
 /// The climbs that must block and don't, counted by step, separator, hidden dots, target

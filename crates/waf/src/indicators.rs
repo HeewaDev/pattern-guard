@@ -573,6 +573,18 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             2.0,
             r"(\.\.[/\\]+(\.[/\\]+)*){4,}",
         ),
+        // a file's NTFS stream (`index.php::$DATA`, `web.config:x:$DATA`) or a
+        // directory's (`admin::$INDEX_ALLOCATION`): Windows opens the file or directory
+        // itself, but IIS and extension filters see another name, so the server hands out
+        // a script's source or a directory it protects. No form or link names a stream;
+        // PHP's static properties (`self::$data`, `\App\User::$data`) have no file
+        // extension before them.
+        i(
+            PathTraversal,
+            "ntfs_stream",
+            7.0,
+            r"[\w-]\.[a-z0-9]{1,8}:\w*:\$data(?-u:\b)|:\$index_allocation(?-u:\b)",
+        ),
         i(
             PathTraversal,
             "sensitive_file",
