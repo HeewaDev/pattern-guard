@@ -677,7 +677,7 @@ impl Inspector {
             // tags and attributes as a browser's tokenizer reads them
             if !jndi_only && v.contains('<') {
                 let m = read_markup.get_or_insert_with(|| markup::read(v));
-                for (name, w) in markup::indicators(m) {
+                for (name, w) in markup::indicators(v, m) {
                     add(CrossSiteScripting, name, w);
                 }
             }

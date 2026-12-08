@@ -246,24 +246,40 @@ fn off_site(u: &str) -> bool {
 ///   moves every relative URL of the page after it, scripts included, there. A path
 ///   (`<base href="/checkout">`, a single-page app's base in a session-replay tool's
 ///   copy of the page) stays on the page's own host;
+/// - `dangerous_tag` for a `<meta>` or `<link>`, wherever it stands, that sets something
+///   of the page (the pattern of that name counts the other tags; see
+///   [`head_tag_that_sets`]): a `<meta>` with `http-equiv` (a header: a refresh, a
+///   cookie, the content type and its encoding, a document mode), `charset` (the page's
+///   encoding, where the page declares none) or `name="referrer"` (whether the page's
+///   full URL, its tokens with it, goes to every site it links to or loads from); a
+///   `<link>` whose `rel` applies what it loads to the page, a `stylesheet` (which can
+///   cover the page or read its attributes through selectors) or an `import` (which ran
+///   the imported page's script). The head of a page as analytics and SEO
+///   tools record it, `<meta name="description" content="…">`, `<meta property="og:…">`,
+///   `<link rel="canonical" href="…">`, names the page and sets nothing; a `canonical`,
+///   `alternate`, `icon` or `preload` link names or fetches a resource the page doesn't
+///   apply;
 /// - `meta_refresh`: a `<meta http-equiv="refresh">` with a URL (or no `content`), which
 ///   navigates the page (`content="0;url=javascript:…"`, an open redirect);
 /// - `frame_data_document`: a frame, embed or object that shows an HTML, SVG, XML or
 ///   script document from a `data:` URI (`<embed src="data:image/svg+xml;base64,…">`),
 ///   which runs the document's script.
 ///
-/// The last three come with `dangerous_tag` for the same tag and only add to it. A
-/// rich-text fragment has no `<base>` or `<meta>`; a whole e-mail template or page has a
-/// `<meta>` content type, `<base target>`, or a refresh that reloads it, none of which
-/// counts. Images in rich text come as `<img src="data:image/png;…">`, not in frames,
+/// `base_href`, `meta_refresh` and `frame_data_document` come with `dangerous_tag` for
+/// the same tag and only add to it. A rich-text fragment has no `<base>` or `<meta>`; a
+/// whole e-mail template or page has a `<meta>` content type, `<base target>`, or a
+/// refresh that reloads it, none of which these three count. Images in rich text come as `<img src="data:image/png;…">`, not in frames,
 /// and a PDF preview's `data:application/pdf` is no script document.
-pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
+pub(crate) fn indicators(v: &str, m: &Markup<'_>) -> Vec<(&'static str, f64)> {
     let mut out = Vec::new();
     let mut add = |name, w| {
         if !out.iter().any(|(n, _)| *n == name) {
             out.push((name, w));
         }
     };
+    if head_tag_that_sets(v) {
+        add("dangerous_tag", 4.0);
+    }
     for tag in m.tags.iter().filter(|t| !t.end) {
         if tag
             .attributes
@@ -321,6 +337,39 @@ pub(crate) fn indicators(m: &Markup<'_>) -> Vec<(&'static str, f64)> {
         }
     }
     out
+}
+
+/// Whether a `<meta>` or `<link>` in `v` sets something of the page (see
+/// [`indicators`]). Each `<meta` and `<link` counts wherever it stands, in another tag's
+/// attribute value or in a comment too, as the pattern counts the other tags there: a
+/// value put into an attribute or a script reads otherwise than alone.
+fn head_tag_that_sets(v: &str) -> bool {
+    let mut value_quotes = Vec::new();
+    v.match_indices('<').any(|(i, _)| {
+        let name = &v[i + 1..];
+        let name = &name[..name
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(name.len())];
+        if !matches!(name, "meta" | "link") {
+            return false;
+        }
+        let (tag, _) = read_tag(v, i + 1, false, &mut value_quotes);
+        let has = |a| tag.attributes.iter().any(|(n, _)| *n == a);
+        if tag.name != name {
+            false // `<meta-data …>`, a custom element
+        } else if name == "meta" {
+            has("http-equiv")
+                || has("charset")
+                || tag
+                    .attribute("name")
+                    .is_some_and(|n| n.trim() == "referrer")
+        } else {
+            tag.attribute("rel").is_some_and(|r| {
+                r.split_ascii_whitespace()
+                    .any(|t| matches!(t, "stylesheet" | "import"))
+            })
+        }
+    })
 }
 
 /// The documents that base64 `data:` URIs of [`SCRIPT_DOCUMENTS`] types other than SVG
@@ -407,7 +456,10 @@ mod tests {
     }
 
     fn found(v: &str) -> Vec<&'static str> {
-        indicators(&read(v)).into_iter().map(|(n, _)| n).collect()
+        indicators(v, &read(v))
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
     }
 
     #[test]
@@ -444,44 +496,65 @@ mod tests {
 
     #[test]
     fn markup_indicators() {
-        for (v, name) in [
-            (r#"<x 1="1"onxxx=1"#, "tag_event_handler"),
-            (r#"<x 1=">" onxxx=1"#, "tag_event_handler"),
+        let refresh: &[&str] = &["dangerous_tag", "meta_refresh"];
+        let sets: &[&str] = &["dangerous_tag"];
+        for (v, names) in [
+            (r#"<x 1="1"onxxx=1"#, &["tag_event_handler"][..]),
+            (r#"<x 1=">" onxxx=1"#, &["tag_event_handler"]),
             (
                 r#"<x:template x:ontimer="alert(1)"><x:timer value="1"/>"#,
-                "tag_event_handler",
+                &["tag_event_handler"],
             ),
             (
                 r#"<set attributename="onmouseover" to="alert(1)"/>"#,
-                "svg_animated_handler",
+                &["svg_animated_handler"],
             ),
             (
                 r#"<svg><animate to="alert(1)" attributename=onunload />"#,
-                "svg_animated_handler",
+                &["svg_animated_handler"],
             ),
-            ("<base href=//0>", "base_href"),
-            ("<base dsfds href / =", "base_href"),
-            (r#"<base href="https://evil.example/">"#, "base_href"),
-            ("<base href='/\\evil.example/'>", "base_href"),
+            ("<base href=//0>", &["base_href"]),
+            ("<base dsfds href / =", &["base_href"]),
+            (r#"<base href="https://evil.example/">"#, &["base_href"]),
+            ("<base href='/\\evil.example/'>", &["base_href"]),
             (
                 r#"<meta http-equiv="refresh" content="0;url=//evil.example">"#,
-                "meta_refresh",
+                refresh,
             ),
             (
                 r#"<meta content="0; http://evil" http-equiv=refresh>"#,
-                "meta_refresh",
+                refresh,
             ),
-            (r#"<meta http-equiv="refresh""#, "meta_refresh"),
+            (r#"<meta http-equiv="refresh""#, refresh),
+            (r#"<meta http-equiv="refresh" content="300">"#, sets),
+            (
+                r#"<meta http-equiv="set-cookie" content="sid=attacker">"#,
+                sets,
+            ),
+            (r#"<meta charset="iso-2022-jp">"#, sets),
+            (r#"<meta name="referrer" content="unsafe-url">"#, sets),
+            (
+                r#"<link rel="stylesheet" href="//evil.example/x.css">"#,
+                sets,
+            ),
+            (r#"<link rel="alternate stylesheet" href="x.css">"#, sets),
+            (r#"<link rel=import href="/x.html">"#, sets),
+            // in another tag's attribute value, or a comment
+            (r#"<a probe="<meta charset="utf-8">"></a>"#, sets),
+            (
+                r#"<!-- <link rel=stylesheet href=//evil.example/x.css> -->"#,
+                sets,
+            ),
             (
                 r#"<embed src="data:image/svg+xml;base64,phn2zz4=">"#,
-                "frame_data_document",
+                &["frame_data_document"],
             ),
             (
                 r#"<object data=" data:text/html,<p>x">"#,
-                "frame_data_document",
+                &["frame_data_document"],
             ),
         ] {
-            assert_eq!(found(v), [name], "{v}");
+            assert_eq!(found(v), names, "{v}");
         }
         for v in [
             r#"<svg><animate attributename="opacity" from="0" to="1" dur="1s"/></svg>"#,
@@ -491,11 +564,15 @@ mod tests {
             r#"<base target="_blank">"#,
             r#"<base href="/complete-purchase">"#,
             r#"<base href="checkout/"><base href="">"#,
-            r#"<meta http-equiv="refresh" content="300">"#,
-            r#"<meta http-equiv="content-type" content="text/html; charset=utf-8">"#,
             r#"<img src="data:image/svg+xml;base64,phn2zz4=">"#,
             r#"<iframe src="https://www.youtube.com/embed/x"></iframe>"#,
             r#"<embed src="data:application/pdf;base64,jvberi0=">"#,
+            // the head of a page as analytics and SEO tools record it
+            r#"<title>cart</title><meta name="description" content="add to cart."><link rel="canonical" href="https://shop.example/cart">"#,
+            r#"<meta property="og:title" content="x"><meta name="viewport" content="width=device-width">"#,
+            r#"<link rel="icon" href="/favicon.ico"><link rel="preload" href="/app.js" as="script">"#,
+            r#"<meta name="referrer-policy-note" content="x"><link href="x.css">"#,
+            r#"<meta-data charset="x"><linked rel="stylesheet">"#,
         ] {
             assert!(found(v).is_empty(), "{v}: {:?}", found(v));
         }

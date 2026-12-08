@@ -415,11 +415,13 @@ pub(crate) fn indicators() -> Vec<Indicator> {
             4.0,
             r"\bon(error|load|mouseover|mouseenter|focus|blur|click|toggle|animationstart|transitionend|pointerover|begin|start|unload|beforeunload|message|hashchange|input|change|submit|keydown|keyup|wheel)\s*=",
         ),
+        // `<meta>` and `<link>` count only when they set something of the page; the
+        // markup reading (`markup::indicators`) gives this indicator for them
         i(
             CrossSiteScripting,
             "dangerous_tag",
             4.0,
-            r"<\s*(iframe|frame|object|embed|svg|math|base|meta|link|form|img|video|audio|body|details|marquee|isindex|applet|style|template)\b",
+            r"<\s*(iframe|frame|object|embed|svg|math|base|form|img|video|audio|body|details|marquee|isindex|applet|style|template)\b",
         ),
         i(
             CrossSiteScripting,

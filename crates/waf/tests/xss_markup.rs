@@ -83,6 +83,51 @@ fn base_href_and_meta_refresh() {
     }
 }
 
+/// The head of a page as analytics and SEO tools send it (in a query, base64 or not):
+/// a title, a description, a canonical link. Such `<meta>` and `<link>` tags name the
+/// page and set nothing; after a breakout, a refresh, a referrer policy or a style
+/// sheet still counts.
+#[test]
+fn page_head_metadata_sets_nothing() {
+    let w = Inspector::new();
+    let head = "<title>Cart | Shop</title><meta name=\"description\" content=\"Add your products to the cart.\"><link rel=\"canonical\" href=\"https://shop.example/cart\"><h1 style=\"visibility: hidden\"></h1>";
+    let b64 = |s: &str| {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in s.as_bytes().chunks(3) {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+            for i in 0..4 {
+                out.push(if i <= c.len() {
+                    A[(n >> (18 - 6 * i) & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+        }
+        out
+    };
+    for legit in [
+        head.to_string(),
+        b64(head),
+        "{\"meta\":{\"url\":\"https://news.example/><meta property=\",\"path\":\"/><meta property=\",\"title\":\"News\"}}".to_string(),
+    ] {
+        passes(&w, "query:c", &legit);
+    }
+    for attack in [
+        "\"><meta http-equiv=\"refresh\" content=\"0;url=https://evil.example/\">",
+        "\"><meta name=\"referrer\" content=\"unsafe-url\">",
+        "\"><meta http-equiv=\"set-cookie\" content=\"sid=attacker\">",
+        "\"><link rel=\"stylesheet\" href=\"https://evil.example/x.css\">",
+        "'><link rel=import href=//evil.example/x.html>",
+    ] {
+        blocks(&w, "query:c", attack);
+        blocks(&w, "query:c", &b64(attack));
+    }
+}
+
 /// A frame, embed or object that shows an HTML, SVG or XML document from a `data:` URI
 /// runs its script. Images, SVG ones included, and PDF previews run none.
 #[test]
