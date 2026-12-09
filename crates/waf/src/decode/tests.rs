@@ -164,3 +164,19 @@ fn iis_reads_any_letter_as_a_hex_digit() {
     assert_eq!(iis("..%2f..%c0%afx"), None);
     assert_eq!(decode("..%c0%qf", false), "..\u{fffd}%qf");
 }
+
+#[test]
+fn iis_reads_a_lead_before_any_byte() {
+    let iis = |s: &str| decode_iis(s, false, &decode(s, false));
+    // `(lead & 0x1F) << 6 | (byte & 0x3F)`: `\`, `.`, `/`
+    assert_eq!(
+        iis("%c0%ee%c0%6e%c1%1cetc%c1%dcpasswd").as_deref(),
+        Some("..\\etc\\passwd")
+    );
+    assert_eq!(iis("%c0%6e%c0%ee%c0%6fx").as_deref(), Some("../x"));
+    // what is no `.`, `/` or `\` is left: `%c1%af` is `o`, Latin-1 `Àlvaro`
+    assert_eq!(iis("%c0%5e%c0%5e"), None);
+    assert_eq!(iis("%C0lvaro"), None);
+    // and what every analyser reads is left as it was
+    assert_eq!(decode("%c1%1c", false), "\u{fffd}\u{1c}");
+}

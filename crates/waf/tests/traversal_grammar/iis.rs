@@ -339,8 +339,8 @@ pub(crate) fn iis_climbs(n: usize) -> Vec<Iis> {
 }
 
 /// Floors of the sample's catch rate, and of the weakest value of any dimension.
-const IIS_PCT: f64 = 85.0;
-const IIS_WEAKEST_PCT: f64 = 33.0;
+const IIS_PCT: f64 = 94.0;
+const IIS_WEAKEST_PCT: f64 = 39.0;
 
 #[test]
 fn iis_decoder_encodings() {
