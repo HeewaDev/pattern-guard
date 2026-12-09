@@ -48,6 +48,16 @@ pub(super) fn php() -> Vec<Indicator> {
             7.0,
             r"\bphp://(filter|input|fd|memory|temp|stdin|stdout|stderr|output)|\bdata://text/plain|\b(compress\.zlib|compress\.bzip2|glob|zip|rar|ogg|ssh2\.(shell|exec|tunnel|sftp|scp))://",
         ),
+        // a `data:` URI whose base64 content starts with PHP's open tag (`PD9w` is
+        // `<?p`, `PD89` `<?=`, `PD8g` `<? `), with or without `//` (PHP's `include`
+        // opens both, `data:text/plain;base64,PD9waHAg…`): code to run, whatever media
+        // type it claims. An image, a font or a text file starts otherwise.
+        i(
+            PhpInjection,
+            "php_data_uri",
+            7.0,
+            r"\bdata:(//)?[^,;\s]*(;[^,;\s]*)*;base64,(pd9w|pd89|pd8g)",
+        ),
         // PHP filter-chain RCE (2022): `convert.iconv.UTF8.CSISO2022KR|convert.base64-decode…`
         // builds code out of charset conversions; the pieces mean nothing outside PHP filters
         i(
