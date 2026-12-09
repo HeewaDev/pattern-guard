@@ -56,14 +56,55 @@ fn fold_lead(b: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// Whether the IIS 4/5 decoder may read a value otherwise than a strict one, from what the
-/// strict one made of it (`decoded`): a `%` left before a letter past `f` in one of the
-/// next two places (`%qf`, also once a `%25` is undone), or a byte it couldn't read as
-/// UTF-8 (U+FFFD: a C0 or C1 lead).
-pub(super) fn iis_differs(decoded: &str) -> bool {
-    let b = decoded.as_bytes();
-    let past_f = |c: Option<&u8>| c.is_some_and(|c| matches!(c.to_ascii_lowercase(), b'g'..=b'z'));
-    decoded.contains('\u{fffd}')
-        || (b.iter().enumerate())
-            .any(|(i, &c)| c == b'%' && (past_f(b.get(i + 1)) || past_f(b.get(i + 2))))
+/// `raw`'s URL escapes undone as that decoder undid them, again while any are left (at most
+/// four times: IIS 5 decoded a second time, the double-decode bug). HTML entities and
+/// JavaScript escapes are an application's, not the server's.
+pub(super) fn iis_decode(raw: &str, form: bool) -> String {
+    let mut s = raw.to_string();
+    for _ in 0..4 {
+        // what a round would change (its output is UTF-8, which the folding leaves as it
+        // is): an escape, `%` before two digits (`%u` is one, `u` being a digit), or `+`
+        let b = s.as_bytes();
+        let digit = |i: usize| b.get(i).copied().and_then(iis_digit).is_some();
+        let escape = s
+            .match_indices('%')
+            .any(|(i, _)| digit(i + 1) && digit(i + 2));
+        if !(escape || form && b.contains(&b'+')) {
+            break;
+        }
+        s = iis_percent_decode(&s, form);
+    }
+    s
+}
+
+/// Whether that decoder may read a value's path otherwise than a strict one: an escape
+/// only it reads (a `%` the strict decoding left in `decoded` before two digits, one a
+/// letter past `f`) of a dot, a separator, a `%` or an overlong lead (`%1u`, `%bg`); or an
+/// overlong lead escaped in `raw` (`%c1`, `%25e0`), before whatever byte it reads next.
+pub(super) fn iis_differs(raw: &str, decoded: &str) -> bool {
+    let lead = |b: u8| matches!(b, 0xC0 | 0xC1 | 0xE0 | 0xF0 | 0xF8 | 0xFC);
+    let d = decoded.as_bytes();
+    let sloppy = decoded.match_indices('%').any(|(i, _)| {
+        let (Some(h), Some(l)) = (d.get(i + 1).copied(), d.get(i + 2).copied()) else {
+            return false;
+        };
+        let past_f = |c: u8| c.is_ascii_alphabetic() && c.to_ascii_lowercase() > b'f';
+        (past_f(h) || past_f(l))
+            && iis_digit(h).zip(iis_digit(l)).is_some_and(|(h, l)| {
+                let b = h.wrapping_mul(16).wrapping_add(l);
+                matches!(b, b'.' | b'/' | b'\\' | b'%') || lead(b)
+            })
+    });
+    let r = raw.as_bytes();
+    let hex = |i: usize| r.get(i).copied().and_then(|c| (c as char).to_digit(16));
+    let escaped_lead = raw.match_indices('%').any(|(i, _)| {
+        let mut j = i + 1;
+        while hex(j) == Some(2) && hex(j + 1) == Some(5) && hex(j + 2).is_some() {
+            j += 2;
+        }
+        hex(j)
+            .zip(hex(j + 1))
+            .is_some_and(|(h, l)| lead((h * 16 + l) as u8))
+    });
+    sloppy || escaped_lead
 }

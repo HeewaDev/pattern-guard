@@ -4,7 +4,7 @@
 
 use super::context::NO_URL_ANALYSIS;
 use super::variants::Variants;
-use crate::decode::{canonical_path, fold_path_lookalikes, stripped_climb};
+use crate::decode::{canonical_path, stripped_climb};
 use crate::indicators::AttackClass::{self, *};
 use crate::inspect::Inspector;
 use crate::inspect::inert::{nul_ends_a_path, nul_in_binary, path_value};
@@ -145,21 +145,10 @@ impl Inspector {
         // look-alike dots and slashes folded (`0x5c`, `．`): the traversal indicators and
         // the OS-file lists read those too. Only them: the folding means nothing to other
         // classes.
-        let readings: Vec<&str> = (std::iter::once(decoded.as_str()))
-            .chain(found.iis.as_deref())
-            .collect();
-        let folded: Vec<String> = (readings.iter())
-            .filter_map(|r| fold_path_lookalikes(r))
-            .collect();
-        let (mut canonical, mut stripped) = (Vec::new(), Vec::new());
-        for (k, r) in (readings.into_iter())
-            .chain(folded.iter().map(String::as_str))
-            .enumerate()
-        {
-            // a reading other than `decoded` is a path too
-            if k > 0 {
-                canonical.push(r.to_string());
-            }
+        // a reading other than `decoded` is a path too
+        let mut canonical = found.path_readings.clone();
+        let mut stripped = Vec::new();
+        for r in std::iter::once(decoded).chain(&found.path_readings) {
             canonical.extend(canonical_path(r));
             stripped.extend(stripped_climb(r));
         }

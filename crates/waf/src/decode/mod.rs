@@ -22,15 +22,9 @@ pub(crate) use path::{ROOT_DIRS, canonical_path, from_root_dir, stripped_climb};
 
 /// URL / `%u` / HTML-entity / JS-escape decoding (repeated), keeping case and whitespace.
 pub(crate) fn decode_keep_case(raw: &str, form: bool) -> String {
-    unescape(raw, form, percent_decode)
-}
-
-/// `raw` with URL escapes (undone by `percent`), HTML entities and JS escapes undone, again
-/// until nothing changes (at most four times).
-fn unescape(raw: &str, form: bool, percent: fn(&str, bool) -> String) -> String {
     let mut s = raw.to_string();
     for _ in 0..4 {
-        let next = percent(&s, form);
+        let next = percent_decode(&s, form);
         let next = html_entities(&next);
         let next = js_escapes(&next);
         if next == s {
@@ -41,15 +35,28 @@ fn unescape(raw: &str, form: bool, percent: fn(&str, bool) -> String) -> String 
     s
 }
 
-/// `raw` decoded as the IIS 4/5 decoder read it (`iis.rs`), in [`decode`]'s form, when
-/// that differs from `decoded` ([`decode`] of `raw`): a reading for the path a file API
-/// opens only.
+/// The longest path a file API opens: Linux's `PATH_MAX` (`open` refuses a longer one);
+/// the Windows that IIS 4/5 ran on took 260 characters.
+const PATH_MAX: usize = 4096;
+
+/// `raw` decoded as the IIS 4/5 decoder read it (`iis.rs`), in [`decode`]'s form, where
+/// that decoder makes path syntax: more dots and separators than `decoded` ([`decode`] of
+/// `raw`) holds, in no more than a path's length. A reading for the path a file API opens
+/// only.
 pub(crate) fn decode_iis(raw: &str, form: bool, decoded: &str) -> Option<String> {
-    if !iis::iis_differs(decoded) {
+    // an escape takes at most six characters (`%uXXXX`), and none of the four rounds
+    // starts more escapes than `raw` has `%`: a longer value than this reads as no path
+    let too_long = |n: usize| raw.len() > PATH_MAX + 4 * 6 * n;
+    if too_long(0) && too_long(raw.matches('%').count()) || !iis::iis_differs(raw, decoded) {
         return None;
     }
-    let iis = normalise(&unescape(raw, form, iis::iis_percent_decode));
-    (iis != decoded).then_some(iis)
+    let iis = iis::iis_decode(raw, form);
+    let path_syntax = |s: &str| -> usize {
+        (s.bytes())
+            .map(|b| usize::from(b == b'.') + usize::from(b == b'/') + usize::from(b == b'\\'))
+            .sum()
+    };
+    (iis.len() <= PATH_MAX && path_syntax(&iis) > path_syntax(decoded)).then(|| normalise(&iis))
 }
 
 /// Decodes like a permissive server/browser would, then lowercases and collapses whitespace.

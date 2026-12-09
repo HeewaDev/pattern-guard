@@ -174,6 +174,13 @@ fn iis_reads_any_letter_as_a_hex_digit() {
     // reads is left as it was
     assert_eq!(iis("..%2f..%c0%afx"), None);
     assert_eq!(decode("..%c0%qf", false), "..\u{fffd}%qf");
+    // only where that makes a dot or separator, and no longer than a path can be
+    assert_eq!(iis("100%sure %username%"), None);
+    assert_eq!(iis(&format!("..%c0%qf{}", "x".repeat(4100))), None);
+    assert_eq!(iis(&format!("..%c0%qf{}", "x".repeat(9000))), None);
+    // a long value of escapes can still be a short path
+    let long = "..%fc%80%80%80%80%qf".repeat(300);
+    assert_eq!(iis(&long), Some("../".repeat(300)));
 }
 
 #[test]

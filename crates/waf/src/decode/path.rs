@@ -64,7 +64,7 @@ pub(crate) fn canonical_path(s: &str) -> Option<String> {
 /// processor: U+F025) they are left.
 fn join_private_use(s: &str) -> Option<String> {
     let private = |c: char| matches!(c, '\u{f025}' | '\u{efc8}');
-    if s.is_ascii() || !s.contains(private) {
+    if !(s.contains('\u{f025}') || s.contains('\u{efc8}')) {
         return None;
     }
     let chars: Vec<char> = s.chars().collect();

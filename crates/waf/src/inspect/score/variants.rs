@@ -26,9 +26,10 @@ pub(super) struct Variants {
     pub(super) n_basic: usize,
     /// How many of `variants` come before the base64 decodings and `data:` URI documents.
     pub(super) n_plain: usize,
-    /// The window as the IIS 4/5 decoder read it, when that is not `decoded`: for the path
-    /// a file API opens only (`decode::decode_iis`).
-    pub(super) iis: Option<String>,
+    /// The window read as a path otherwise than `decoded`: with look-alike dots and slashes
+    /// folded, as the IIS 4/5 decoder read it (`decode::decode_iis`), and that folded. For
+    /// the path a file API opens only.
+    pub(super) path_readings: Vec<String>,
 }
 
 impl Inspector {
@@ -63,9 +64,8 @@ impl Inspector {
             variants.push(folded);
         }
         // look-alike dots and slashes and `0x2e`-style hex folded to a path (`．．∕`)
-        if let Some(folded) = fold_path_lookalikes(&decoded) {
-            variants.push(folded);
-        }
+        let path_folded = fold_path_lookalikes(&decoded);
+        variants.extend(path_folded.clone());
         // browsers drop tabs and newlines inside URL schemes (`ja&tab;vascript:`)
         let squeezed: String = kept_case
             .chars()
@@ -83,13 +83,17 @@ impl Inspector {
         // HTML and script documents in base64 `data:` URIs (`data:text/html;base64,…`)
         variants.extend(markup::data_uri_documents(&kept_case));
         let iis = decode_iis(raw, form, &decoded);
+        let iis_folded = iis.as_deref().and_then(fold_path_lookalikes);
         Variants {
             decoded,
             kept_case,
             variants,
             n_basic,
             n_plain,
-            iis,
+            path_readings: [path_folded, iis, iis_folded]
+                .into_iter()
+                .flatten()
+                .collect(),
         }
     }
 }
