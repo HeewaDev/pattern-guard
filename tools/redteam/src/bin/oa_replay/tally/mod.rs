@@ -1,10 +1,18 @@
 //! The counts of a replay, in the notions of `tools/eval/openappsec/causes.py` and
 //! `summarise.py`, and their report, JSON form and difference to an earlier run.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod diff;
+mod location;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
 
 use pattern_guard::waf::Finding;
 use serde_json::{Map, Value, json};
+
+pub use diff::diff;
+pub use location::{digits_as_n, location, location_key};
 
 /// Counts by name.
 pub type Counts = BTreeMap<String, u64>;
@@ -50,65 +58,6 @@ pub struct Tally {
     pub blocked_requests: BTreeMap<String, Vec<(u64, String)>>,
     /// Per file, `--show`'s examples.
     pub examples: BTreeMap<String, Vec<Example>>,
-}
-
-/// Digit runs as `N`, as `causes.py` generalises parameter names.
-pub fn digits_as_n(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_digits = false;
-    for ch in s.chars() {
-        if ch.is_ascii_digit() {
-            if !in_digits {
-                out.push('N');
-            }
-            in_digits = true;
-        } else {
-            out.push(ch);
-            in_digits = false;
-        }
-    }
-    out
-}
-
-/// `causes.py`'s `where`: a finding's location as (kind, generalised name).
-pub fn location(loc: &str) -> (String, String) {
-    let cut = |name: &str| -> String {
-        let name = digits_as_n(name);
-        match name.char_indices().nth(40) {
-            Some((i, _)) => format!("{}…", &name[..i]),
-            None => name,
-        }
-    };
-    if let Some(rest) = loc.strip_prefix("json") {
-        if rest.starts_with(['.', '[']) {
-            return ("json".into(), cut(rest.trim_start_matches('.')));
-        }
-    }
-    const KINDS: [&str; 7] = [
-        "query",
-        "body",
-        "cookie",
-        "header",
-        "filename",
-        "json",
-        "param-name",
-    ];
-    for sep in [':', '.'] {
-        if let Some((kind, name)) = loc.split_once(sep) {
-            if KINDS.contains(&kind) {
-                return (kind.into(), cut(name));
-            }
-        }
-    }
-    (loc.into(), String::new())
-}
-
-/// `kind:name`, or the kind alone.
-pub fn location_key(loc: &str) -> String {
-    match location(loc) {
-        (k, n) if n.is_empty() => k,
-        (k, n) => format!("{k}:{n}"),
-    }
 }
 
 fn add(c: &mut Counts, k: &str, n: u64) {
@@ -323,182 +272,4 @@ fn sorted(c: &Counts) -> Vec<(&String, u64)> {
     let mut v: Vec<(&String, u64)> = c.iter().map(|(k, v)| (k, *v)).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     v
-}
-
-/// What changed between an earlier `--json` (`old`) and this run's (`new`): totals, the
-/// requests blocked now and not before (new false positives) and the reverse, by cause,
-/// and every count that moved.
-pub fn diff(old: &Value, new: &Value, top: usize) -> String {
-    let mut out = String::new();
-    let mut line = |s: String| {
-        out.push_str(&s);
-        out.push('\n');
-    };
-    let n = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0);
-    let pct = |v: &Value| v["blocked_pct"].as_f64().unwrap_or(0.0);
-    if old["run"]["dataset"] != new["run"]["dataset"] || n(old, "requests") != n(new, "requests") {
-        line("note: the earlier run read other data; per-request changes are unreliable".into());
-    }
-    line(format!(
-        "blocked {} -> {} ({:+}); {:.3} % -> {:.3} %; answered {} -> {}",
-        n(old, "blocked"),
-        n(new, "blocked"),
-        n(new, "blocked") as i64 - n(old, "blocked") as i64,
-        pct(old),
-        pct(new),
-        n(old, "answered"),
-        n(new, "answered"),
-    ));
-    let requests = |v: &Value| -> BTreeMap<(String, u64), String> {
-        let mut m = BTreeMap::new();
-        if let Some(files) = v["blocked_requests"].as_object() {
-            for (f, list) in files {
-                for e in list.as_array().into_iter().flatten() {
-                    let (Some(i), Some(c)) = (e[0].as_u64(), e[1].as_str()) else {
-                        continue;
-                    };
-                    m.insert((f.clone(), i), c.to_string());
-                }
-            }
-        }
-        m
-    };
-    let (before, after) = (requests(old), requests(new));
-    let keys = |m: &BTreeMap<(String, u64), String>| m.keys().cloned().collect::<BTreeSet<_>>();
-    let (kb, ka) = (keys(&before), keys(&after));
-    for (title, set, causes) in [
-        (
-            "blocked now, not before (new false positives)",
-            ka.difference(&kb),
-            &after,
-        ),
-        ("blocked before, not now", kb.difference(&ka), &before),
-    ] {
-        let set: Vec<&(String, u64)> = set.collect();
-        line(format!("{title}: {}", set.len()));
-        let mut by_cause = Counts::new();
-        for k in &set {
-            add(&mut by_cause, &causes[*k], 1);
-        }
-        for (c, v) in sorted(&by_cause).into_iter().take(top) {
-            line(format!("    {v:>7}  {c}"));
-        }
-        for (f, i) in set.iter().take(5) {
-            line(format!("      e.g. {f}#{i}"));
-        }
-    }
-    for (title, key) in [
-        ("class", "class"),
-        ("location kind", "location_kind"),
-        ("indicator sets", "indicator_sets"),
-        ("locations", "locations"),
-        ("causes", "causes"),
-        ("refused before the WAF", "refused"),
-        ("no answer", "no_answer"),
-    ] {
-        let empty = Map::new();
-        let (o, w) = (
-            old[key].as_object().unwrap_or(&empty),
-            new[key].as_object().unwrap_or(&empty),
-        );
-        let mut rows: Vec<(String, u64, u64)> = (o.keys().chain(w.keys()))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|k| {
-                (
-                    k.clone(),
-                    o.get(k).and_then(Value::as_u64).unwrap_or(0),
-                    w.get(k).and_then(Value::as_u64).unwrap_or(0),
-                )
-            })
-            .filter(|(_, b, a)| a != b)
-            .collect();
-        if rows.is_empty() {
-            continue;
-        }
-        rows.sort_by(|x, y| {
-            (y.2.abs_diff(y.1))
-                .cmp(&x.2.abs_diff(x.1))
-                .then(x.0.cmp(&y.0))
-        });
-        line(format!("{title} (before -> after):"));
-        for (k, b, a) in rows.into_iter().take(top) {
-            let tag = if b == 0 {
-                "  NEW"
-            } else if a == 0 {
-                "  gone"
-            } else {
-                ""
-            };
-            line(format!(
-                "    {b:>7} -> {a:>7} ({:+}){tag}  {k}",
-                a as i64 - b as i64
-            ));
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn locations_generalise_as_causes_py_does() {
-        assert_eq!(location("query:page2"), ("query".into(), "pageN".into()));
-        assert_eq!(
-            location("json.items[3].name"),
-            ("json".into(), "items[N].name".into())
-        );
-        assert_eq!(
-            location("json[0].query"),
-            ("json".into(), "[N].query".into())
-        );
-        assert_eq!(
-            location("param-name:sessionid"),
-            ("param-name".into(), "sessionid".into())
-        );
-        assert_eq!(location("body"), ("body".into(), String::new()));
-        assert_eq!(location("query-name"), ("query-name".into(), String::new()));
-        assert_eq!(
-            location("header:referer"),
-            ("header".into(), "referer".into())
-        );
-        let long = location(&format!("cookie:{}", "a".repeat(50))).1;
-        assert_eq!(long, format!("{}…", "a".repeat(40)));
-        assert_eq!(location_key("path"), "path");
-        assert_eq!(location_key("cookie:v12x3"), "cookie:vNxN");
-        assert_eq!(
-            digits_as_n("request target of 9001 bytes"),
-            "request target of N bytes"
-        );
-    }
-
-    #[test]
-    fn a_diff_names_new_false_positives() {
-        let run = |blocked: &[(&str, u64, &str)]| {
-            let mut t = Tally::default();
-            for (f, i, c) in blocked {
-                t.blocked += 1;
-                t.answered += 1;
-                add(&mut t.class, c, 1);
-                (t.blocked_requests.entry(f.to_string()).or_default())
-                    .push((*i, format!("{c} | x | body")));
-            }
-            t.answered += 10;
-            t.to_json(json!({"dataset": "d"}))
-        };
-        let old = run(&[("a.json", 1, "xss"), ("a.json", 2, "xss")]);
-        let new = run(&[("a.json", 2, "xss"), ("b.json", 7, "ssrf")]);
-        let d = diff(&old, &new, 10);
-        assert!(
-            d.contains("blocked now, not before (new false positives): 1"),
-            "{d}"
-        );
-        assert!(d.contains("ssrf | x | body"), "{d}");
-        assert!(d.contains("e.g. b.json#7"), "{d}");
-        assert!(d.contains("blocked before, not now: 1"), "{d}");
-        assert!(d.contains("0 ->       1 (+1)  NEW  ssrf"), "{d}");
-        assert!(!d.contains("note:"), "{d}");
-    }
 }
