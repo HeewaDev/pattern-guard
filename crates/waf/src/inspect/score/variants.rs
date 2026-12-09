@@ -39,14 +39,8 @@ impl Inspector {
         decoded: String,
         add: &mut impl FnMut(AttackClass, &'static str, f64),
     ) -> Variants {
-        let mut resolved = decoded.clone();
-        for _ in 0..3 {
-            let next = self.lookups.replace_all(&resolved, "$1").into_owned();
-            if next == resolved {
-                break;
-            }
-            resolved = next;
-        }
+        // Log4j lookups resolved as Log4j resolves them (`lookup/`)
+        let resolved = crate::lookup::resolve(&decoded).unwrap_or_else(|| decoded.clone());
         let mut variants = vec![
             self.comments.replace_all(&decoded, "").into_owned(),
             self.comments.replace_all(&decoded, " ").into_owned(),

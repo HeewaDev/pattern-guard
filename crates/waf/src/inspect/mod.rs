@@ -103,7 +103,6 @@ pub struct Inspector {
     paranoia: Vec<u8>,
     jndi_only: Vec<bool>,
     comments: Regex,
-    lookups: Regex,
     ua_locale: Regex,
     session_names: Regex,
     lexicons: Lexicons,
@@ -199,9 +198,6 @@ impl Inspector {
                 r"^(jsessionid|jservsession|jwsession|aspsessionid|asp\.net_sessionid|zend_session_id|phpsessid|phpsession|play_session|weblogicsession|wlsession|rack\.session|laravel_session|next-auth\.session-token|meteor_login_token|session[-_]?id|sails\.sid|shiny-token|_session_id|_flask_session|_rails_session|cfid|cfsid|cftoken|connect\.sid|cakephp|ci_session|koa[.:]sess)$",
             )
             .unwrap(),
-            // Log4j lookup obfuscation: ${lower:j} ${upper:j} ${::-j} ${env:X:-j} → j
-            lookups: Regex::new(r"\$\{\s*(?:lower|upper|::-|[a-z]*:[^:}$]*:-)\s*:?([^}$]*)\}")
-                .unwrap(),
             min_score: 3.0,
             max_value_len: limits.max_value_len,
             max_body_len: limits.max_body_len,
