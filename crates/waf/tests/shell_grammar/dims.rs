@@ -163,12 +163,8 @@ impl Evasion {
 
     /// `line` (its command word first) spelt so.
     pub(crate) fn write(self, line: &str) -> String {
-        let (word, args) = line.split_once(' ').unwrap_or((line, ""));
-        let rest = if args.is_empty() {
-            String::new()
-        } else {
-            format!(" {args}")
-        };
+        // the command word ends at a blank, a redirection or a pipe (`id>/tmp/x`)
+        let (word, rest) = line.split_at(line.find([' ', '<', '>', '|']).unwrap_or(line.len()));
         // `/bin/sh`: the directory stays, the name is what is spelt
         let (dir, name) = match word.rfind('/') {
             Some(i) => word.split_at(i + 1),
