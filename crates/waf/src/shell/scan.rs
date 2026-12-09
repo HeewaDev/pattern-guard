@@ -393,8 +393,12 @@ impl Shell {
             let (c, at_value_start, long_flag) = (&f.c, f.at_value_start, f.long_flag);
             commands += 1;
             // a command that reads like one: shell arguments, none at all, or a
-            // name spelt to hide it (not `cat and dog`, `echo of the past`)
-            if c.has_args || c.bare || c.globbed || c.after_empty {
+            // name spelt to hide it (not `cat and dog`, `echo of the past`). A word alone
+            // after an assignment is how the fields of a query string end (`&c15=card
+            // view`, `&br=north local`): with nothing to work on, only a probe is a
+            // command line there.
+            let bare = c.bare && (!c.after_assignment || probe(&c.name));
+            if c.has_args || bare || c.globbed || c.after_empty {
                 shell_like += 1;
             }
             if at_value_start {

@@ -25,6 +25,8 @@ pub(super) struct Command {
     pub(super) wrapped: bool,
     /// an unset variable stands before it (`$u wget x`), expanding to nothing
     pub(super) after_empty: bool,
+    /// a variable assignment stands before it (`a=1 cmd`)
+    pub(super) after_assignment: bool,
     /// the command that runs it, when it was reached through one (`time`, `env`)
     pub(super) wrapper: Option<String>,
     /// arguments in the command's own syntax rather than a shell's: a number of seconds
@@ -152,9 +154,11 @@ impl Shell {
     /// [`Self::command_word`] over the segment's `words`.
     fn command_in<'a>(&self, words: impl Iterator<Item = &'a str>) -> Option<Command> {
         let mut words = words.peekable();
+        let mut after_assignment = false;
         // skip `!`, variable assignments (a=b cmd) and redirections before the command
         while let Some(w) = words.peek() {
             if *w == "!" || assignment(w) || w.starts_with('>') {
+                after_assignment |= assignment(w);
                 words.next();
             } else {
                 break;
@@ -268,6 +272,7 @@ impl Shell {
             glob_file,
             wrapped: false,
             after_empty,
+            after_assignment,
             wrapper: None,
             own_args,
             system_path,

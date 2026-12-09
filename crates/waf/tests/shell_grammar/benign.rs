@@ -21,6 +21,10 @@ pub(crate) const BENIGN: &[&str] = &[
     // an analytics beacon: a query string sent as the body, field names with dots
     "v=2&tid=g-x1y2z3&en=tap&ep.menu_area=top links&ep.button_label=read more\
      &ep.page_kind=help pages&ep.panel_area=side links&ep.signed_in=false",
+    // a product list beacon: fields whose text ends in a command's name
+    "v=1&t=event&ec=tile view&pr1nm=blue harbour nights (cassette)&pr1br=north local\
+     &pr1cd7=few left&pr2nm=blue harbour nights (white cassette)&pr2br=north local\
+     &c15=card view&c35=sdk ready",
     // a stack trace of minified script
     "error: loading failed at https://cdn.example.com/build/static.min.js:1:5127 at f \
      (/_/js/k=app.en_us.x2mf7tq0lkz.es5.o/am=aqa/d=1/m=module_loader,loader_js) at s \
