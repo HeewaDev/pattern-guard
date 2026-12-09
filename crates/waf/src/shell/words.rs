@@ -110,6 +110,11 @@ pub(super) const BIN_DIRS: &[&[&str]] = &[
     &["usr", "local", "sbin"],
 ];
 
+/// The directories at the root of a Unix system (`/etc`, `/tmp`, `/dev/tcp/…`).
+pub(super) const SYSTEM_DIRS: &[&str] = &[
+    "etc", "tmp", "var", "dev", "proc", "bin", "sbin", "usr", "home", "root", "opt",
+];
+
 /// Files an attacker reads, for wildcard arguments (`/e*c/pa*wd`).
 pub(super) const SENSITIVE_FILES: &[&str] = &[
     "/etc/passwd",

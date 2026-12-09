@@ -220,16 +220,27 @@ fn bare_and_short_commands_count_where_they_run_to_an_end() {
         ";w",
         "x;id;whoami;uname",
         "x; id; uname -a",
+        // with arguments: at the end, or naming a system directory anywhere
+        "x;id>/tmp/x",
+        "127.0.0.1|ps>x",
+        "x;cd /tmp;y",
+        "k3;ls -la /var/www|q9",
     ] {
         assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
     }
     // fields of delimited lists and beacons piped into words that are no commands,
-    // and short names between punctuation in random text
+    // and short names between punctuation in random text, bare, glued to a
+    // redirection of whatever follows, with a flag, or split by quotes
     for v in [
         "color|cat|size",
         "shop.example|cc|tabs|cart",
         "$a=1|1|_load_|-|1700000000000|fetch|9|rm|x|svn|2|fetch|_load_",
         "k3;w&q9|ab x7;df@z|nl{;pr 5&ul|q",
+        "k3;w>j|q9[a]e",
+        "z]p;ps>ycc&x~4",
+        "u!;w u-~f>ql@tf9z|a,k",
+        "q;cd +kkjsdx&f;ep",
+        "q\"z9;\"w\"\"&t5eu*nf",
     ] {
         assert!(score(&s, v) < 7.0, "{v}: {:?}", s.scan(v));
     }

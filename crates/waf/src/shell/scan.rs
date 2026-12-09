@@ -315,22 +315,23 @@ impl Shell {
         // output is piped into something that is not a command (`brand|cat|facet`,
         // `…|fetch|_load_|…`, fields of a beacon) shows nothing and does nothing; at the
         // value's end the pipe goes on into the application's own text (`a|id|`).
-        // A command of one or two letters with no shell arguments inside other text
-        // (`…|w|…`, `…;id x7&…` in random characters) is a command only next to another
+        // A command of one or two letters inside other text (`…|w|…`, `…;w>j|…`,
+        // `…;ps>ycc&…`, `…;id x7&…` in random characters) is a command only next to another
         // one (`;id;whoami`), at the value's start (`;ps`, `| id`, `$(id)`), at its end
-        // (`127.0.0.1 | id`) or as the whole of a subshell or substitution
-        // (`(sh)0>/dev/tcp/…`).
-        let short_plain = |f: &Found| {
+        // (`127.0.0.1 | id`, `x;id>/tmp/x`) or as the whole of a subshell or substitution
+        // (`(sh)0>/dev/tcp/…`), unless an argument names a system directory (`…;cd /tmp;…`).
+        // Random text (a bot manager's sensor string, a binary body) holds such names
+        // everywhere, glued to a `<` or `>` and whatever follows, or split by quotes
+        // (`"w"`, `p"s`); what it never spells is `/tmp` or `/etc/passwd`.
+        let short = |f: &Found| {
             f.main
-                && !f.c.has_args
                 && f.c.name.len() <= 2
                 && !f.c.globbed
                 && !f.c.after_empty
                 && !f.c.wrapped
-                && !obfuscated_names.contains(&f.c.name)
+                && !f.c.system_path
         };
-        let solid =
-            |f: &Found| !short_plain(f) || f.at_value_start || f.leading || f.last || f.closed;
+        let solid = |f: &Found| !short(f) || f.at_value_start || f.leading || f.last || f.closed;
         // per segment: 1 = it starts with a command, 2 = one that counts on its own
         let mut mains = vec![0u8; index + 1];
         for f in found.iter().filter(|f| f.main) {

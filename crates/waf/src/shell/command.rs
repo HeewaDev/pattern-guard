@@ -6,7 +6,9 @@ use super::Shell;
 use super::chars::file_chars;
 use super::glob::glob_path;
 use super::windows::{drive_path, windows_builtin};
-use super::words::{DOWNLOADERS, NET_COMMANDS, SENSITIVE_FILES, WINDOWS, WINDOWS_LONG, WRAPPERS};
+use super::words::{
+    DOWNLOADERS, NET_COMMANDS, SENSITIVE_FILES, SYSTEM_DIRS, WINDOWS, WINDOWS_LONG, WRAPPERS,
+};
 
 /// A command word as a shell would run it.
 pub(super) struct Command {
@@ -29,6 +31,9 @@ pub(super) struct Command {
     /// (`sleep 5`), a subcommand (`net view`), a Windows tool's words (`netsh firewall
     /// set opmode disable`), a Windows path (`type c:\…`)
     pub(super) own_args: bool,
+    /// an argument names a directory of the system it runs on (`/etc/passwd`, `/tmp/x`,
+    /// `/dev/tcp/…`): what random text never spells
+    pub(super) system_path: bool,
 }
 
 impl Shell {
@@ -251,6 +256,7 @@ impl Shell {
                     && rest.iter().all(|a| file_chars(a))
             }
         };
+        let system_path = rest.iter().any(|a| system_path(a));
         Some(Command {
             name,
             has_args,
@@ -261,6 +267,7 @@ impl Shell {
             after_empty,
             wrapper: None,
             own_args,
+            system_path,
         })
     }
 }
@@ -276,6 +283,19 @@ fn redirection(a: &str) -> bool {
     }
     let target = a.trim_start_matches(['<', '>', '&', '|']);
     target.len() < a.len() && file_chars(target)
+}
+
+/// Whether the argument `a` holds a path from the root of a Unix system (`/tmp`,
+/// `/etc/passwd`, `>/tmp/x`, `if=/dev/zero`): a `/` that starts it or follows a sign,
+/// then one of [`SYSTEM_DIRS`].
+fn system_path(a: &str) -> bool {
+    a.match_indices('/').any(|(i, _)| {
+        (i == 0 || !a.as_bytes()[i - 1].is_ascii_alphanumeric())
+            && a[i + 1..]
+                .split('/')
+                .next()
+                .is_some_and(|dir| SYSTEM_DIRS.contains(&dir))
+    })
 }
 
 /// A number of seconds as `sleep` takes it: `5`, `10`, `0.5`, `5s`.
