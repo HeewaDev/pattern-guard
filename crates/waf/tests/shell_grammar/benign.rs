@@ -13,6 +13,8 @@ pub(crate) const BENIGN: &[&str] = &[
     "shoes, bags & more",
     "home > garden & outdoor > grills",
     "kids & baby > toys > puzzles",
+    // an analytics cookie: page name, then scroll depths
+    "category: men's shoes: boots, trainers, sandals & more > makers' pick,12,12,480",
     // analytics: a product list
     ";20817346.p;1;3.50;event20=3.50|event22=7.00|evar33=a lovely little bath soap trio\
      |evar41=3.5 > 7 > 3.5|evar45=not-set > y > n > not-set > n",

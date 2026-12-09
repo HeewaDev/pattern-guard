@@ -222,12 +222,15 @@ impl Shell {
                     v.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '{')
                 })
                 || redirection(a)
-                // `< file.txt`: the operator and its file as two words
+                // `< file.txt`, `> /tmp/x`: the operator and its file as two words, a file
+                // with a directory or an extension (`a > b > c` is a breadcrumb trail)
                 || (!a.is_empty()
                     && a.trim_start_matches(|c: char| c.is_ascii_digit())
                         .bytes()
                         .all(|b| matches!(b, b'<' | b'>' | b'&' | b'|'))
-                    && rest.get(i + 1).is_some_and(|t| redirection(&format!("{a}{t}"))))
+                    && rest.get(i + 1).is_some_and(|t| {
+                        t.contains(['/', '.']) && redirection(&format!("{a}{t}"))
+                    }))
                 || a.contains("/etc/")
                 || a.contains("/tmp/")
                 || a.contains("/var/")
