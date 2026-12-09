@@ -38,9 +38,9 @@ Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaul
 | `body.rs` | A body as text: byte-order marks, the declared charset, UTF-16 / UTF-32 transcoding (also undeclared, by RFC 4627 null-byte detection), `body_charset` for charsets that hide content (EBCDIC, UTF-7, unknown) |
 | `indicators.rs` | `AttackClass` and ~110 weighted regex indicators (`Indicator { class, name, weight, pattern }`) |
 | `lexicon.rs` | OWASP CRS phrase lists with Aho-Corasick, each with a scope (`Values`, `Path`, `Call`) |
-| `sql.rs` | SQL tokenizer and structural scoring: breakouts, whole-value expressions, function calls |
-| `shell.rs` | Shell-command analyser: undoes evasions, splits commands, scores command words by position (Unix and Windows), resolves wildcard command and file paths |
-| `ssrf.rs` | URL analyser: host normalisation, internal / metadata / obfuscated targets, remote file inclusion |
+| `sql/` | SQL tokenizer and structural scoring: breakouts, whole-value expressions, function calls |
+| `shell/` | Shell-command analyser: undoes evasions, splits commands, scores command words by position (Unix and Windows), resolves wildcard command and file paths |
+| `ssrf/` | URL analyser: host normalisation, internal / metadata / obfuscated targets, remote file inclusion |
 | `multipart.rs` | RFC 7578 parser with limits and anomaly detection; upload file-name and content checks |
 | `data/crs/*.data` | CRS lists, vendored unchanged (Apache-2.0, pinned commit in `data/crs/README.md`), compiled in with `include_str!` |
 
@@ -188,7 +188,7 @@ A body that fails to parse as multipart falls back to whole-body inspection.
 
 - Unit tests in each analyser pair **attacks that must score high** with **prose, names and code
   that must stay low** (e.g. `injections_score_high` / `prose_names_and_code_stay_low` in
-  `sql.rs`).
+  `sql/`).
 - `tests/corpus.rs`: a hand-built corpus of real-world attack payloads and tricky benign
   values. The benign side must stay at 0 blocks. To print the misses, run `cargo test -p pattern-guard-waf --test corpus -- --nocapture`.
 - `tools/eval`: `waf_eval` (payload and benign lists) and `crs_eval` (OWASP CRS regression

@@ -9,12 +9,5 @@
 704 crates/waf/src/decode.rs
 1050 crates/waf/src/indicators.rs
 3177 crates/waf/src/inspect.rs
-1768 crates/waf/src/java_serial.rs
-639 crates/waf/src/markup.rs
 832 crates/waf/src/multipart.rs
-1950 crates/waf/src/shell.rs
-1201 crates/waf/src/sql.rs
-617 crates/waf/src/ssrf.rs
-1353 crates/waf/tests/bypass_regressions.rs
-784 crates/waf/tests/traversal_grammar.rs
 2485 docs/GATEWAY.md

@@ -41,7 +41,7 @@ detection measured. General rules for every change:
 
 ## 3. Add a WAF analyser (structural detection)
 
-Follow the shape of `sql.rs`, `shell.rs` and `ssrf.rs`:
+Follow the shape of `sql/`, `shell/` and `ssrf/`:
 
 ```rust
 pub(crate) struct Xyz { /* compiled tables, built once */ }

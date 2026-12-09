@@ -19,4 +19,4 @@ These files are copied unchanged from the OWASP CRS project:
 Pattern-Guard reads them at build time (`include_str!`) and matches them with
 Aho-Corasick; see `crates/waf/src/lexicon.rs` for how each list is scored. `unix-shell.data`
 (`bin/…` entries) and `unix-shell-builtins.data` also feed the command names of
-`crates/waf/src/shell.rs`.
+`crates/waf/src/shell/`.
