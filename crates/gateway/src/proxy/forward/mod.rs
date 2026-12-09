@@ -30,7 +30,8 @@ mod flag;
 mod hop_by_hop;
 mod inspect;
 
-use flag::{ResponseFlag, error_page, judge_unread};
+pub(super) use flag::ResponseFlag;
+use flag::{error_page, judge_unread};
 use hop_by_hop::strip_hop_by_hop;
 use inspect::{Inspect, inspect_response};
 
