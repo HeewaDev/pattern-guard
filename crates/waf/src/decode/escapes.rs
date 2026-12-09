@@ -61,11 +61,12 @@ pub(super) fn percent_bytes(s: &str, form: bool, digit: fn(u8) -> Option<u8>) ->
     out
 }
 
-/// Overlong UTF-8 for ASCII (`%c0%ae` and `%e0%80%ae` are `.`, `%c0%af` is `/`) is
-/// invalid, but permissive servers and path canonicalisers decode it. Folding it to the
-/// ASCII character lets the traversal indicators see `../`. Valid UTF-8 is untouched.
+/// Overlong UTF-8 for ASCII (`%c0%ae` and `%e0%80%ae` are `.`, `%c0%af` is `/`, and the
+/// five- and six-byte `%f8%80%80%80%af` and `%fc%80%80%80%80%af`) is invalid, but
+/// permissive servers and path canonicalisers decode it. Folding it to the ASCII
+/// character lets the traversal indicators see `../`. Valid UTF-8 is untouched.
 pub(super) fn fold_overlong(b: Vec<u8>) -> Vec<u8> {
-    if !b.iter().any(|&x| matches!(x, 0xC0 | 0xC1 | 0xE0 | 0xF0)) {
+    if !(b.iter()).any(|&x| matches!(x, 0xC0 | 0xC1 | 0xE0 | 0xF0 | 0xF8 | 0xFC)) {
         return b;
     }
     let cont = |i: usize| b.get(i).is_some_and(|&x| x & 0xC0 == 0x80);
@@ -73,6 +74,11 @@ pub(super) fn fold_overlong(b: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
+        if let Some(n) = overlong_ascii(&b[i..]) {
+            out.push((low(i + n - 2) << 6) | low(i + n - 1));
+            i += n;
+            continue;
+        }
         match b[i] {
             0xC0 | 0xC1 if cont(i + 1) => {
                 out.push(((b[i] & 0x1F) << 6) | low(i + 1));
@@ -84,19 +90,6 @@ pub(super) fn fold_overlong(b: Vec<u8>) -> Vec<u8> {
             0xC0 | 0xC1 if matches!(b.get(i + 1), Some(b'.' | b'/' | b'\\')) => {
                 i += 1;
             }
-            0xE0 if cont(i + 1) && cont(i + 2) && b[i + 1] < 0x82 => {
-                out.push((low(i + 1) << 6) | low(i + 2));
-                i += 3;
-            }
-            0xF0 if cont(i + 1)
-                && cont(i + 2)
-                && cont(i + 3)
-                && b[i + 1] == 0x80
-                && b[i + 2] < 0x82 =>
-            {
-                out.push((low(i + 2) << 6) | low(i + 3));
-                i += 4;
-            }
             x => {
                 out.push(x);
                 i += 1;
@@ -104,6 +97,26 @@ pub(super) fn fold_overlong(b: Vec<u8>) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The length of the overlong form of an ASCII character of three to six bytes that `b`
+/// starts with: a lead with no bits of its own (E0, F0, and F8 and FC, the five- and
+/// six-byte leads RFC 2279 still allowed and decoders written to it read), continuation
+/// bytes of nothing, then the character's seven bits (`E0 80 AE`, `F8 80 80 80 AF`).
+/// Latin-1 text has `ø` (F8) and `ü` (FC), but not before a run of 0x80 bytes (C1
+/// controls; `€€€` in Windows-1252).
+fn overlong_ascii(b: &[u8]) -> Option<usize> {
+    let n = match b.first()? {
+        0xE0 => 3,
+        0xF0 => 4,
+        0xF8 => 5,
+        0xFC => 6,
+        _ => return None,
+    };
+    let (nothing, ascii) = b.get(1..n)?.split_at(n - 3);
+    let cont = |x: u8| x & 0xC0 == 0x80;
+    (nothing.iter().all(|&x| x == 0x80) && ascii[0] < 0x82 && cont(ascii[0]) && cont(ascii[1]))
+        .then_some(n)
 }
 
 pub(super) fn html_entities(s: &str) -> String {

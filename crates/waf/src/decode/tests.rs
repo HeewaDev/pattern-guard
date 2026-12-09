@@ -107,6 +107,15 @@ fn overlong_utf8_folds_to_ascii() {
     assert_eq!(percent_decode("%c0%ae%c0%ae%c0%af", false), "../");
     assert_eq!(percent_decode("%e0%80%ae%e0%80%ae%e0%80%af", false), "../");
     assert_eq!(percent_decode("%f0%80%80%ae%c1%9c", false), ".\\");
+    // five and six bytes, as RFC 2279 allowed
+    assert_eq!(
+        percent_decode("%f8%80%80%80%ae%fc%80%80%80%80%ae%f8%80%80%81%9c", false),
+        "..\\"
+    );
+    // a lead with bits of its own (no ASCII), one byte short, Latin-1 `ø`: left
+    assert!(!percent_decode("%f8%88%80%80%ae", false).contains('.'));
+    assert!(!percent_decode("%fc%80%80%80%ae", false).contains('.'));
+    assert_eq!(percent_decode("K%F8benhavn", false), "K\u{fffd}benhavn");
     // a lead byte before plain ASCII: the byte a lenient decoder skips
     assert_eq!(
         percent_decode("..%c0%2f%c0%2e%c0%2e%c1%5c", false),
