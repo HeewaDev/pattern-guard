@@ -43,6 +43,18 @@ pub(super) fn traversal() -> Vec<Indicator> {
             2.0,
             r"\.\.[/\\]+(\.[/\\]+)*\.[a-z0-9_]",
         ),
+        // a climb to a file whose kind is what an attacker reads it for: configuration,
+        // a log, a key or certificate, a database, a dump or a backup
+        // (`../../conf/vexqor.properties`, `../../vexqor.sql.bak`), the extension ending the
+        // value or cut off by `?`, `#` or a NUL. Relative links name what a page shows
+        // (`.png`, `.css`, `.js`, `.html`, `.json`, `.xml`, `.txt`), never these. Two
+        // levels with this block, one doesn't.
+        i(
+            PathTraversal,
+            "climb_to_secret_file",
+            2.0,
+            r"\.\.[/\\][^\s?#\x00]*\.(conf|cnf|ini|cfg|config|properties|toml|ya?ml|env|log|key|pem|crt|p12|pfx|jks|keystore|db|sqlite3?|mdb|sql|bak|old|orig|dump|swp)($|[?#\x00])",
+        ),
         // a file's NTFS stream (`index.php::$DATA`, `web.config:x:$DATA`) or a
         // directory's (`admin::$INDEX_ALLOCATION`): Windows opens the file or directory
         // itself, but IIS and extension filters see another name, so the server hands out
