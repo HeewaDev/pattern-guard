@@ -71,7 +71,7 @@ errs towards "not exploited".
 | `agent` | one client IP that reads the source like an autonomous agent before attacking: robots.txt, every link (hidden ones too), paths and keys in HTML comments, every POST form submitted with each field filled in; solves proof-of-work |
 | `agent-rotating` | the same agent from 256 rotating residential addresses |
 
-The built-in attacker (`src/attack/adaptive.rs`) browses `/` (the agents then crawl what
+The built-in attacker (`src/attack/adaptive/`) browses `/` (the agents then crawl what
 the page source reveals, at most 15 requests, `src/attack/crawl.rs`; API-looking routes get
 the attacker's own bearer token, and a key found in a comment goes along as `X-Api-Key`),
 then attacks in a fixed order: SQLi, XSS, traversal, command injection (each from hand-written base payloads,

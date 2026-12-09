@@ -1,9 +1,5 @@
 # Files over 500 lines when the rule came in (2026-12-09), with their size then: each may only
 # shrink, and leaves this list once it is at or under 500. See scripts/check_file_lines.sh.
-502 crates/engine/src/config.rs
-1432 crates/engine/src/guard.rs
-598 crates/engine/src/logs.rs
-945 crates/engine/src/ml/features.rs
 573 crates/gateway/src/challenge/mod.rs
 2996 crates/gateway/src/config.rs
 2086 crates/gateway/src/hardening/classify.rs
@@ -47,14 +43,3 @@
 1353 crates/waf/tests/bypass_regressions.rs
 784 crates/waf/tests/traversal_grammar.rs
 2485 docs/GATEWAY.md
-1083 tools/eval/src/sim.rs
-671 tools/eval/src/sim/quiet_api.rs
-518 tools/redteam/src/app/mod.rs
-840 tools/redteam/src/app/shell.rs
-1192 tools/redteam/src/app/sql.rs
-813 tools/redteam/src/attack/adaptive.rs
-824 tools/redteam/src/attack/mutate.rs
-507 tools/redteam/src/bin/discovery.rs
-605 tools/redteam/src/bin/oa_replay/client.rs
-504 tools/redteam/src/bin/oa_replay/tally.rs
-580 tools/redteam/src/harness.rs

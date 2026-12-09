@@ -38,7 +38,7 @@ signal's contribution in log-odds; the top ones are returned as `Assessment::rea
 diff and version. Inference is a 28-term dot product (whole `assess` ≈ 2 µs).
 
 The **built-in model** is trained on 3 hours of synthetic traffic from
-`tools/eval/src/sim.rs` (`cargo run -p pattern-guard-eval --bin gen_traffic -- --seed 101 --hours 3`). It is a reasonable starting
+`tools/eval/src/sim/` (`cargo run -p pattern-guard-eval --bin gen_traffic -- --seed 101 --hours 3`). It is a reasonable starting
 point, not a substitute for your own data.
 
 ## 3. Train on your own traffic
@@ -204,7 +204,7 @@ the engine's wrong decisions there were on those clients, and the simulator abov
 traffic nor clients that are not browsers. Cloudflare reported the same lesson for its bot
 model: its legitimate samples were browsers, and it did worse on native-app traffic.
 
-`tools/eval/src/sim/quiet_api.rs` simulates such a site for whole days, from midnight:
+`tools/eval/src/sim/quiet_api/` simulates such a site for whole days, from midnight:
 
 | Client | Modelled as |
 |---|---|

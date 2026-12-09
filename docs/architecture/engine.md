@@ -26,25 +26,25 @@ the structure and the data flow.
 | `normalize::normalize_path` | Route templating, also used by the gateway for rate-limit keys and the inventory |
 | `pattern_guard::waf` | Re-export of the `pattern-guard-waf` crate |
 
-`Guard`, `Event` and `Decision` are `Send + Sync`, checked at compile time in `guard.rs`.
+`Guard`, `Event` and `Decision` are `Send + Sync`, checked at compile time in `guard/`.
 
 ## Module map
 
 | Path | Responsibility |
 |---|---|
-| `guard.rs` | `Guard`: the clock, request preparation, model and rules orchestration, cooldowns, reasons, decision |
-| `config.rs` | `Config` / `GuardConfig` / `AdaptiveConfig` / per-actor overrides, `validate`, `EffectiveConfig::risk_to_decision` |
+| `guard/` | `Guard`: the clock, request preparation, model and rules orchestration, cooldowns, reasons, decision |
+| `config/` | `Config` / `GuardConfig` / `AdaptiveConfig` / per-actor overrides, `validate`, `EffectiveConfig::risk_to_decision` |
 | `event.rs` | `Event` and its builder; the client key (fingerprint, else user agent) |
 | `decision.rs` | `Decision` |
 | `error.rs` | `Error` (thiserror): config I/O, parse, validation, model and snapshot errors |
 | `snapshot.rs` | `Snapshot` (format version, layout fingerprint, the learned state), floats as bits, chunked table copies |
-| `ml/features.rs` | `FeatureEngine`: four LRU tables of decayed state → 28 features |
+| `ml/features/` | `FeatureEngine`: four LRU tables of decayed state → 28 features |
 | `ml/model.rs` | Standardised logistic regression: `predict` with per-feature contributions, `train` (Adam), TOML format |
 | `rules/tracker.rs` | Sliding window per actor (event time, O(1) incremental counts) for the optional threshold rules |
 | `rules/analyzer.rs` | Turns window statistics into a rules risk (`max` or probabilistic OR) |
 | `util/normalize.rs` | Route templates: `{n}` numbers (the last one becomes the event's object id), `{uuid}`, `{hex}` (≥ 16 hex digits), `{token}` (≥ 24 characters with a digit), digit runs inside words; `hash_str`; scanner probe paths |
 | `util/stats.rs` | `Decay` (exponentially decayed counter), `GapStats`, `TopCounts`, `RecentIds`, `smoothed_ratio` |
-| `logs.rs` | Access-log parsing (hostile lines are errors, never panics); CLF dates converted without a date crate; `ReplayOrder` |
+| `logs/` | Access-log parsing (hostile lines are errors, never panics); CLF dates converted without a date crate; `ReplayOrder` |
 
 ## `assess` step by step
 
@@ -99,7 +99,7 @@ Never pass a client-supplied timestamp: with `event` time, it would drive every 
 decayed counter. When the counter reaches `cooldown_after_blocks` (3), the actor is held at
 the block threshold for `cooldown_secs` (60 s). A single borderline block never locks anyone out.
 
-## Feature engine (`ml/features.rs`)
+## Feature engine (`ml/features/`)
 
 Four LRU tables, each entry a handful of 16-byte decayed counters:
 
@@ -157,7 +157,7 @@ window per actor on event time, with O(1) incremental counts and a memory cap pe
 ## Shared evidence
 
 Some inputs describe what *other* clients did, or what every legitimate first contact
-looks like (`SHARED_EVIDENCE` in `guard.rs`): `actor_new`, `cold_write`, the network's and
+looks like (`SHARED_EVIDENCE` in `guard/`): `actor_new`, `cold_write`, the network's and
 the client key's failure and new-arrival signals (`subnet_*`, `client_fail_ratio`,
 `client_new_actor_share` and their surge interactions). They raise the risk, but a request
 that would block **only because of them** is challenged instead:

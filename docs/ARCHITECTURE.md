@@ -8,7 +8,7 @@ tie-breaks, locks, analysers), how-to recipes and the proposed target structure,
 
 | Component | Crate / path | What it is |
 |---|---|---|
-| Behavioural engine | `pattern-guard` (`crates/engine`) | Library: `ml/` (features, model), `rules/` (optional thresholds), `util/` (route templating, decayed counters), `guard.rs`, `config.rs`, `logs.rs`; re-exports the WAF as `pattern_guard::waf` |
+| Behavioural engine | `pattern-guard` (`crates/engine`) | Library: `ml/` (features, model), `rules/` (optional thresholds), `util/` (route templating, decayed counters), `guard/`, `config/`, `logs/`; re-exports the WAF as `pattern_guard::waf` |
 | WAF | `pattern-guard-waf` (`crates/waf`) | Payload inspection: `decode` (normalisation, base64), `indicators` (attack signatures), `lexicon` (OWASP CRS word lists), `sql` (SQL tokenizer), `shell` (shell-command analysis), `ssrf` (URL analysis), `multipart` (part parsing, upload checks), `inspect` (request walking, scoring) |
 | CLI | `pattern-guard-cli` (`crates/cli`, binary `pattern-guard`) | `replay` logs, `train` models, wrap commands |
 | Gateway | `pattern-guard-gateway` (`crates/gateway`) | Reverse proxy: `proxy/`, `challenge/`, `intel/`, `observability/`; runs the engines on live traffic and enforces decisions |

@@ -96,7 +96,7 @@ returning a value.
 
 ## 5. Add a config key
 
-| | Gateway (`crates/gateway/src/config.rs`) | Engine (`crates/engine/src/config.rs`) |
+| | Gateway (`crates/gateway/src/config.rs`) | Engine (`crates/engine/src/config/`) |
 |---|---|---|
 | Field | `#[serde(default = "d_name")]` on the section struct | `#[serde(default = "default_name")]` on `GuardConfig` / `AdaptiveConfig` |
 | Per actor? | — | also add it to `ActorOverride` and `EffectiveConfig` / `for_actor` |
@@ -108,7 +108,7 @@ key, so mention the minimum version in the CHANGELOG. A rename is a breaking cha
 
 ## 6. Add a behavioural feature
 
-1. **`ml/features.rs`**: compute it in `observe_request` (or update it in
+1. **`ml/features/`**: compute it in `observe_request` (or update it in
    `observe_response`) from bounded state. Use `Decay`, `TopCounts` with a cap, or `RecentIds`, never
    an unbounded collection.
 2. **Append** its name to `FEATURE_NAMES` and raise `N_FEATURES`. Never reorder: the order
