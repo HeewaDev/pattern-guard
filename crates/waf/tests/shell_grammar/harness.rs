@@ -2,6 +2,7 @@
 //! JSON string or a cookie; the request's score; and the catch-rate tables.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use pattern_guard_waf::{AttackClass, HttpRequest, Inspection, Inspector};
 
@@ -39,12 +40,18 @@ impl Enc {
         }
         if loc == Loc::Json {
             return match self {
-                Enc::Full => v.chars().map(|c| format!("\\u{:04x}", c as u32)).collect(),
+                Enc::Full => v.chars().fold(String::new(), |mut s, c| {
+                    let _ = write!(s, "\\u{:04x}", c as u32);
+                    s
+                }),
                 _ => json_escape(v),
             };
         }
         if self == Enc::Full {
-            return v.bytes().map(|b| format!("%{b:02X}")).collect();
+            return v.bytes().fold(String::new(), |mut s, b| {
+                let _ = write!(s, "%{b:02X}");
+                s
+            });
         }
         let mut out = String::new();
         for b in v.bytes() {
