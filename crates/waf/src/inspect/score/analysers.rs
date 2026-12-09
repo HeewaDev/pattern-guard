@@ -4,7 +4,7 @@
 
 use super::context::NO_URL_ANALYSIS;
 use super::variants::Variants;
-use crate::decode::{canonical_path, stripped_climb};
+use crate::decode::{canonical_path, fold_path_lookalikes, stripped_climb};
 use crate::indicators::AttackClass::{self, *};
 use crate::inspect::Inspector;
 use crate::inspect::inert::{nul_ends_a_path, nul_in_binary, path_value};
@@ -140,18 +140,29 @@ impl Inspector {
         // The path a file API opens for the value (`\` read as `/`, Tomcat's `..;/` as
         // `../`, `/etc//passwd` and `/./etc/./passwd` as `/etc/passwd`, full-width
         // letters folded), and the path a filter that strips `../` once leaves
-        // (`....//` and `..././` become `../`), of the value decoded and of the value as
-        // the IIS 4/5 decoder read it (`%c0%qf`, `decode::decode_iis`): the traversal
-        // indicators and the OS-file lists read those too. Only them: the folding means
-        // nothing to other classes.
-        let iis = found.iis.as_ref();
-        let canonical: Vec<String> = (canonical_path(decoded).into_iter())
-            .chain(iis.cloned())
-            .chain(iis.and_then(|v| canonical_path(v)))
+        // (`....//` and `..././` become `../`), of every reading of the value: decoded, as
+        // the IIS 4/5 decoder read it (`%c0%qf`, `decode::decode_iis`), and each with
+        // look-alike dots and slashes folded (`0x5c`, `．`): the traversal indicators and
+        // the OS-file lists read those too. Only them: the folding means nothing to other
+        // classes.
+        let readings: Vec<&str> = (std::iter::once(decoded.as_str()))
+            .chain(found.iis.as_deref())
             .collect();
-        let stripped: Vec<String> = (stripped_climb(decoded).into_iter())
-            .chain(iis.and_then(|v| stripped_climb(v)))
+        let folded: Vec<String> = (readings.iter())
+            .filter_map(|r| fold_path_lookalikes(r))
             .collect();
+        let (mut canonical, mut stripped) = (Vec::new(), Vec::new());
+        for (k, r) in (readings.into_iter())
+            .chain(folded.iter().map(String::as_str))
+            .enumerate()
+        {
+            // a reading other than `decoded` is a path too
+            if k > 0 {
+                canonical.push(r.to_string());
+            }
+            canonical.extend(canonical_path(r));
+            stripped.extend(stripped_climb(r));
+        }
         for form in canonical.iter().chain(&stripped) {
             // the traversal indicators one by one (a handful: cheaper than the whole
             // set); the look-alike variant may be this form, scanned already
