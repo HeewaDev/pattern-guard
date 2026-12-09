@@ -68,6 +68,8 @@ pub struct InspectLimits {
     pub max_value_len: usize,
     /// See [`Inspector::max_body_len`].
     pub max_body_len: usize,
+    /// See [`Inspector::max_file_len`].
+    pub max_file_len: usize,
     /// See [`Inspector::flag_oversize`].
     pub flag_oversize: bool,
     /// Paranoia level, 1 (default) to 4: from 2, the strict indicators count too (what
@@ -81,6 +83,7 @@ impl Default for InspectLimits {
         Self {
             max_value_len: 64 * 1024,
             max_body_len: 64 * 1024,
+            max_file_len: 64 * 1024,
             flag_oversize: true,
             paranoia: 1,
         }
@@ -99,6 +102,13 @@ impl InspectLimits {
     #[must_use]
     pub fn with_max_body_len(mut self, n: usize) -> Self {
         self.max_body_len = n;
+        self
+    }
+
+    /// These limits with `max_file_len` = `n`.
+    #[must_use]
+    pub fn with_max_file_len(mut self, n: usize) -> Self {
+        self.max_file_len = n;
         self
     }
 
@@ -158,8 +168,7 @@ struct Scan<'o> {
     /// Inspecting a text file upload's content: files may hold NUL bytes, fields can't.
     in_file: Cell<bool>,
     /// Bytes of text file uploads inspected so far. They share a budget of
-    /// `max_body_len`, so a body of many large text files costs no more than a body of
-    /// parameters.
+    /// `max_file_len`, so a body of many large text files costs no more than one file.
     file_bytes: Cell<usize>,
     /// Keyed hashes of JSON strings and XML values already inspected clean in this
     /// request: bulk JSON and XML repeat their keys (and many values) thousands of times,
@@ -301,17 +310,24 @@ pub struct Inspector {
     /// location (see `flag_oversize`). Text file uploads are inspected up to this length
     /// without that finding.
     pub max_value_len: usize,
-    /// Body bytes inspected. A longer body that is not multipart is inspected up to this
-    /// size. If it is parameters (a form, JSON or XML document, or any body whose content
-    /// reads as JSON or a form: applications parse those whatever the declared type), the
-    /// request gets an `inspection_limit` finding (see `flag_oversize`); if it is a file
-    /// (binary content, plain text, CSV), it is not flagged, and binary content is searched
-    /// whole for server code.
+    /// Body bytes of parameters inspected. A body that is not multipart is read up to
+    /// this size to tell parameters from a file. If it is parameters (a form, JSON or XML
+    /// document, or any body whose content reads as JSON or a form: applications parse
+    /// those whatever the declared type), it is inspected up to this size, and a longer one
+    /// gets an `inspection_limit` finding (see `flag_oversize`); if it is a file (binary
+    /// content, plain text, CSV), it is inspected up to `max_file_len` instead, not
+    /// flagged, and binary content is searched whole for server code.
     /// A multipart body is parsed whole: fields, part names and file names are inspected
-    /// until together they reach this size (past it, `inspection_limit`), text files are
-    /// inspected until they reach this size too (a budget of their own; later ones are not
-    /// inspected and not flagged), and every binary file is checked for server code.
+    /// until together they reach this size (past it, `inspection_limit`), text files until
+    /// they reach `max_file_len`, and every binary file is checked for server code.
     pub max_body_len: usize,
+    /// Text file content inspected per request, in bytes as received: a body that is a
+    /// file (see `max_body_len`), or a multipart body's text files together, each at most
+    /// `max_value_len`. The rest is not inspected and not flagged (files are stored, not
+    /// parsed as parameters, and uploads are often large); binary files are searched whole
+    /// for server code whatever this is. A budget of its own: file content doesn't count
+    /// against `max_body_len`.
+    pub max_file_len: usize,
     /// Report input that was not inspected because of `max_value_len`, `max_body_len` or
     /// a multipart cap as an `inspection_limit` finding (score 7). Without it, padding a
     /// value or a body past a limit hides a payload behind it.
@@ -377,16 +393,18 @@ impl Inspector {
             min_score: 3.0,
             max_value_len: limits.max_value_len,
             max_body_len: limits.max_body_len,
+            max_file_len: limits.max_file_len,
             flag_oversize: limits.flag_oversize,
         }
     }
 
-    /// The input caps [`Inspector::inspect`] uses: `max_value_len`, `max_body_len` and
-    /// `flag_oversize`, at paranoia level 1.
+    /// The input caps [`Inspector::inspect`] uses: `max_value_len`, `max_body_len`,
+    /// `max_file_len` and `flag_oversize`, at paranoia level 1.
     pub fn limits(&self) -> InspectLimits {
         InspectLimits {
             max_value_len: self.max_value_len,
             max_body_len: self.max_body_len,
+            max_file_len: self.max_file_len,
             flag_oversize: self.flag_oversize,
             paranoia: 1,
         }
@@ -476,12 +494,12 @@ impl Inspector {
     }
 
     /// Text file content: inspected up to `max_value_len`, while the request's text files
-    /// stay within `max_body_len` together. A longer file, or one past that budget, is not
+    /// stay within `max_file_len` together. A longer file, or one past that budget, is not
     /// oversize (files are stored, not parsed as parameters, and uploads are often large),
     /// and only its head is copied.
     fn scan_file_text(&self, scan: &Scan, location: &str, content: &[u8]) -> Option<Finding> {
         let used = scan.file_bytes.get();
-        let room = scan.limits.max_body_len.saturating_sub(used);
+        let room = scan.limits.max_file_len.saturating_sub(used);
         let head = &content[..content.len().min(scan.limits.max_value_len).min(room)];
         if head.is_empty() {
             return None;
@@ -1007,14 +1025,13 @@ impl Inspector {
             match multipart {
                 Some(found) => out.findings.extend(found),
                 None => {
-                    let head = &req.body[..req.body.len().min(limits.max_body_len)];
-                    let parameters =
-                        self.inspect_body(scan, head, &ct, &mut names, &mut out.findings);
-                    if head.len() < req.body.len() {
+                    let (parameters, inspected) =
+                        self.inspect_body(scan, req.body, &ct, &mut names, &mut out.findings);
+                    if inspected < req.body.len() {
                         if parameters {
                             // the rest may hold any parameter: flagged, not skipped
                             scan.body_limit(BodyLimit::Body);
-                        } else if multipart::is_binary(head)
+                        } else if multipart::is_binary(req.body)
                             && !out.findings.iter().any(|f| f.class == MaliciousUpload)
                         {
                             // a raw file upload (`PUT` of an image, a PDF, an archive):
@@ -1109,18 +1126,32 @@ impl Inspector {
     /// - binary content under a type that isn't text (a raw upload) is only searched for
     ///   server code.
     ///
-    /// Returns whether the body is parameters rather than a file: a form, JSON, XML or
-    /// multipart body by its declared type, or any body whose content reads as JSON or as a
-    /// form. Binary content, plain text and CSV under any other type are files.
+    /// Returns whether the body is parameters rather than a file (see [`is_parameters`]),
+    /// read from its first `max_body_len` bytes, and how many bytes were inspected:
+    /// parameters up to `max_body_len`, a file up to `max_file_len` (and no further than a
+    /// value, `max_value_len`).
     fn inspect_body(
         &self,
         scan: &Scan,
-        raw: &[u8],
+        whole: &[u8],
         ct: &str,
         names: &mut Vec<String>,
         out: &mut Vec<Finding>,
-    ) -> bool {
-        let body = body::decode(raw, ct);
+    ) -> (bool, usize) {
+        let limits = scan.limits;
+        let mut raw = &whole[..whole.len().min(limits.max_body_len)];
+        let mut body = body::decode(raw, ct);
+        let parameters = is_parameters(ct, &body, raw);
+        if !parameters {
+            // file content has a budget of its own
+            let file = &whole[..whole
+                .len()
+                .min(limits.max_file_len.min(limits.max_value_len))];
+            if file.len() != raw.len() {
+                raw = file;
+                body = body::decode(raw, ct);
+            }
+        }
         if let Some((indicator, score)) = body.anomaly {
             let charset = body::charset(ct).unwrap_or_default();
             out.push(Finding {
@@ -1139,13 +1170,12 @@ impl Inspector {
         let text = body.text.as_ref();
         let lead = text.trim_start();
         let json_like = lead.starts_with('{') || lead.starts_with('[');
-        let parameters = if ct.starts_with("application/x-www-form-urlencoded") {
+        if ct.starts_with("application/x-www-form-urlencoded") {
             self.inspect_form(scan, text, names, out);
             if json_like {
                 // JSON sent as a form: an application that parses the body as JSON reads it so
                 self.inspect_json(scan, text, names, out);
             }
-            true
         } else if ct.contains("json") {
             if !self.inspect_json(scan, text, names, out) {
                 out.extend(self.scan_value(scan, "body", text, false));
@@ -1153,7 +1183,6 @@ impl Inspector {
                     self.inspect_form(scan, text, names, out);
                 }
             }
-            true
         } else if ct.contains("xml") || ct.starts_with("multipart/") || ct.starts_with("text/") {
             if !(json_like && self.inspect_json(scan, text, names, out)) {
                 out.extend(self.scan_value(scan, "body", text, false));
@@ -1161,7 +1190,6 @@ impl Inspector {
                     self.inspect_form(scan, text, names, out);
                 }
             }
-            !ct.starts_with("text/") || json_like || form_like(lead)
         } else if !body.transcoded && !json_like && multipart::is_binary(raw) {
             // a raw file upload (`PUT /shell.php`): only server code hidden in it
             if let Some(indicator) = multipart::embedded_code(raw) {
@@ -1173,27 +1201,23 @@ impl Inspector {
                     sample: String::new(),
                 });
             }
-            false
         } else if json_like {
             if !self.inspect_json(scan, text, names, out) {
                 out.extend(self.scan_value(scan, "body", text, false));
             }
-            true
         } else if form_like(lead) {
             // a form under another type: inspected as one, as `parse_str` reads it
             self.inspect_form(scan, text, names, out);
-            true
         } else {
             out.extend(self.scan_value(scan, "body", text, false));
-            false
-        };
+        }
         // An XML document's attribute values and text, each as the value the application
         // reads after parsing it (the whole document was inspected above as well).
         if lead.starts_with('<') && (ct.contains("xml") || lead.starts_with("<?xml")) {
             self.inspect_xml(scan, text, out);
         }
         scan.expansion.set(1);
-        parameters
+        (parameters, raw.len())
     }
 
     /// Every attribute value of an XML document at `body:<attribute name>`, and every
@@ -1616,6 +1640,24 @@ fn truncate(s: &str, max: usize) -> &str {
         return s;
     }
     &s[..floor_char(s, max)]
+}
+
+/// Whether a body that is not multipart is parameters rather than a file, as
+/// [`Inspector::inspect_body`] reads it (`body` decoded from `raw`): a form, JSON, XML or
+/// multipart body by its declared type, or any body whose content reads as JSON or as a
+/// form. Binary content, plain text and CSV under any other type are files.
+fn is_parameters(ct: &str, body: &body::BodyText, raw: &[u8]) -> bool {
+    let lead = body.text.trim_start();
+    let json_like = lead.starts_with('{') || lead.starts_with('[');
+    if ct.starts_with("application/x-www-form-urlencoded") || ct.contains("json") {
+        true
+    } else if ct.contains("xml") || ct.starts_with("multipart/") || ct.starts_with("text/") {
+        !ct.starts_with("text/") || json_like || form_like(lead)
+    } else if !body.transcoded && !json_like && multipart::is_binary(raw) {
+        false
+    } else {
+        json_like || form_like(lead)
+    }
 }
 
 /// Text that reads as `application/x-www-form-urlencoded`: it starts with a parameter
@@ -2165,8 +2207,8 @@ mod tests {
         }
     }
 
-    /// Many large text files cost what one body of parameters costs: they share one
-    /// budget of `max_body_len`, and running out of it is not flagged.
+    /// Many large text files cost what one file costs: they share one budget of
+    /// `max_file_len`, and running out of it is not flagged.
     #[test]
     fn text_files_share_one_budget() {
         use std::fmt::Write as _;
@@ -2186,15 +2228,19 @@ mod tests {
             .inspect_multipart(&scan, body.as_bytes(), "XyZ", &mut Vec::new())
             .unwrap();
         assert!(found.is_empty(), "{found:?}");
-        assert_eq!(scan.file_bytes.get(), w.max_body_len);
+        assert_eq!(scan.file_bytes.get(), w.max_file_len);
         assert!(scan.oversize_body.get().is_none());
         // 2 names per file and ~10 windows for the 64 KiB inspected (not ~200 windows)
         assert!(scan.values.get() < 64, "{} values", scan.values.get());
-        // a smaller budget is kept to as well
-        let limits = w.limits().with_max_body_len(4096);
-        let scan = Scan::new(limits);
-        w.inspect_multipart(&scan, body.as_bytes(), "XyZ", &mut Vec::new());
-        assert_eq!(scan.file_bytes.get(), 4096);
+        // a smaller budget is kept to as well, and the parameters' budget isn't the files'
+        for (limits, inspected) in [
+            (w.limits().with_max_file_len(4096), 4096),
+            (w.limits().with_max_body_len(4096), w.max_file_len),
+        ] {
+            let scan = Scan::new(limits);
+            w.inspect_multipart(&scan, body.as_bytes(), "XyZ", &mut Vec::new());
+            assert_eq!(scan.file_bytes.get(), inspected);
+        }
     }
 
     #[test]

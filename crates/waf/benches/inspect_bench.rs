@@ -117,7 +117,7 @@ fn bench_random(c: &mut Criterion) {
         });
     }
     // A 1 MiB multipart upload of sixteen 64 KiB random text files: text files share one
-    // budget of `max_body_len`, so this costs about what one 64 KiB body costs.
+    // budget of `max_file_len` (64 KiB), so this costs about what one 64 KiB body costs.
     let uploads: Vec<String> = (0..4)
         .map(|_| {
             let mut body = String::new();
