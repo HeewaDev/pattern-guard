@@ -24,7 +24,6 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use pattern_guard::waf::Finding;
 use pattern_guard::{Decision, Event};
 
 pub use client_ip::client_ip;
@@ -38,11 +37,12 @@ use crate::policy::verified_bots::Claim;
 use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
-use pipeline::{api, gatekeeper};
+use payload::WafFindings;
+use pipeline::{api, gatekeeper, waf};
 use responses::{respond, wants_html};
 
 use crate::config::{Mode, RuleAction};
-use crate::hardening::exploit::{Seen, Watch};
+use crate::hardening::exploit::Watch;
 use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
 use crate::observability::discovery;
@@ -153,50 +153,12 @@ pub async fn handle(
     let assessment = state.learned.guard.assess(&event);
 
     // ---- WAF (and near-duplicates of payloads this client had blocked) ----
-    let nd = &c.cfg.waf.near_duplicate;
-    let mut near = (nd.enabled && c.cfg.waf.enabled && payload).then(|| {
-        (state.learned.near_duplicates).matcher(nd, c.cfg.waf.block_score, ctx.ip, Instant::now())
-    });
-    // every value's score, also below `log_score`: what `[exploit_detection]` reads
-    let mut seen = Seen::default();
-    // the names of the `[[waf.exclusions]]` that left something out
-    let mut waf_excluded: Vec<String> = Vec::new();
-    // `[waf] detection_paranoia`: what the higher level alone would block (noted only)
-    let mut detection_only: Option<String> = None;
-    let findings: Vec<Finding> = if c.cfg.waf.enabled && payload {
-        let exploit = c.exploit.is_some();
-        let observing = near.is_some() || exploit;
-        // (values under `exclude_params` aren't observed)
-        let mut observe = |v: &pattern_guard::waf::ValueView<'_>| {
-            if let Some(m) = near.as_mut() {
-                m.observe(v);
-            }
-            if exploit {
-                seen.observe(v);
-            }
-        };
-        let found = payload::inspect_waf(
-            &c,
-            &state.runtime.waf,
-            &ctx.parts,
-            &ctx.path_q,
-            &ctx.body,
-            if observing { Some(&mut observe) } else { None },
-        );
-        if found.detection_only.is_some() {
-            (state.runtime.metrics)
-                .waf_detection_only
-                .fetch_add(1, Relaxed);
-        }
-        waf_excluded = found.excluded;
-        detection_only = found.detection_only;
-        found.findings
-    } else {
-        Vec::new()
-    };
-    for f in &findings {
-        state.runtime.metrics.inc_waf(f.class.as_str());
-    }
+    let (near, seen, found) = waf::inspect(&state, &c, &ctx, payload);
+    let WafFindings {
+        findings,
+        excluded: waf_excluded,
+        detection_only,
+    } = found;
 
     // ---- reputation ----
     let intel = state.learned.intel.lookup(ctx.ip);
@@ -259,25 +221,8 @@ pub async fn handle(
             format!("session:account blocked after {why}"),
         ));
     }
-    let top_block = payload::waf_block(&c, &findings);
-    let waf_block = top_block.map(|t| t.class.as_str());
-    if let Some(top) = top_block {
-        verdict.raise(Signal::new(
-            Action::Block,
-            Layer::Waf,
-            format!(
-                "waf:{} at {} (score {:.1})",
-                top.class.as_str(),
-                top.location,
-                top.score
-            ),
-        ));
-    }
-    let had_blocks = near.as_ref().is_some_and(|m| m.had_blocks());
-    let near_hit = near.as_ref().is_some_and(|m| m.hit().is_some());
-    if let Some(m) = near {
-        crate::policy::near_duplicate::apply(&state, &c, &mut verdict, m, ctx.ip);
-    }
+    let waf_block = waf::raise(&mut verdict, &c, &findings);
+    let (had_blocks, near_hit) = waf::raise_near_duplicate(&mut verdict, &state, &c, near, ctx.ip);
     let ml = match assessment.decision {
         Decision::Block => Action::Block,
         Decision::Challenge => Action::Challenge,
