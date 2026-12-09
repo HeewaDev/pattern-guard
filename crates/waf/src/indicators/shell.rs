@@ -61,14 +61,16 @@ pub(super) fn shell() -> Vec<Indicator> {
             r"/dev/(tcp|udp)/|>\s*/dev/null|\bnc\s+-[elvnp]",
         ),
         i(CommandInjection, "ifs_evasion", 5.0, r"\$\{?ifs\}?"),
-        // `() { :; }; …`: a value that starts as a Bash function definition, the shape an
-        // environment variable takes to run code in Bash before 4.3 (Shellshock). CGI
-        // passes every header to the program as a variable, so it counts in every header.
+        // `() { :; }; …`: a variable's value that starts as a Bash function definition, the
+        // shape that runs code in Bash before 4.3 (Shellshock). CGI passes every header to
+        // the program as a variable, so it counts in every header. A value starts a
+        // parameter, a path segment (frameworks bind them to parameters) or an assignment
+        // (`X=() {`, `env x='() {…' bash -c …`), quoted or not.
         i(
             CommandInjection,
             "shellshock_function",
             7.0,
-            r"^\s*\(\s*\)\s*\{",
+            r#"(^|[/=])\s*['"]?\s*\(\s*\)\s*\{"#,
         ),
     ]
 }

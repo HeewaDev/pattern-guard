@@ -50,5 +50,10 @@ pub(crate) const FUNCTION_LIKE: &[&str] = &[
     "auto g = [&]() { n++; };",
     "add = ->() { 1 }",
     "new Thread(() -> { run(); }).start();",
+    "render={() => { return null; }}",
+    "handler=() => { save(); }",
+    "x = function () { return 1; };",
+    "a=(b) {c}",
+    "/api/items/(id)/{name}",
     "list() {:;} is a no-op function in shell tutorials",
 ];

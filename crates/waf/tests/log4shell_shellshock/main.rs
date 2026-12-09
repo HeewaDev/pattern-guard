@@ -200,5 +200,5 @@ fn probe() {
 /// value of any dimension.
 const LOG4J_PCT: f64 = 99.9;
 const LOG4J_WEAKEST_PCT: f64 = 99.0;
-const SHELLSHOCK_PCT: f64 = 69.0;
-const SHELLSHOCK_WEAKEST_PCT: f64 = 30.0;
+const SHELLSHOCK_PCT: f64 = 99.9;
+const SHELLSHOCK_WEAKEST_PCT: f64 = 99.0;
