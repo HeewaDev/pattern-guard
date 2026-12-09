@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **What `[waf] inspect_body_bytes` costs, measured** (`cargo bench -p pattern-guard-waf
+  --bench body_size_bench`, 64 to 512 KiB): the worst case, random text in one JSON string,
+  takes about 31 ms per 64 KiB on an M1 Max, linear in the size (a form 18 ms, prose
+  4.5 ms); the heap stays under 3 MiB. A gateway test checks that a payload padded past
+  the limit is blocked at every size from 64 to 512 KiB.
+- **No file over 500 lines** (`scripts/check_file_lines.sh`, run in CI): the files over the
+  limit when the rule came in are listed with their size in
+  `scripts/file-lines-allowlist.txt` and may only shrink; the target layout of each crate
+  is in [docs/architecture/layout.md](docs/architecture/layout.md).
 - **Refusals before inspection show in the metrics:** `pattern_guard_requests_rejected_total`
   gains `reason="bad_request"` (a request the HTTP/1.1 parser refuses with 400, 414 or 431:
   a raw `<` or `>` in the target, a broken header line) and `reason="bad_body"` (a 400 for
@@ -123,6 +132,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **More path traversal caught on data it was never tuned on** (WAF). On the open-appsec
+  attack set 88.25 % of the 73 924 attacks are blocked at paranoia 1 (85.50 % before); on
+  the hold-out half of its legitimate set 0.424 % of requests are blocked (0.437 % before);
+  the hold-out attack lists 9 826 of 10 173 (9 809 before). These figures, by `oa_replay`
+  and `eval_gates.sh`, include the Java and markup changes below
+  ([benchmarks](docs/BENCHMARKS.md#after-the-path-traversal-work-of-2026-12-09)).
+  - A path is read as a file API reads it: `\` as `/`, a run of separators as one
+    (`/./etc/./passwd`, `\etc\passwd`, `/etc//passwd`).
+  - Tomcat's `..;/` is a climb, also disguised; a climb that a filter stripping `../` once
+    leaves behind counts (`....//`, `..././`); an OS file named in the URL path counts as a
+    climb's target there; a file's NTFS stream (`index.php::$DATA`) is a path attack.
+  - A new test builds path traversal from the grammar of path resolution (encodings,
+    separators, filter bypasses, depth, targets, where it stands) rather than from lists:
+    of 29 955 generated climbs that must block, 91.0 % were blocked before and 29 940
+    (99.95 %) now; none of its benign look-alikes is blocked.
+  Development data: CRS 930 80.60 % to 82.09 % (gate raised), file inclusion 81.76 % and
+  traversal 99.93 % unchanged; development half of the legitimate set 2 504 requests
+  blocked before and after, none newly blocked. Cost, alternated runs on one machine:
+  a 64 KiB random form body 17.2 to 18.6 ms, an 8 KiB shell- or URL-like value 592 to
+  603 µs (`inspect_bench`).
+- **A Java serialized object is scored by the classes it names** (WAF, behaviour change).
+  `java_serialized_object` scored 8 for any value with the signature of one (AC ED 00 05 in
+  base64 or hex): one site's own session cookie made it the largest false-positive cause
+  on the development half of the open-appsec legitimate set (1 659 of 4 194 blocked
+  requests). Each stream is now decoded and parsed by the Java Object Serialization Stream
+  Protocol's grammar (`crates/waf/src/java_serial.rs`): a class of a known gadget chain
+  (Commons Collections, BeanComparator, TemplatesImpl, JNDI lookups, RMI references and
+  others) or any dynamic proxy is `java_serialized_gadget`, 9, a block; a stream that
+  parses whole and names only ordinary classes scores nothing at paranoia 1; a stream that
+  cannot be read whole scores 8, as before. At paranoia 2 any serialized object scores 8,
+  unparsed. Bounded in streams, size, depth, classes and handles. New fuzz target
+  `waf_java_stream` in the nightly run. Development half 4 194 to 2 535 requests blocked,
+  none newly blocked; CRS 944 88.28 %, unchanged. Not handled yet: gzip-wrapped streams
+  and raw binary bodies with the magic. Tested by us only.
+- **Fewer false positives on inline SVG and page markup** (WAF): `<svg><use
+  xlink:href="#icon"/>`, `<font color="#f00">` and `<a href="#">` no longer score as SQL
+  injection (`"#` read as a quote and a MySQL comment) or as a navigating attribute; a
+  path and a fragment in an attribute's value end no query; a `<meta>` or `<link>` is a
+  dangerous tag only when it sets something of the page (`http-equiv`, `charset`, a
+  referrer policy, `rel="stylesheet"` or `import`), not for a description or a canonical
+  link. A script URI counts as code wherever its script makes a call or an assignment
+  (`javascript://%0aalert(1)`). Development half 4 194 to 4 163 blocked on its own, none
+  newly blocked; development XSS 59.70 % to 59.54 % (one Internet Explorer data-binding
+  line that only the SQL reading caught); CRS 941 64.59 %, unchanged.
 - **More file inclusion, command injection and XSS caught, with fewer false positives**
   (WAF). On the open-appsec attack set, which none of this work was tuned on, 85.50 % of
   the 73 924 attacks are blocked at paranoia 1 (83.37 % before); on the hold-out half of its
@@ -1210,6 +1263,12 @@ Gateway issues found in the same review:
 
 ### Fixed
 
+- **With `[tls]`, a connection that never starts a request is counted** in
+  `requests_rejected_total{reason="header_timeout"}` also when rustls had buffered the
+  client's first bytes with its handshake (common with HTTP/2): the connection was closed
+  as it should be, but not counted. The plain-TCP path is unchanged. The body budget test
+  no longer fails when the refused upload's unsent rest meets the gateway's reset; it now
+  also checks that the upstream got only the body sent after the budget was released.
 - **A WebSocket tunnel now counts towards `limits.max_connections_per_ip`** for its whole
   life, as the docs said. Before, its slot was given back when the connection was handed
   to the tunnel, so one address could open tunnels up to `max_tunnels`.

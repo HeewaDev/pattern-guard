@@ -18,6 +18,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
         with:
           components: rustfmt, clippy
+      - name: no file over 500 lines (scripts/file-lines-allowlist.txt may only shrink)
+        run: scripts/check_file_lines.sh
       - name: cargo fmt
         run: cargo fmt --all -- --check
       - name: cargo clippy

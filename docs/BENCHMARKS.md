@@ -163,6 +163,36 @@ Reproduce: `cargo run --release -p pattern-guard-redteam --bin oa_replay --
 tools/eval/data/openappsec/datasets/Malicious` (and `datasets-holdout/Legitimate`, made by
 `tools/eval/openappsec/split.py`).
 
+### After the path traversal work of 2026-12-09
+
+Java serialized objects read by their grammar, fewer false positives on inline SVG and page
+markup, and path traversal rebuilt from the grammar of path resolution, each worked on the
+development data only, then measured once on data none of it was tuned on. All figures by
+`oa_replay` at paranoia 1, `602e9d7` (before, the section above) and `cec387c` (after), on
+macOS:
+
+| | Before | After |
+|---|---|---|
+| **Attacks blocked** (all 73 924, never tuned on) | 63 208 (85.50 %) | **65 238 (88.25 %)** |
+| **Hold-out half, legitimate requests blocked** | 2 171 of 497 064 (0.437 %) | **2 109 (0.424 %)** |
+| Development half, legitimate requests blocked | 4 194 of 515 194 (0.814 %) | 2 504 (0.486 %), none newly blocked |
+
+Most of the development-half drop is one site's own Java session cookie (1 659 requests),
+which the stream parser now reads as harmless. The 2 030 more attacks blocked come from the
+three changes together, not measured one by one; path traversal, the set's largest miss
+(58 % on 2026-12-02), is the one the work aimed at, with a generator that never saw the set. The stage-3 target of [ROADMAP.md](ROADMAP.md),
+above 90 %, is 1.75 points away. Not yet taken through the running gateway
+(`scripts/bench_openappsec.sh` needs Linux).
+
+Our own sets (`scripts/eval_gates.sh`, 35 of 35 gates): CRS 930 80.60 to 82.09, all CRS
+attacks 67.53 to 67.56, at paranoia level 1 76.85 to 76.90, CRS 944 (Java) 88.28
+unchanged, CRS negatives unchanged; development XSS 59.70 % to 59.54 % (one Internet
+Explorer data-binding line), file inclusion 81.76 % and traversal 99.93 % unchanged. The
+hold-out lists: 9 809 to 9 826 of 10 173 (file inclusion 84.0 % to 85.5 %, XSS 89.3 % to
+90.2 %, command injection 99.3 % unchanged). Inspection time (`inspect_bench`, the change's
+own alternated runs): a 64 KiB random form body 17.2 to 18.6 ms, an 8 KiB value 592 to
+603 µs.
+
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two
 minutes; on the development half it gives the gateway's count exactly (18 748). It is our
