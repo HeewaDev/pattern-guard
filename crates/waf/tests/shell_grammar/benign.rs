@@ -20,6 +20,9 @@ pub(crate) const BENIGN: &[&str] = &[
     "error: loading failed at https://cdn.example.com/build/static.min.js:1:5127 at f \
      (/_/js/k=app.en_us.x2mf7tq0lkz.es5.o/am=aqa/d=1/m=module_loader,loader_js) at s \
      (https://www.example.com/s/desktop/dispatch.js:31:7)",
+    // random characters (a sensor string) that spell two-letter commands between
+    // punctuation
+    "2;0;k3]p&sh&o4{q~z;ls)sd]w7|e%a~sysc3z&id;pxs]o,>9",
 ];
 
 /// `n` generated look-alikes with a fixed seed, (shape, location, value): sensor strings
