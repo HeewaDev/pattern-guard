@@ -124,6 +124,25 @@ impl Lexicons {
         location: &str,
         value: &str,
     ) -> Vec<(AttackClass, &'static str, f64)> {
+        self.scan_lists(location, value, None)
+    }
+
+    /// [`Lexicons::scan`] with the lists of `class` only.
+    pub(crate) fn scan_class(
+        &self,
+        location: &str,
+        value: &str,
+        class: AttackClass,
+    ) -> Vec<(AttackClass, &'static str, f64)> {
+        self.scan_lists(location, value, Some(class))
+    }
+
+    fn scan_lists(
+        &self,
+        location: &str,
+        value: &str,
+        only: Option<AttackClass>,
+    ) -> Vec<(AttackClass, &'static str, f64)> {
         let is_path = location == "path";
         let bytes = value.as_bytes();
         let mut out = Vec::new();
@@ -133,7 +152,7 @@ impl Lexicons {
                 Scope::Values => !is_path,
                 Scope::Any | Scope::Call => true,
             };
-            if !applies {
+            if !applies || only.is_some_and(|c| c != l.class) {
                 continue;
             }
             if l.name == "restricted_file" {

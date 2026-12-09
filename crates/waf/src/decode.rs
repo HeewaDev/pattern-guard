@@ -143,7 +143,8 @@ pub(crate) fn canonical_path(s: &str) -> Option<String> {
 /// $p)` does, in [`canonical_path`] form, when that leaves more climbing steps than the
 /// path itself has: `....//` and `..././` are written to become `../` there.
 pub(crate) fn stripped_climb(s: &str) -> Option<String> {
-    if !s.contains("..") {
+    // `..` before a separator, as written or once look-alikes are folded
+    if !(s.contains("../") || s.contains("..\\") || (!s.is_ascii() && s.contains(".."))) {
         return None;
     }
     let folded = fold_path_chars(s).unwrap_or_else(|| s.to_string());
@@ -188,9 +189,16 @@ fn fold_path_chars(s: &str) -> Option<String> {
     let run = s
         .match_indices("//")
         .any(|(i, _)| i == 0 || b[i - 1] != b':');
-    let changes = wide || b.iter().any(|&c| c == b'\\' || c == b';') || run || s.contains("./");
+    // a segment's `;` parameters, which a servlet container drops (a `;` in text is none)
+    let params = b.contains(&b';')
+        && s.split('/')
+            .any(|seg| seg.split_once(';').is_some_and(|(_, p)| path_params(p)));
+    let changes = wide || b.contains(&b'\\') || run || params || s.contains("./");
     if !changes {
         return None;
+    }
+    if !wide {
+        return Some(s.replace('\\', "/"));
     }
     Some(
         s.chars()
@@ -208,15 +216,18 @@ fn fold_path_chars(s: &str) -> Option<String> {
     )
 }
 
-/// `/`-separated `p` with each segment's `;` parameters dropped, empty segments (runs of
-/// separators) and `.` segments dropped; a leading `/` is kept. A parameter is a name
-/// and value (`;jsessionid=a1`) or nothing (`..;/`): random text (a bot manager's sensor
-/// string) with a `;` somewhere before a `/` keeps its segment whole.
+/// Whether `params`, what follows a path segment's first `;`, are path parameters: a name
+/// and value (`;jsessionid=a1`) or nothing (`..;/`). Random text (a bot manager's sensor
+/// string) with a `;` somewhere before a `/` is not.
+fn path_params(params: &str) -> bool {
+    params
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'=' | b'_' | b'-' | b'.' | b';'))
+}
+
+/// `/`-separated `p` with each segment's `;` parameters ([`path_params`]) dropped, empty
+/// segments (runs of separators) and `.` segments dropped; a leading `/` is kept.
 fn path_segments(p: &str) -> String {
-    let param = |s: &str| {
-        s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'=' | b'_' | b'-' | b'.' | b';'))
-    };
     let mut out = String::with_capacity(p.len());
     if p.starts_with('/') {
         out.push('/');
@@ -224,7 +235,7 @@ fn path_segments(p: &str) -> String {
     let mut first = true;
     for seg in p.split('/') {
         let seg = match seg.split_once(';') {
-            Some((name, params)) if param(params) => name,
+            Some((name, params)) if path_params(params) => name,
             _ => seg,
         };
         if seg.is_empty() || seg == "." {

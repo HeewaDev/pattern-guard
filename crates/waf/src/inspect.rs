@@ -807,12 +807,10 @@ impl Inspector {
                         }
                     }
                 }
-                for (class, name, w) in self.lexicons.scan(location, form) {
-                    if class == PathTraversal {
-                        add(class, name, w);
-                        if name == "lfi_os_file" && location != "path" && path_value(form) {
-                            add(PathTraversal, "lfi_path_value", 4.0);
-                        }
+                for (class, name, w) in self.lexicons.scan_class(location, form, PathTraversal) {
+                    add(class, name, w);
+                    if name == "lfi_os_file" && location != "path" && path_value(form) {
+                        add(PathTraversal, "lfi_path_value", 4.0);
                     }
                 }
             }
