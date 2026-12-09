@@ -35,7 +35,7 @@ client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► upstrea
   tables, the reputation store (bans, CrowdSec, feeds), a generated clearance key and the
   API inventory are saved periodically and at a graceful shutdown (three files, a fourth
   for `[bola]`'s owned objects while it judges endpoints, each versioned on its own), and
-  loaded at startup (`crates/gateway/src/persistence.rs`).
+  loaded at startup (`crates/gateway/src/persistence/`).
   Rate-limit buckets, the `[bans]` escalation history and operation and login caches still
   start empty.
 

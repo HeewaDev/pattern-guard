@@ -208,7 +208,7 @@ Whichever option is chosen, the result must be checked against `realworld_eval` 
 windows and the cooldowns, each table least recently used first. `Guard::restore` builds a
 fresh state from it outside the lock and swaps it in. The engine does no I/O; the caller
 serialises the `Snapshot` (any serde format) and stores it. The gateway does this in
-`persistence.rs`.
+`persistence/`.
 
 - **Copy without stalling requests.** A table is copied 1 024 entries per hold of the
   state lock, with a 50 µs pause in between (std's `Mutex` isn't fair: without the pause

@@ -11,9 +11,9 @@ learning layers.
 |---|---|
 | `main.rs` | Arguments (`--config`, `--check`), loads the config, calls `run` |
 | `lib.rs` | `build_state` (compiles everything once), `start_background` (tasks), `run` / `run_until`; re-exports `serve` |
-| `server.rs` | `serve`: accept loop, per-IP connection cap (`Slot`), header-read timeout, one task per connection |
+| `server/` | `serve`: accept loop, per-IP connection cap (`Slot`), header-read timeout, one task per connection |
 | `shutdown.rs` | Graceful shutdown: SIGTERM / SIGINT, `Drain` and its `Token`s (stop accepting, finish requests in progress, close the rest at the grace deadline), decision-log flush, last state save |
-| `persistence.rs` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`), of the engine snapshot (`<path>.engine`), of the API inventory (`<path>.inventory`) and, with `[bola]` endpoints, of the owned objects and baselines (`<path>.bola`), each atomic with mode 0600 and versioned on its own |
+| `persistence/` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`), of the engine snapshot (`<path>.engine`), of the API inventory (`<path>.inventory`) and, with `[bola]` endpoints, of the owned objects and baselines (`<path>.bola`), each atomic with mode 0600 and versioned on its own |
 | `admin/mod.rs` | Admin server: `/metrics`, `/healthz`, `/summary`, `/events`, `/inventory`, `/inventory/openapi.json`, `/bans`, `POST /bans/unban`, the UI's files (`admin/ui/`: `index.html`, `app.js`, `app.css`, `favicon.svg`, built in with `include_str!`) |
 | `admin/auth.rs` | `[admin]`: the bearer token (SHA-256, constant-time compare) and the browser checks (cross-site, DNS rebinding) run before every admin route but `/healthz` |
 | `observability/analytics.rs` | Traffic per minute (24 h) and hour (7 days) for the console's `/analytics`: counts, histograms, space-saving top lists; recorded for every request by `proxy/decision_log.rs::record_analytics` |
@@ -103,7 +103,7 @@ main ─► GatewayConfig::load ─► validate
                                       CrowdSec and feed tasks are stopped
 ```
 
-**State files** (`persistence.rs`). `path` is one JSON object: `format` (1),
+**State files** (`persistence/`). `path` is one JSON object: `format` (1),
 `saved_at`, `challenge_secret` (hex, only a generated key and only when challenges
 are enabled or `[deception]` derives its decoys from it), `intel` (every live entry:
 `target`, `action`, `source`, `reason`, `expires` as Unix time) and, with `[deception]`,
@@ -149,7 +149,7 @@ one.
 creates files. Every config error (bad regex, bad CIDR, missing GeoDb for country rules,
 CrowdSec without a key) is found at startup, never at request time.
 
-## Connection layer (`server.rs::serve`)
+## Connection layer (`server::serve`)
 
 - **Per-IP connection cap** (`limits.max_connections_per_ip`, default 256) on the *peer*
   address. Trusted proxies are exempt, because every client arrives through them. The count is held by
@@ -243,7 +243,7 @@ watched-only one as detect mode does. Every enforcement gate is `Compiled::enfor
 **Detect mode** computes everything, logs `would-mitigate`, and forwards every request that
 reaches the fuse. Not every request does: the answers of steps 3–4 (the verify path, 413,
 408, 503, 400, the in-flight 429), a WebSocket upgrade over `max_tunnels` (503) and the
-connection caps in `server.rs` don't look at the mode.
+connection caps in `server/` don't look at the mode.
 Side effects that remain in detect mode: trap hits and decoy touches (not the logged ones a
 browser made) still create ban entries and marks through `bans.ban_now`, which also ignores
 `[bans] enabled` (they appear in `/bans` and as `reputation` reasons, but are not enforced);
@@ -367,7 +367,7 @@ with SHA-256, keeping 64 bits. Caches hold at most 200 000 entries, and 256 acco
 - `compiled: RwLock<Arc<Compiled>>`: everything built from the config (the `GatewayConfig`
   itself, rules, rate-limit and operation definitions, the ban and trap policy, protocol,
   access lists, geo database and policy, security headers, leak signatures, upstream, the
-  `Challenger`). `server.rs` takes a snapshot when a request head arrives
+  `Challenger`). `server/` takes a snapshot when a request head arrives
   (`State::compiled()`: a read lock and an `Arc` clone) for the admission check and the
   body-read limits. Once the body is in, `proxy::handle` takes the current snapshot and keeps
   it for the decision, the forward and the log, so these never see two configs, and a slow

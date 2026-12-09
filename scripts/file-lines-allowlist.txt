@@ -18,7 +18,6 @@
 1464 crates/gateway/src/observability/discovery.rs
 1799 crates/gateway/src/observability/inventory.rs
 689 crates/gateway/src/observability/metrics.rs
-1411 crates/gateway/src/persistence.rs
 786 crates/gateway/src/policy/bola/learn.rs
 836 crates/gateway/src/policy/bola/mod.rs
 562 crates/gateway/src/policy/bola/persist.rs
@@ -34,7 +33,6 @@
 1062 crates/gateway/src/proxy/mod.rs
 1020 crates/gateway/src/proxy/verdict.rs
 639 crates/gateway/src/reload.rs
-1155 crates/gateway/src/server.rs
 7410 crates/gateway/tests/e2e.rs
 888 crates/gateway/tests/limits.rs
 704 crates/waf/src/decode.rs
