@@ -67,6 +67,22 @@ pub(super) fn traversal() -> Vec<Indicator> {
             7.0,
             r"[\w-]\.[a-z0-9]{1,8}:\w*:\$data(?-u:\b)|:\$index_allocation(?-u:\b)",
         ),
+        // a whole value that is a `file:` URL (`file:///etc/vexqor.conf`,
+        // `file:///c:/windows/x.ini`, `file://host/share/x`): a file of the server's own
+        // disk or share for whatever opens the URL, whichever file it names. No form,
+        // link or client sends one; text that mentions one has words before it.
+        i(PathTraversal, "file_url_value", 7.0, r"^\s*file:/"),
+        // a whole value that is a Windows path through a drive's administrative share
+        // (`\\localhost\c$\…`, `//127.0.0.1/admin$/…`) or a device path (`\\?\c:\…`,
+        // `\\.\pipe\…`): the server's own drive or devices, past the application's
+        // directory. A file server's ordinary share (`\\fileserver\docs\a.pdf`) is no
+        // drive's root.
+        i(
+            PathTraversal,
+            "unc_drive_path",
+            7.0,
+            r"^\s*((\\\\|//)[^\\/\s]+[\\/]([a-z]|admin|ipc)\$([\\/]|$)|\\\\[?.]\\)",
+        ),
         i(
             PathTraversal,
             "sensitive_file",
