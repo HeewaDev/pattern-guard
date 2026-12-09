@@ -33,15 +33,15 @@ pub use verdict::{
     Action, Decided, Layer, LayerSet, Respond, Signal, Unsure, Verdict, watched_note,
 };
 
-use crate::config::{ClientKind, CrawlerAction, SpecEnforce};
+use crate::config::{ClientKind, CrawlerAction};
 use crate::policy::verified_bots::Claim;
 use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
-use pipeline::gatekeeper;
+use pipeline::{api, gatekeeper};
 use responses::{respond, wants_html};
 
-use crate::config::{BolaAction, Mode, RuleAction};
+use crate::config::{Mode, RuleAction};
 use crate::hardening::exploit::{Seen, Watch};
 use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
@@ -98,10 +98,7 @@ pub async fn handle(
     }
     // ---- verified identity: only a token that checks out names a user ----
     let now = crate::util::now_secs();
-    let user = c.identity.as_ref().and_then(|i| {
-        let counts = &state.runtime.metrics.identity_tokens;
-        i.user(&ctx.parts.headers, now, counts)
-    });
+    let user = api::user(&state, &c, &ctx, now);
     let limit = c
         .rate_limits
         .check(&state.learned.rate_buckets, ctx.ip, &ctx.parts);
@@ -110,23 +107,7 @@ pub async fn handle(
         c.operations
             .check(&state.learned.operations, ctx.ip, &ctx.parts, &ctx.body);
     // BOLA: a verified user on an object endpoint (settled with the response below)
-    // with the route's data label: personal data makes its thresholds stricter
-    let label = || {
-        (state.learned.inventory).sensitivity_of(
-            ctx.parts.method.as_str(),
-            ctx.parts.uri.path(),
-            c.api_spec.as_deref(),
-        )
-    };
-    let (bola_hit, mut bola_ticket) = (c.bola).check_labelled(
-        &state.learned.bola,
-        &state.runtime.metrics,
-        user,
-        &ctx.parts,
-        &ctx.body,
-        now,
-        &label,
-    );
+    let (bola_hit, mut bola_ticket) = api::bola(&state, &c, &ctx, user, now);
     let violation = c.protocol.check(&ctx.parts);
     let (trap, trap_logged) = gatekeeper::trap(&state, &c, &ctx);
     // Payload inspection (the WAF, the decoy key and field) is off for exempted paths
@@ -353,52 +334,8 @@ pub async fn handle(
     } else if let Some(name) = verified_crawler {
         verdict.note(format!("verified crawler {name}"));
     }
-    // `[api] enforce`: what the OpenAPI spec doesn't allow, under `enforce_paths`
-    let acfg = &c.cfg.api;
-    if let (Some(spec), true) = (c.api_spec.as_deref(), acfg.enforce != SpecEnforce::Off) {
-        let view = crate::policy::path::PathView::new(ctx.parts.uri.path());
-        if acfg.enforce_paths.iter().any(|p| view.protects_prefix(p)) {
-            let params = if acfg.enforce_params {
-                crate::observability::discovery::request_params(
-                    &ctx.parts,
-                    &ctx.body,
-                    c.cfg.waf.inspect_body_bytes,
-                )
-            } else {
-                Vec::new()
-            };
-            let (method, path) = (ctx.parts.method.as_str(), ctx.parts.uri.path());
-            if let Some(v) =
-                crate::policy::api_schema::check(spec, method, path, &params, acfg.enforce_params)
-            {
-                let m = &state.runtime.metrics;
-                match v {
-                    crate::policy::api_schema::Violation::Undocumented => &m.api_undocumented,
-                    crate::policy::api_schema::Violation::Undeclared(_) => &m.api_undeclared,
-                }
-                .fetch_add(1, Relaxed);
-                let why = v.reason(method, path);
-                if acfg.enforce == SpecEnforce::Block {
-                    verdict.raise(Signal::new(Action::Block, Layer::Api, why.clone()).respond(
-                        verdict::Respond::Status {
-                            status: StatusCode::BAD_REQUEST,
-                            reason: why,
-                        },
-                    ));
-                } else {
-                    verdict.note(why);
-                }
-            }
-        }
-    }
-    if let Some(hit) = &bola_hit {
-        let a = match hit.action {
-            BolaAction::Block => Action::Block,
-            BolaAction::Challenge => Action::Challenge,
-            BolaAction::Log => Action::Allow,
-        };
-        verdict.raise(Signal::new(a, Layer::Bola, hit.reason()));
-    }
+    api::raise_schema(&mut verdict, &state, &c, &ctx);
+    api::raise_bola(&mut verdict, bola_hit.as_ref());
     // `[sessions]`: what this request shows of an attack's stages; a session that went
     // through `block_after` of them in order is decided here (blocking this request)
     let session_block =
