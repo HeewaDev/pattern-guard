@@ -18,13 +18,13 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
-use pattern_guard::{Decision, Event};
+use pattern_guard::Decision;
 
 pub use client_ip::client_ip;
 pub use responses::full;
@@ -32,13 +32,13 @@ pub use verdict::{
     Action, Decided, Layer, LayerSet, Respond, Signal, Unsure, Verdict, watched_note,
 };
 
-use crate::config::{ClientKind, CrawlerAction};
+use crate::config::CrawlerAction;
 use crate::policy::verified_bots::Claim;
 use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
 use payload::WafFindings;
-use pipeline::{api, gatekeeper, waf};
+use pipeline::{api, behaviour, gatekeeper, waf};
 use responses::{respond, wants_html};
 
 use crate::config::{Mode, RuleAction};
@@ -116,41 +116,7 @@ pub async fn handle(
     let decoy = gatekeeper::decoy(&state, &c, &ctx, payload);
 
     // ---- behavioural ML (always recorded, even if another layer blocks) ----
-    let actor = match user {
-        Some(u) if c.identity.as_ref().is_some_and(|i| i.engine_actor) => {
-            format!("user:{}", u.id())
-        }
-        _ => format!("ip:{}", ctx.ip),
-    };
-    let mut event = Event::new(
-        actor,
-        ctx.parts.method.as_str(),
-        ctx.path_q.clone(),
-        SystemTime::now(),
-    )
-    .with_ip(ctx.ip);
-    // `[clients]`: what calls this route. The engine doesn't count a first write on a
-    // route other servers call, and its unsure verdict is eased by the same kind below.
-    let client_kind = c.clients.kind(&ctx.parts.method, ctx.parts.uri.path());
-    if client_kind == ClientKind::Server {
-        event = event.server_to_server();
-    }
-    if let Some(ua) = header_str(&ctx.parts.headers, "user-agent") {
-        event = event.with_user_agent(ua);
-    }
-    if let Some(fp) = c
-        .cfg
-        .client_ip
-        .fingerprint_header
-        .as_deref()
-        .and_then(|h| header_str(&ctx.parts.headers, h))
-    {
-        event = event.with_fingerprint(fp);
-    } else if let Some(f) = ctx.parts.extensions.get::<crate::tls::Fingerprint>() {
-        // `[tls]`: the connection's JA4
-        event = event.with_fingerprint(f.0.to_string());
-    }
-    let assessment = state.learned.guard.assess(&event);
+    let (event, client_kind, assessment) = behaviour::assess(&state, &c, &ctx, user);
 
     // ---- WAF (and near-duplicates of payloads this client had blocked) ----
     let (near, seen, found) = waf::inspect(&state, &c, &ctx, payload);
@@ -223,12 +189,6 @@ pub async fn handle(
     }
     let waf_block = waf::raise(&mut verdict, &c, &findings);
     let (had_blocks, near_hit) = waf::raise_near_duplicate(&mut verdict, &state, &c, near, ctx.ip);
-    let ml = match assessment.decision {
-        Decision::Block => Action::Block,
-        Decision::Challenge => Action::Challenge,
-        Decision::Delay(_) => Action::Delay,
-        Decision::Allow | Decision::Warn => Action::Allow,
-    };
     // `[verified_bots]`: a crawler from its published ranges isn't challenged for
     // behaving like one; a client that only claims to be one is
     let crawler = (c.verified_bots.as_ref()).map(|vb| {
@@ -260,25 +220,7 @@ pub async fn handle(
         }
         _ => None,
     };
-    if ml > Action::Allow {
-        let why: Vec<String> = assessment.reasons.iter().map(|r| r.to_string()).collect();
-        match verified_crawler {
-            Some(name) => verdict.note(format!(
-                "verified crawler {name}: behavioural {} skipped (ml:{})",
-                ml.as_str(),
-                why.join(",")
-            )),
-            // an unsure engine (`Challenge`) gets what the route's clients can answer
-            None => verdict.raise_behaviour(
-                ml,
-                format!("ml:{}", why.join(",")),
-                || client_kind,
-                c.cfg.challenge.enabled,
-            ),
-        }
-    } else if let Some(name) = verified_crawler {
-        verdict.note(format!("verified crawler {name}"));
-    }
+    behaviour::raise(&mut verdict, &c, &assessment, client_kind, verified_crawler);
     api::raise_schema(&mut verdict, &state, &c, &ctx);
     api::raise_bola(&mut verdict, bola_hit.as_ref());
     // `[sessions]`: what this request shows of an attack's stages; a session that went
