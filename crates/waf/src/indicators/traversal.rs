@@ -1,7 +1,8 @@
 //! Path traversal: climbing out of a directory, NTFS streams.
 
 use super::AttackClass::*;
-use super::{Indicator, i};
+use super::{Indicator, built, i};
+use crate::decode::ROOT_DIRS;
 
 pub(super) fn traversal() -> Vec<Indicator> {
     vec![
@@ -23,16 +24,23 @@ pub(super) fn traversal() -> Vec<Indicator> {
             r"(\.\.[/\\]+(\.[/\\]+)*){4,}",
         ),
         // a climb that ends at a top directory of a file system's root (`../../etc/`,
-        // `..\..\inetpub\`): it has left the application for the system, whatever file
-        // it then names. A relative link climbs to the application's own directories
-        // (`../img/`, `../../assets/`); directories that apps also have (`home`, `lib`,
-        // `bin`, `tmp`, `dev`) are left out, and `users` counts only after `\` (a Windows
-        // path, never a link). Two levels with this block, one doesn't.
-        i(
+        // `..\..\inetpub\`, `decode::ROOT_DIRS`): it has left the application for the
+        // system, whatever file it then names. A relative link climbs to the application's
+        // own directories (`../img/`, `../../assets/`); directories that apps also have
+        // (`home`, `lib`, `bin`, `tmp`, `dev`) are left out, and `users` counts only after
+        // `\` (a Windows path, never a link). Two levels with this block, one doesn't.
+        built(
             PathTraversal,
             "climb_to_root_dir",
             2.0,
-            r"\.\.[/\\]+(\.[/\\]+)*(etc|proc|sys|boot|root|var|usr|opt|srv|mnt|windows|winnt|inetpub|programdata|program files( \(x86\))?|progra~\d|documents and settings)([/\\]|$)|\.\.\\+(\.\\+)*users\\",
+            format!(
+                r"\.\.[/\\]+(\.[/\\]+)*({})([/\\]|$)|\.\.\\+(\.\\+)*users\\",
+                ROOT_DIRS
+                    .iter()
+                    .map(|d| regex::escape(d))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ),
         ),
         // a climb that ends at a hidden file or directory (`../../.vexrc`,
         // `../../.app/credentials`): a user's or a tool's settings and secrets, which no

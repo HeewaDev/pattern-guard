@@ -31,7 +31,7 @@ mod values;
 
 use climb::{Climb, climbs};
 use harness::{BLOCK, LOCS, Loc, pct, score, table};
-use values::{ABS_ENCS, ABSOLUTE, BENIGN, BENIGN_VALUES};
+use values::{ABS_ENCS, ABSOLUTE, BENIGN, BENIGN_VALUES, FROM_ROOT};
 
 #[test]
 fn traversal_grammar() {
@@ -181,6 +181,33 @@ fn traversal_grammar() {
         "{abs_caught}/{} absolute paths blocked",
         abs_rows.len()
     );
+}
+
+/// Paths from a top directory of the file system's root without the separator before it
+/// (`etc/shadow`, `proc\self\environ`), every one in every encoding, as a query parameter
+/// and a form field: an application that prepends `/` or runs in `/` opens them. (In the
+/// URL path they are a page's path.)
+#[test]
+fn paths_from_a_root_directory() {
+    let w = Inspector::new();
+    let mut misses = Vec::new();
+    let mut n = 0;
+    for p in FROM_ROOT {
+        for enc in ABS_ENCS {
+            for loc in [Loc::Query, Loc::Form] {
+                let v = enc.all(p);
+                n += 1;
+                if score(&w, loc, &v) < BLOCK {
+                    misses.push(format!("{loc:?} {v}"));
+                }
+            }
+        }
+    }
+    println!(
+        "paths from a root directory: {}/{n} blocked",
+        n - misses.len()
+    );
+    assert!(misses.is_empty(), "{misses:#?}");
 }
 
 /// Floors of the sample's catch rates: climbs that must block, the weakest value of any

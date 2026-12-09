@@ -17,7 +17,7 @@ mod tests;
 pub(crate) use encodings::{base64_variants, utf7_decode};
 pub(crate) use escapes::percent_decode;
 pub(crate) use lookalikes::{fold_html_lookalikes, fold_path_lookalikes};
-pub(crate) use path::{canonical_path, stripped_climb};
+pub(crate) use path::{ROOT_DIRS, canonical_path, from_root_dir, stripped_climb};
 
 /// URL / `%u` / HTML-entity / JS-escape decoding (repeated), keeping case and whitespace.
 pub(crate) fn decode_keep_case(raw: &str, form: bool) -> String {

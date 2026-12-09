@@ -1,7 +1,10 @@
 //! A value that is one file path, and what a NUL byte in a value cuts short.
 
+use crate::decode::from_root_dir;
+
 /// A value that is one file path and nothing else: no whitespace, starting like an
-/// absolute, home, relative or drive path, or a `file:` URL.
+/// absolute, home, relative or drive path, a `file:` URL, or a top directory of the file
+/// system's root without the `/` before it (`etc/shadow`, `proc\self\environ`).
 pub(in crate::inspect) fn path_value(v: &str) -> bool {
     let v = v.trim();
     let b = v.as_bytes();
@@ -14,7 +17,8 @@ pub(in crate::inspect) fn path_value(v: &str) -> bool {
             || v.starts_with("../")
             || v.starts_with('.')
             || v.starts_with("file:")
-            || (b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')))
+            || (b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+            || from_root_dir(v))
 }
 
 /// Whether the first NUL in `v` (decoded) ends what reads as a file name or path: the part

@@ -1,6 +1,41 @@
 //! A value read as a file API reads a path, and the climb a filter that strips `../`
 //! leaves.
 
+/// Top directories of a file system's root that applications don't have themselves:
+/// Unix (`etc`, `proc`...) and a Windows drive's (`windows`, `inetpub`...). A climb that
+/// ends at one, or a path that starts at one, has left the application for the system.
+/// Directories that applications also have (`home`, `lib`, `bin`, `tmp`, `dev`, `users`)
+/// are not among them.
+pub(crate) const ROOT_DIRS: &[&str] = &[
+    "etc",
+    "proc",
+    "sys",
+    "boot",
+    "root",
+    "var",
+    "usr",
+    "opt",
+    "srv",
+    "mnt",
+    "windows",
+    "winnt",
+    "inetpub",
+    "programdata",
+    "program files",
+    "program files (x86)",
+    "progra~1",
+    "progra~2",
+    "documents and settings",
+];
+
+/// Whether `v` (decoded, lowercased) is a relative path whose first directory is one of
+/// [`ROOT_DIRS`] (`etc/shadow`, `proc\self\environ`): a path from the file system's root
+/// without its leading `/`, which an application that prepends `/` or runs in `/` opens.
+pub(crate) fn from_root_dir(v: &str) -> bool {
+    v.split_once(['/', '\\'])
+        .is_some_and(|(first, rest)| !rest.is_empty() && ROOT_DIRS.contains(&first))
+}
+
 /// `s` (decoded, lowercased) as a file API reads it as a path, for the traversal
 /// indicators and the OS-file list: full-width ASCII (`ｅｔｃ`, NFKC and Windows best-fit
 /// mapping fold it) and look-alike dots and slashes folded, `\` read as `/` (Windows, and

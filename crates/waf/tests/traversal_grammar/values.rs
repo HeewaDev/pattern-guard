@@ -96,6 +96,24 @@ pub(crate) const ABSOLUTE: &[&str] = &[
     "/var/www/.env",
 ];
 
+/// Paths from a top directory of the root without the separator before it.
+pub(crate) const FROM_ROOT: &[&str] = &[
+    "etc/passwd",
+    "etc/shadow",
+    "etc\\passwd",
+    "etc/nginx/nginx.conf",
+    "etc/mysql/my.cnf",
+    "proc/self/environ",
+    "proc/self/cmdline",
+    "var/log/apache2/access.log",
+    "usr/local/etc/php.ini",
+    "boot/grub/grub.cfg",
+    "root/.bash_history",
+    "windows/win.ini",
+    "windows\\system32\\drivers\\etc\\hosts",
+    "inetpub\\wwwroot\\web.config",
+];
+
 pub(crate) const ABS_ENCS: [Enc; 6] = [
     Enc::Plain,
     Enc::Pct,
