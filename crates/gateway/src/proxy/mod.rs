@@ -8,6 +8,7 @@ mod ctx;
 mod decision_log;
 mod forward;
 pub mod payload;
+mod pipeline;
 pub(crate) mod responses;
 mod tunnel;
 mod verdict;
@@ -37,14 +38,14 @@ use crate::policy::verified_bots::Claim;
 use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
+use pipeline::gatekeeper;
 use responses::{respond, wants_html};
 
-use crate::config::{BolaAction, LimitAction, Mode, OperationAction, RuleAction};
+use crate::config::{BolaAction, Mode, RuleAction};
 use crate::hardening::exploit::{Seen, Watch};
 use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
 use crate::observability::discovery;
-use crate::policy::browser::made_for_a_page;
 use crate::policy::sessions::{Evidence, Stage, recon_path};
 use crate::state::{Compiled, State};
 use crate::util::header_str;
@@ -127,40 +128,11 @@ pub async fn handle(
         &label,
     );
     let violation = c.protocol.check(&ctx.parts);
-    let trap = c.bans.trap(ctx.parts.uri.path()).map(str::to_string);
-    // A browser fetching a trap path for a page (`<img src=/wp-login.php>` in a comment)
-    // or a previewer fetching a posted link may do so for someone else: logged, not
-    // banned (as for decoys).
-    let trap_logged = trap.as_ref().and_then(|_| made_for_a_page(&ctx.parts));
-    if let (Some(t), None) = (&trap, trap_logged) {
-        c.bans.ban_now(
-            &state.learned.offenders,
-            ctx.ip,
-            &state.learned.intel,
-            format!("honeypot trap {t}"),
-        );
-    }
+    let (trap, trap_logged) = gatekeeper::trap(&state, &c, &ctx);
     // Payload inspection (the WAF, the decoy key and field) is off for exempted paths
     // and `skip_waf` rules.
     let payload = payload::inspected(&c, ctx.parts.uri.path(), rule.skip_waf);
-    // `[deception]`: touching a decoy is a trap hit (banned at once, also in detect mode),
-    // unless a browser did it for a page (logged only); an earlier touch marks the
-    // account, subnet and fingerprint
-    let decoy = crate::policy::deception::check(
-        &c,
-        &state.learned,
-        ctx.ip,
-        peer.ip(),
-        &ctx.parts,
-        &ctx.body,
-        payload,
-    );
-    if let Some(k) = decoy.touch {
-        state.runtime.metrics.inc_decoy_touch(k.as_str(), "banned");
-    }
-    if let Some((k, _)) = decoy.logged {
-        state.runtime.metrics.inc_decoy_touch(k.as_str(), "logged");
-    }
+    let decoy = gatekeeper::decoy(&state, &c, &ctx, payload);
 
     // ---- behavioural ML (always recorded, even if another layer blocks) ----
     let actor = match user {
@@ -255,109 +227,14 @@ pub async fn handle(
     if denied {
         verdict.raise(Signal::new(Action::Block, Layer::DenyList, "deny_list"));
     }
-    if let Some(v) = &violation {
-        verdict.raise(
-            Signal::new(
-                Action::Block,
-                Layer::Protocol,
-                format!("protocol:{}", v.reason),
-            )
-            .respond(Respond::Status {
-                status: v.status,
-                reason: v.reason.clone(),
-            }),
-        );
-    }
-    match (&trap, trap_logged) {
-        (Some(t), None) => {
-            verdict.raise(Signal::new(Action::Block, Layer::Trap, format!("trap:{t}")));
-        }
-        (Some(t), Some(why)) => {
-            let reason = format!("trap-log:{t} ({why})");
-            verdict.raise(Signal::new(Action::Allow, Layer::Trap, reason));
-        }
-        (None, _) => {}
-    }
-    if let Some(k) = decoy.touch {
-        let reason = format!("trap:decoy:{}", k.as_str());
-        verdict.raise(Signal::new(Action::Block, Layer::Trap, reason));
-    }
-    if let Some((k, why)) = decoy.logged {
-        let reason = format!("trap-log:decoy:{} ({why})", k.as_str());
-        verdict.raise(Signal::new(Action::Allow, Layer::Trap, reason));
-    }
-    if let Some((a, name)) = &rule.terminal {
-        let a = match a {
-            RuleAction::Block => Action::Block,
-            RuleAction::Challenge => Action::Challenge,
-            _ => Action::Delay,
-        };
-        verdict.raise(Signal::new(a, Layer::Rule, format!("rule:{name}")));
-    }
-    let geo = match c.geo_policy.verdict(country) {
-        Some(crate::geo::GeoVerdict::Block) => Some(Action::Block),
-        Some(crate::geo::GeoVerdict::Challenge) => Some(Action::Challenge),
-        None => None,
-    };
-    if let Some(a) = geo {
-        verdict.raise(Signal::new(
-            a,
-            Layer::Geo,
-            format!("geo:{}", country.unwrap_or("?")),
-        ));
-    }
-    if let Some(hit) = &limit {
-        let a = match hit.action {
-            LimitAction::Block => Action::Block,
-            LimitAction::Challenge => Action::Challenge,
-            LimitAction::Delay => Action::Delay,
-        };
-        verdict.raise(
-            Signal::new(a, Layer::RateLimit, format!("rate_limit:{}", hit.name)).respond(
-                Respond::TooManyRequests {
-                    retry_after: hit.retry_after,
-                },
-            ),
-        );
-    }
-    if let Some(hit) = &op_hit {
-        let a = match hit.action {
-            OperationAction::Block => Action::Block,
-            OperationAction::Challenge => Action::Challenge,
-            OperationAction::Delay => Action::Delay,
-            OperationAction::Log => Action::Allow,
-        };
-        let account = hit
-            .account
-            .as_deref()
-            .map(|a| format!(" account={a}"))
-            .unwrap_or_default();
-        let respond = if hit.status == 429 {
-            Respond::TooManyRequests {
-                retry_after: hit.retry_after.unwrap_or(1),
-            }
-        } else {
-            Respond::Status {
-                status: StatusCode::from_u16(hit.status).unwrap_or(StatusCode::FORBIDDEN),
-                reason: hit.kind.to_string(),
-            }
-        };
-        verdict.raise(
-            Signal::new(
-                a,
-                Layer::Operation,
-                format!("operation:{}:{}{account}", hit.name, hit.kind),
-            )
-            .respond(respond),
-        );
-    }
-    for name in &rule.logged {
-        verdict.raise(Signal::new(
-            Action::Allow,
-            Layer::Rule,
-            format!("rule-log:{name}"),
-        ));
-    }
+    gatekeeper::raise_protocol(&mut verdict, violation.as_ref());
+    gatekeeper::raise_trap(&mut verdict, trap.as_deref(), trap_logged);
+    gatekeeper::raise_decoy(&mut verdict, &decoy);
+    gatekeeper::raise_rule(&mut verdict, &rule);
+    gatekeeper::raise_geo(&mut verdict, &c, country);
+    gatekeeper::raise_rate_limit(&mut verdict, limit.as_ref());
+    gatekeeper::raise_operation(&mut verdict, op_hit.as_ref());
+    gatekeeper::raise_rule_logged(&mut verdict, &rule);
     if any_contains(&c.challenge_list, ctx.ip) {
         verdict.raise(Signal::new(
             Action::Challenge,
