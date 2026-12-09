@@ -23,7 +23,11 @@ learning layers.
 | `state.rs` | `State { compiled, learned, runtime }`: the config snapshot (`Compiled`, swapped as a whole), what is learned from traffic (`Learned`) and process plumbing (`Runtime`). See [Shared state](#shared-state-and-concurrency) |
 | `config/` | `GatewayConfig` and every section (serde, `deny_unknown_fields`), defaults, `validate()` |
 | `reload/` | Hot reload: `reload`, `reload_from_path`, `watch_sighup` (Unix), `RESTART_ONLY` |
-| `proxy/mod.rs` | `handle`: the request pipeline and enforcement |
+| `proxy/mod.rs` | `handle`: glue only: read the request, the shortcuts (verify path, allow list, `allow` rules), decide, enforce or forward, settle |
+| `proxy/ctx.rs` | `RequestCtx`: the request id, client address, parts and body, read once |
+| `proxy/pipeline/` | `decide()`: every layer's evidence, then one `raise` per layer in tie-break order (the pipeline as data), into a `Ruling` and its `Tickets`; one file per group of layers (`gatekeeper`, `api`, `waf`, `behaviour`, `intel`, `lists`, `sessions`) |
+| `proxy/enforce.rs` | What each action does to the answer, detect mode and `detect_layers` |
+| `proxy/settle.rs` | After the answer: tickets, `observe_response`, sessions, the inventory and the decision log |
 | `proxy/verdict/` | Fusion: `Action`, `Layer` (the logged layer names), `Signal`, `Respond`, `Verdict` |
 | `proxy/blocking/` | `[block_response]`: how an enforced block is answered (`standard`, `uniform`, `tarpit` with its capped `Drip` body, `fake_success`, `shadow` via `forward_to` the sandbox: capped, its whole answer read within `shadow_timeout_secs` and made uncacheable, credentials stripped, login and operation routes answered `fake_success`) |
 | `proxy/client_ip.rs` | Real client IP behind trusted proxies |
@@ -34,10 +38,10 @@ learning layers.
 | `policy/path.rs` | `PathView`: raw and canonical path; protections match either, exemptions need both |
 | `state.rs::upstream_client`, `tls::client_config` | The upstream's client: `hyper-rustls` over the system's CAs and `upstream_ca_file`, HTTP/1.1 (HTTP/2 offered with `upstream_http2`); plain `http://` through the same connector |
 | `identity/jwks.rs`, `identity/fetch.rs` | `[identity] jwks_url`: the refresh task and the keys it holds (`RemoteKeys`, in the runtime so reloads keep them; `Identity::with_remote`); a small HTTPS GET with the system's CAs |
-| `policy/api_schema.rs` | `[api] enforce`: a request against the spec's operation (`ApiSpec::find`, `Operation::declares`) and the request's parameters (`discovery::request_params`); raised in `proxy::handle` as layer `api` (400) or noted |
-| `policy/verified_bots.rs` | `[verified_bots]`: providers (built-in and custom), the published ranges (`Ranges`, in the runtime) and their refresh task, `check` (verified / fake / unknown) used in `proxy::handle` before the behavioural signal |
+| `policy/api_schema.rs` | `[api] enforce`: a request against the spec's operation (`ApiSpec::find`, `Operation::declares`) and the request's parameters (`discovery::request_params`); raised in `proxy/pipeline/api.rs` as layer `api` (400) or noted |
+| `policy/verified_bots.rs` | `[verified_bots]`: providers (built-in and custom), the published ranges (`Ranges`, in the runtime) and their refresh task, `check` (verified / fake / unknown) used in `proxy/pipeline/intel.rs` before the behavioural signal |
 | `fetch.rs` | The small HTTP(S) GET (system CAs, no redirects, size cap, deadline) for `jwks_url` and the crawler lists |
-| `policy/waf_exclusions.rs` | `[[waf.exclusions]]` and `exclusion_packages` (`data/waf-exclusions/*.toml`, built in): compiled rules, `applicable(method, path)` for the WAF call in `proxy::handle` |
+| `policy/waf_exclusions.rs` | `[[waf.exclusions]]` and `exclusion_packages` (`data/waf-exclusions/*.toml`, built in): compiled rules, `applicable(method, path)` for the WAF call in `proxy/payload.rs` |
 | `policy/rules.rs` | `[[rules]]`: ordered custom rules (allow / block / challenge / delay / log / skip_waf) |
 | `policy/clients.rs` | `[clients]`: the client kind of each route (`browser`, `app`, `server`; `ClientKinds::kind`), asked only when the engine challenges; app and server entries are exemptions (both path views), browser entries protections |
 | `policy/rate_limit.rs` | `[[rate_limits]]`: `Limits` (definitions) and `Buckets` (token buckets per IP, IP + route, or header value) |
@@ -159,7 +163,7 @@ CrowdSec without a key) is found at startup, never at request time.
   slowloris. Keep-alive is on.
 - Accept errors are logged and retried after 50 ms. The loop never exits on its own.
 
-## The request pipeline (`proxy/mod.rs::handle`)
+## The request pipeline (`proxy::handle`, `pipeline::decide`)
 
 The stages below are in code order.
 
@@ -180,7 +184,7 @@ The stages below are in code order.
 | 13 | Account | Metrics (`requests`, per-action counters, `blocked_by{layer}`, `would_mitigate`; an unsure engine forwarded on an app or server route counts as `warn`). A Block or Challenge (in either mode) keeps the request's `[bola]` window out of the endpoint's baseline (`bola_ticket.refused`). An enforced Block not caused by `reputation`, `trap`, `bola`, `session`, `crawler` or `api` (`Layer::counts_towards_bans`), nor by the WAF for `inspection_limit` alone, counts towards an escalating ban (`bans.record_block`); one that isn't enforced (detect mode, a layer in `detect_layers`) counts apart towards the ban it would make (`bans.would_ban`, noted `would ban for <n>s`) |
 | 14 | Enforce | Prevent mode only. See [Enforcement](#enforcement) |
 | 15 | Forward | `forward` (see [Forwarding](#forwarding-proxyforward)) |
-| 16 | Settle | `op_ticket.complete(status)`, `bola_ticket.settle(status, response)` (counts 403 / 404, records sharers, learns ids from the `Location` of a 201 and wraps a 2xx JSON body to read its ids as it streams, unless the request was for someone else's object or flagged), `guard.observe_response(status)`, `discovery::record` (inventory; the spec match outside the lock; confirmation, parameters and shadow / change alert lines only from evidence: a clean request that isn't a probe, answered 2xx / 304), decision log. The allow list and `allow` rules forward at step 2 and only mark a documented operation as used (`record_trusted`) |
+| 16 | Settle (`settle.rs`) | `tickets.op.complete(status)`, `tickets.bola.settle(status, response)` (counts 403 / 404, records sharers, learns ids from the `Location` of a 201 and wraps a 2xx JSON body to read its ids as it streams, unless the request was for someone else's object or flagged), `guard.observe_response(status)`, `discovery::record` (inventory; the spec match outside the lock; confirmation, parameters and shadow / change alert lines only from evidence: a clean request that isn't a probe, answered 2xx / 304), decision log. The allow list and `allow` rules forward at step 2 and only mark a documented operation as used (`record_trusted`) |
 
 A request is logged when it was mitigated or would have been, had WAF findings, matched a
 `log` rule, touched a decoy or a trap, raised a `[bola]` signal, leaked data, was forwarded

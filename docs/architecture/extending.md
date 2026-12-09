@@ -74,17 +74,17 @@ Take `policy/rate_limit.rs` or `policy/protocol.rs` as the template.
    **`Compiled::compile`** with `Xyz::compile(&cfg.xyz)?`. State the layer learns from traffic
    (buckets, counters) is a separate type in `Learned`, keyed by the definition's name
    (`policy::definition_ids`), so it survives a reload.
-4. **Pipeline** (`proxy/mod.rs::handle`):
-   - Compute the hit with the other gatekeeper checks (after the allow list and rules, before the fuse).
+4. **Pipeline** (`proxy/pipeline/`, `decide`):
+   - Compute the hit with the other gatekeeper checks in `decide`'s evidence part (after the allow list and rules), in the file of its group (`gatekeeper.rs` for most).
    - Add a `Layer::Xyz` variant in `proxy/verdict/` (and to `Layer::ALL` and `as_str`;
      the contract test lists every name).
-   - `verdict.raise(Signal::new(action, Layer::Xyz, format!("xyz:{name}")))`. **The position
-     of this call is the tie-break order** (see [gateway.md](gateway.md#fusion)). Put it where
+   - A `raise_xyz` in that file doing `verdict.raise(Signal::new(action, Layer::Xyz, format!("xyz:{name}")))`,
+     called from `decide`'s list of raises. **Its position in that list is the tie-break order** (see [gateway.md](gateway.md#fusion)). Put it where
      its attribution should win against equally severe layers.
    - If an enforced Block needs a status other than the 403 block page, attach it to the signal:
      `.respond(Respond::TooManyRequests { retry_after })` or `.respond(Respond::Status { status, reason })`.
    - If the layer needs the upstream's answer (like `[[operations]]`), return a ticket and
-     settle it next to `op_ticket.complete(status)`.
+     settle it in `proxy/settle.rs` next to `tickets.op.complete(status)`.
 5. **The new layer name `xyz` is a public value.** It shows up in `pattern_guard.layer`,
    `blocked_by{layer}` and the console. Document it in `docs/gateway/decisions.md` (decisions) and
    `docs/OPERATIONS.md` (log queries).
