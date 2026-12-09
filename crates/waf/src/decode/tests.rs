@@ -133,3 +133,25 @@ fn decoding() {
     assert_eq!(decode("100%", false), "100%");
     assert_eq!(decode("%zz%4", false), "%zz%4");
 }
+
+#[test]
+fn iis_reads_any_letter_as_a_hex_digit() {
+    let iis = |s: &str| decode_iis(s, false, &decode(s, false));
+    // C0 AF, C1 9C and C0 written with letters: `/`, `\`, `/`
+    assert_eq!(
+        iis("..%c0%qf..%c0%9vetc%bg%qfpasswd").as_deref(),
+        Some("../../etc/passwd")
+    );
+    assert_eq!(
+        iis("..%C1%PC..%c1%8sboot.ini").as_deref(),
+        Some("..\\..\\boot.ini")
+    );
+    // one byte: `%1u` is `.`, `%1v` is `/`, `%4s` is `\`
+    assert_eq!(iis("%1u%1u%1vx%4sy").as_deref(), Some("../x\\y"));
+    // escaped once more, as a client does with a `%` that starts no escape it knows
+    assert_eq!(iis("..%25c0%25qf..%25C0%25QFx").as_deref(), Some("../../x"));
+    // nothing past `f`: a strict decoder reads it the same; and what every analyser
+    // reads is left as it was
+    assert_eq!(iis("..%2f..%c0%afx"), None);
+    assert_eq!(decode("..%c0%qf", false), "..\u{fffd}%qf");
+}

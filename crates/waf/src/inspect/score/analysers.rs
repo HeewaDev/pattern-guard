@@ -140,10 +140,18 @@ impl Inspector {
         // The path a file API opens for the value (`\` read as `/`, Tomcat's `..;/` as
         // `../`, `/etc//passwd` and `/./etc/./passwd` as `/etc/passwd`, full-width
         // letters folded), and the path a filter that strips `../` once leaves
-        // (`....//` and `..././` become `../`): the traversal indicators and the OS-file
-        // lists read those too. Only them: the folding means nothing to other classes.
-        let canonical = canonical_path(decoded);
-        let stripped = stripped_climb(decoded);
+        // (`....//` and `..././` become `../`), of the value decoded and of the value as
+        // the IIS 4/5 decoder read it (`%c0%qf`, `decode::decode_iis`): the traversal
+        // indicators and the OS-file lists read those too. Only them: the folding means
+        // nothing to other classes.
+        let iis = found.iis.as_ref();
+        let canonical: Vec<String> = (canonical_path(decoded).into_iter())
+            .chain(iis.cloned())
+            .chain(iis.and_then(|v| canonical_path(v)))
+            .collect();
+        let stripped: Vec<String> = (stripped_climb(decoded).into_iter())
+            .chain(iis.and_then(|v| stripped_climb(v)))
+            .collect();
         for form in canonical.iter().chain(&stripped) {
             // the traversal indicators one by one (a handful: cheaper than the whole
             // set); the look-alike variant may be this form, scanned already
@@ -166,7 +174,7 @@ impl Inspector {
         }
         // a climb that only appears once a filter has stripped `../` was built to pass
         // that filter
-        if stripped.is_some() {
+        if !stripped.is_empty() {
             add(PathTraversal, "stripped_traversal", 5.0);
         }
         let lower_raw = raw.to_ascii_lowercase();

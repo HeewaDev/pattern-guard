@@ -3,8 +3,8 @@
 //! `data:` URI documents.
 
 use crate::decode::{
-    base64_variants, decode, decode_keep_case, fold_html_lookalikes, fold_path_lookalikes,
-    utf7_decode,
+    base64_variants, decode, decode_iis, decode_keep_case, fold_html_lookalikes,
+    fold_path_lookalikes, utf7_decode,
 };
 use crate::indicators::AttackClass::{self, *};
 use crate::inspect::Inspector;
@@ -26,6 +26,9 @@ pub(super) struct Variants {
     pub(super) n_basic: usize,
     /// How many of `variants` come before the base64 decodings and `data:` URI documents.
     pub(super) n_plain: usize,
+    /// The window as the IIS 4/5 decoder read it, when that is not `decoded`: for the path
+    /// a file API opens only (`decode::decode_iis`).
+    pub(super) iis: Option<String>,
 }
 
 impl Inspector {
@@ -79,12 +82,14 @@ impl Inspector {
         variants.extend(base64_variants(&kept_case));
         // HTML and script documents in base64 `data:` URIs (`data:text/html;base64,…`)
         variants.extend(markup::data_uri_documents(&kept_case));
+        let iis = decode_iis(raw, form, &decoded);
         Variants {
             decoded,
             kept_case,
             variants,
             n_basic,
             n_plain,
+            iis,
         }
     }
 }

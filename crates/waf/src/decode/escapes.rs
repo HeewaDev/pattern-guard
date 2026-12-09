@@ -11,39 +11,43 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 pub(crate) fn percent_decode(s: &str, form: bool) -> String {
+    String::from_utf8_lossy(&fold_overlong(percent_bytes(s, form, hex_val))).into_owned()
+}
+
+/// The bytes of `s` with `%uXXXX` (IIS) and `%XX` undone, `digit` reading the two digits
+/// of `%XX` and the low byte of `16 * high + low` kept; with `form`, `+` is a space.
+pub(super) fn percent_bytes(s: &str, form: bool, digit: fn(u8) -> Option<u8>) -> Vec<u8> {
     let b = s.as_bytes();
     let hex_at = |i: usize| b.get(i).copied().and_then(hex_val);
+    let digit_at = |i: usize| b.get(i).copied().and_then(digit);
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'%' if matches!(b.get(i + 1), Some(b'u') | Some(b'U')) => {
+            b'%' => {
                 // IIS-style %uXXXX
-                let code = (0..4).try_fold(0u32, |acc, k| {
-                    hex_at(i + 2 + k).map(|v| acc * 16 + v as u32)
-                });
-                match code.and_then(char::from_u32) {
-                    Some(c) => {
+                if matches!(b.get(i + 1), Some(b'u') | Some(b'U')) {
+                    let code = (0..4).try_fold(0u32, |acc, k| {
+                        hex_at(i + 2 + k).map(|v| acc * 16 + v as u32)
+                    });
+                    if let Some(c) = code.and_then(char::from_u32) {
                         let mut buf = [0u8; 4];
                         out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
                         i += 6;
+                        continue;
                     }
-                    None => {
+                }
+                match (digit_at(i + 1), digit_at(i + 2)) {
+                    (Some(h), Some(l)) => {
+                        out.push(h.wrapping_mul(16).wrapping_add(l));
+                        i += 3;
+                    }
+                    _ => {
                         out.push(b'%');
                         i += 1;
                     }
                 }
             }
-            b'%' => match (hex_at(i + 1), hex_at(i + 2)) {
-                (Some(h), Some(l)) => {
-                    out.push(h * 16 + l);
-                    i += 3;
-                }
-                _ => {
-                    out.push(b'%');
-                    i += 1;
-                }
-            },
             b'+' if form => {
                 out.push(b' ');
                 i += 1;
@@ -54,13 +58,13 @@ pub(crate) fn percent_decode(s: &str, form: bool) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&fold_overlong(out)).into_owned()
+    out
 }
 
 /// Overlong UTF-8 for ASCII (`%c0%ae` and `%e0%80%ae` are `.`, `%c0%af` is `/`) is
 /// invalid, but permissive servers and path canonicalisers decode it. Folding it to the
 /// ASCII character lets the traversal indicators see `../`. Valid UTF-8 is untouched.
-fn fold_overlong(b: Vec<u8>) -> Vec<u8> {
+pub(super) fn fold_overlong(b: Vec<u8>) -> Vec<u8> {
     if !b.iter().any(|&x| matches!(x, 0xC0 | 0xC1 | 0xE0 | 0xF0)) {
         return b;
     }
