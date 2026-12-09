@@ -18,7 +18,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
@@ -36,6 +36,7 @@ use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
 use payload::WafFindings;
+use pipeline::sessions::{self, Session};
 use pipeline::{api, behaviour, gatekeeper, intel, lists, waf};
 use responses::{respond, wants_html};
 
@@ -142,22 +143,7 @@ pub async fn handle(
     intel::raise_reputation(&mut verdict, intel.as_ref());
     intel::raise_decoy_mark(&mut verdict, decoy.mark);
     // `[sessions]`: an account a decision blocked, from any address
-    let sessions = &state.learned.sessions;
-    let scfg = &c.cfg.sessions;
-    let skeys =
-        (scfg.enabled).then(|| sessions.keys(ctx.ip, user.map(|u| u.hash), &ctx.parts.headers));
-    if let Some(why) = skeys.and_then(|k| sessions.blocked(scfg, k, Instant::now())) {
-        state
-            .runtime
-            .metrics
-            .session_account_blocks
-            .fetch_add(1, Relaxed);
-        verdict.raise(Signal::new(
-            Action::Block,
-            Layer::Session,
-            format!("session:account blocked after {why}"),
-        ));
-    }
+    let skeys = sessions::raise_account(&mut verdict, &state, &c, &ctx, user);
     let waf_block = waf::raise(&mut verdict, &c, &findings);
     let (had_blocks, near_hit) = waf::raise_near_duplicate(&mut verdict, &state, &c, near, ctx.ip);
     let verified_crawler = intel::raise_crawler(&mut verdict, &state, &c, &ctx);
@@ -166,11 +152,7 @@ pub async fn handle(
     api::raise_bola(&mut verdict, bola_hit.as_ref());
     // `[sessions]`: what this request shows of an attack's stages; a session that went
     // through `block_after` of them in order is decided here (blocking this request)
-    let session_block =
-        scfg.action == crate::config::LeakAction::Block && c.enforces(Layer::Session);
-    let block_for =
-        (session_block && scfg.block_accounts).then(|| Duration::from_secs(c.cfg.bans.ban_secs));
-    let mut session_logged = false;
+    let mut session = Session::new(&c, skeys);
     if let Some(k) = skeys {
         let mut e = Evidence::default();
         if recon_path(ctx.parts.uri.path()) {
@@ -195,9 +177,9 @@ pub async fn handle(
             e.saw(Stage::Mutation, "near_duplicate");
         }
         e.waf_block = waf_block;
-        if let Some(d) = sessions.record(scfg, k, &e, block_for, Instant::now()) {
-            session_logged = true;
-            decided_session(&state, &c, &mut verdict, ctx.ip, &d.reason, session_block);
+        if let Some(reason) = session.record(&state, &c, k, &e) {
+            session.logged = true;
+            sessions::decided(&state, &c, &mut verdict, ctx.ip, &reason, session.block);
         }
     }
     if !c.cfg.challenge.enabled {
@@ -487,7 +469,7 @@ pub async fn handle(
     // `[sessions]`: what the answer showed (a missing path, an exploit, another user's
     // object read); a decision now bans for the requests to come
     let mut reasons = verdict.reasons().to_vec();
-    if let Some(k) = skeys {
+    if let Some(k) = session.keys {
         let mut e = Evidence::default();
         if status == 404 {
             e.not_found = Some(ctx.parts.uri.path().to_string());
@@ -498,10 +480,10 @@ pub async fn handle(
         if bola_hit.is_some() && (200..300).contains(&status) {
             e.saw(Stage::Exploit, "bola_read");
         }
-        if let Some(d) = sessions.record(scfg, k, &e, block_for, Instant::now()) {
-            session_logged = true;
+        if let Some(reason) = session.record(&state, &c, k, &e) {
+            session.logged = true;
             let mut after = Verdict::default();
-            decided_session(&state, &c, &mut after, ctx.ip, &d.reason, session_block);
+            sessions::decided(&state, &c, &mut after, ctx.ip, &reason, session.block);
             reasons.extend(after.reasons().iter().cloned());
         }
     }
@@ -548,7 +530,7 @@ pub async fn handle(
         || decoy.logged.is_some()
         || trap_logged.is_some()
         || bola_hit.is_some()
-        || session_logged
+        || session.logged
         || forwarded_unsure
         || c.cfg.log.include_allowed
     {
@@ -629,30 +611,6 @@ fn type_violation(
             || *t == ValueType::Null;
         (strict && !fits).then(|| format!("{key} is {}, got {}", usual.as_str(), t.as_str()))
     })
-}
-
-/// A `[sessions]` decision: raised on `verdict` (a block in prevent mode with `action =
-/// "block"`, which also bans the client through `[bans]`; otherwise logged).
-fn decided_session(
-    state: &State,
-    c: &Compiled,
-    verdict: &mut Verdict,
-    ip: std::net::IpAddr,
-    reason: &str,
-    block: bool,
-) {
-    state.runtime.metrics.session_decided.fetch_add(1, Relaxed);
-    let why = format!("session:{reason}");
-    if !block {
-        verdict.raise(Signal::new(Action::Allow, Layer::Session, why));
-        verdict.note("session: would block");
-        return;
-    }
-    verdict.raise(Signal::new(Action::Block, Layer::Session, why.clone()));
-    if let Some(d) = (c.bans).ban_offender(&state.learned.offenders, ip, &state.learned.intel, why)
-    {
-        verdict.note(format!("banned for {}s", d.as_secs()));
-    }
 }
 
 #[cfg(test)]
