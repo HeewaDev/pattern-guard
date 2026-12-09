@@ -90,9 +90,11 @@ pub(crate) enum Pad {
     Lower,
     /// `${env:NOPE:-}`
     Env,
+    /// `${sys:sun.cpu.isalist}`: a property of the JVM that is empty (outside Solaris)
+    Property,
 }
 
-pub(crate) const PADS: [Pad; 4] = [Pad::None, Pad::Default, Pad::Lower, Pad::Env];
+pub(crate) const PADS: [Pad; 5] = [Pad::None, Pad::Default, Pad::Lower, Pad::Env, Pad::Property];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Case {
@@ -228,6 +230,7 @@ impl Lookup {
                 Pad::Default => "${::-}",
                 Pad::Lower => "${lower:}",
                 Pad::Env => "${env:NOPE:-}",
+                Pad::Property => "${sys:sun.cpu.isalist}",
             };
             return letters.join(pad);
         }
