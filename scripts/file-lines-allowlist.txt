@@ -1,29 +1,6 @@
 # Files over 500 lines when the rule came in (2026-12-09), with their size then: each may only
 # shrink, and leaves this list once it is at or under 500. See scripts/check_file_lines.sh.
-573 crates/gateway/src/challenge/mod.rs
 3023 crates/gateway/src/config.rs
-2086 crates/gateway/src/hardening/classify.rs
-1280 crates/gateway/src/hardening/decoys.rs
-617 crates/gateway/src/hardening/exploit.rs
-782 crates/gateway/src/identity/jwt.rs
-576 crates/gateway/src/identity/mod.rs
-509 crates/gateway/src/intel/crowdsec.rs
-797 crates/gateway/src/intel/store.rs
-604 crates/gateway/src/observability/analytics.rs
-1207 crates/gateway/src/observability/apispec.rs
-1464 crates/gateway/src/observability/discovery.rs
-1799 crates/gateway/src/observability/inventory.rs
-689 crates/gateway/src/observability/metrics.rs
-786 crates/gateway/src/policy/bola/learn.rs
-836 crates/gateway/src/policy/bola/mod.rs
-562 crates/gateway/src/policy/bola/persist.rs
-758 crates/gateway/src/policy/bola/store.rs
-1518 crates/gateway/src/policy/bola/tests.rs
-2008 crates/gateway/src/policy/deception.rs
-885 crates/gateway/src/policy/fields.rs
-793 crates/gateway/src/policy/near_duplicate.rs
-793 crates/gateway/src/policy/operations.rs
-541 crates/gateway/src/policy/sessions.rs
 554 crates/gateway/src/proxy/blocking.rs
 617 crates/gateway/src/proxy/forward.rs
 1062 crates/gateway/src/proxy/mod.rs

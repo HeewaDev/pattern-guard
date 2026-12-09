@@ -16,7 +16,7 @@ learning layers.
 | `persistence/` | `[persistence]`: load at startup; periodic and shutdown saves of the reputation store, the decoy marks and a generated challenge key (`path`), of the engine snapshot (`<path>.engine`), of the API inventory (`<path>.inventory`) and, with `[bola]` endpoints, of the owned objects and baselines (`<path>.bola`), each atomic with mode 0600 and versioned on its own |
 | `admin/mod.rs` | Admin server: `/metrics`, `/healthz`, `/summary`, `/events`, `/inventory`, `/inventory/openapi.json`, `/bans`, `POST /bans/unban`, the UI's files (`admin/ui/`: `index.html`, `app.js`, `app.css`, `favicon.svg`, built in with `include_str!`) |
 | `admin/auth.rs` | `[admin]`: the bearer token (SHA-256, constant-time compare) and the browser checks (cross-site, DNS rebinding) run before every admin route but `/healthz` |
-| `observability/analytics.rs` | Traffic per minute (24 h) and hour (7 days) for the console's `/analytics`: counts, histograms, space-saving top lists; recorded for every request by `proxy/decision_log.rs::record_analytics` |
+| `observability/analytics/` | Traffic per minute (24 h) and hour (7 days) for the console's `/analytics`: counts, histograms, space-saving top lists; recorded for every request by `proxy/decision_log.rs::record_analytics` |
 | `ui/` (repo root) | The console's source (React); `npm run build` writes `admin/ui/dist`, committed and embedded |
 | `observability/recent.rs` | The latest 500 notable decision-log lines for `/events` (filled by `proxy/decision_log.rs`) |
 | `util.rs` | `now_secs`, `header_str`, `form_decode` (exact one-pass form decoding) |
@@ -41,37 +41,37 @@ learning layers.
 | `policy/rules.rs` | `[[rules]]`: ordered custom rules (allow / block / challenge / delay / log / skip_waf) |
 | `policy/clients.rs` | `[clients]`: the client kind of each route (`browser`, `app`, `server`; `ClientKinds::kind`), asked only when the engine challenges; app and server entries are exemptions (both path views), browser entries protections |
 | `policy/rate_limit.rs` | `[[rate_limits]]`: `Limits` (definitions) and `Buckets` (token buckets per IP, IP + route, or header value) |
-| `policy/operations.rs` | `[[operations]]`: per-account budgets, allowed sources, replay protection. `Operations` (definitions of operations and logins, one check and one ticket for both) and `OperationCaches` |
+| `policy/operations/` | `[[operations]]`: per-account budgets, allowed sources, replay protection. `Operations` (definitions of operations and logins, one check and one ticket for both) and `OperationCaches` |
 | `policy/logins.rs` | `[[logins]]`: login failure tracking per account and per IP |
-| `policy/fields.rs` | Where operations and logins apply (`Route`) and the identifiers they read (`Field`, `Body`), hashed with SHA-256 |
+| `policy/fields/` | Where operations and logins apply (`Route`) and the identifiers they read (`Field`, `Body`), hashed with SHA-256 |
 | `policy/bans.rs` | `[bans]` escalating bans for repeat offenders, `[traps]` honeypot paths (`Bans`), and the counts per IP (`Offenders`) |
-| `policy/deception.rs` | `[deception]`: the per-deployment `Decoys` (HMAC-derived), recognising a touch, the bans it records, and the subnet / fingerprint / account `Marks` (learned) |
+| `policy/deception/` | `[deception]`: the per-deployment `Decoys` (HMAC-derived), recognising a touch, the bans it records, and the subnet / fingerprint / account `Marks` (learned) |
 | `policy/browser.rs` | `made_for_a_page`: whether a browser made a request for a page, or a link previewer for a posted link (Fetch Metadata, `Origin`, `Accept`, a foreign `Referer`, old Safari, previewer user agents); such decoy touches are only logged |
-| `policy/near_duplicate.rs` | `[waf.near_duplicate]`: MinHash fingerprints of the values the WAF blocked, per client (`NearDuplicates`); a `Matcher` fed every inspected value; `apply` blocks suspicious near-duplicates and bans after `ban_after` other ones |
+| `policy/near_duplicate/` | `[waf.near_duplicate]`: MinHash fingerprints of the values the WAF blocked, per client (`NearDuplicates`); a `Matcher` fed every inspected value; `apply` blocks suspicious near-duplicates and bans after `ban_after` other ones |
 | `policy/protocol.rs` | `[protocol]`: methods, sizes, NUL bytes, `Host`, restricted extensions |
 | `policy/bola/` | `[bola]`: `Bola` (endpoints, thresholds, `check` → hit + **ticket**, `Ticket::refused` for a refused request, `Ticket::settle` with the upstream's answer, the `classification_label` hook), `names.rs` (resource namespaces: which resource an endpoint and an id in an answer name), `learn.rs` (ids and owner fields read from 2xx JSON answers as they stream out: `Tee`, under a global byte budget), `store.rs` (`BolaState`: per-user owned-object Bloom filters keyed by namespace, windows, sharers, endpoint baselines; one lock), `persist.rs` (the `.bola` state file, streamed both ways) |
 | `identity/` | `[identity]`: `Identity` (token source, keys, verification cache, `User` = 64-bit hash of issuer and user claim, plus the issuer-bound `Claim` for `[bola]` when tokens come from one issuer), `jwt.rs` (strict compact-JWS verification: the key decides the algorithm, claims before signatures), `keys.rs` (PEM and JWKS loading, a minimal DER reader) |
 | `geo.rs` | IP-to-country CSV (`GeoDb`, binary search over ranges) and `[geo]` country policy |
 | `challenge/` | `Challenger`: issues and verifies proof-of-work, signs and checks clearance cookies, renders `page.html` |
-| `intel/store.rs` | `IntelStore`: ban / challenge entries per IP or CIDR from any source |
-| `intel/crowdsec.rs` | CrowdSec LAPI stream bouncer |
+| `intel/store/` | `IntelStore`: ban / challenge entries per IP or CIDR from any source |
+| `intel/crowdsec/` | CrowdSec LAPI stream bouncer |
 | `intel/feeds.rs` | Tails Suricata EVE and Wazuh alert files |
 | `intel/tasks.rs` | `IntelTasks`: the running CrowdSec and feed tasks, restarted on reload when their config changes |
 | `hardening/headers.rs` | Security headers added to responses, fingerprinting headers removed |
 | `proxy/authz.rs` | `[authz]`: rewriting a check into the request it asks about (`X-Original-*`, `path_prefix`), the answer's status and headers; `server::serve_authz_until` is its listener |
 | `tls/mod.rs`, `tls/ja4.rs` | `[tls]`: the rustls server config (certificates read on compile), reading the ClientHello before the handshake and replaying it (`Prefixed`), the JA4 fingerprint (`Fingerprint`, in each request's extensions) |
 | `proxy/tunnel.rs` | `[websocket]`: recognising a handshake, the allowed paths, the upgrade headers towards the app, and the tunnel (`copy_bidirectional` between the two upgraded connections) |
-| `policy/sessions.rs` | `[sessions]`: `Sessions` (stage times per IP and account session, learned), `Keys`, `Evidence`, `record` (the ordered chain decides), `blocked` (accounts a decision blocked), `recon_path` |
-| `hardening/exploit.rs` | `[exploit_detection]`: exploit output signatures, `Seen` (what the WAF saw in every value: the probe, the mentions), `Watch` (per request), `Baselines` (clean answers per route, learned), `judge` / `learn` |
+| `policy/sessions/` | `[sessions]`: `Sessions` (stage times per IP and account session, learned), `Keys`, `Evidence`, `record` (the ordered chain decides), `blocked` (accounts a decision blocked), `recon_path` |
+| `hardening/exploit/` | `[exploit_detection]`: exploit output signatures, `Seen` (what the WAF saw in every value: the probe, the mentions), `Watch` (per request), `Baselines` (clean answers per route, learned), `judge` / `learn` |
 | `hardening/leaks.rs` | Response signatures: SQL / PHP / Java / Python / .NET / Node errors, directory listings, private keys, AWS keys |
-| `hardening/decoys.rs` | Puts the decoys into HTML pages (a small tokenizer that never inserts into comments, tags or raw text) and robots.txt; buffers at most `max_body_bytes` for one second |
-| `hardening/classify.rs` | Sensitive data: `Class` (email < phone < iban < secret < national_id < card), recognisers by look and field name (Luhn and scheme, IBAN mod 97 whatever the name, secret formats shared with `leaks.rs`, entropy under credential names), `classify_json` for sampled responses, `Classifier` / `Sample` / `Tee` (1 in `classify_one_in` responses copied as they stream, classified on a blocking thread, ≤ 64 at a time), and the decision-log masks (`mask_url`, `mask_evidence`, `mask_text`) |
-| `observability/metrics.rs` | Prometheus text exposition (atomics plus small mutex maps) |
+| `hardening/decoys/` | Puts the decoys into HTML pages (a small tokenizer that never inserts into comments, tags or raw text) and robots.txt; buffers at most `max_body_bytes` for one second |
+| `hardening/classify/` | Sensitive data: `Class` (email < phone < iban < secret < national_id < card), recognisers by look and field name (Luhn and scheme, IBAN mod 97 whatever the name, secret formats shared with `leaks.rs`, entropy under credential names), `classify_json` for sampled responses, `Classifier` / `Sample` / `Tee` (1 in `classify_one_in` responses copied as they stream, classified on a blocking thread, ≤ 64 at a time), and the decision-log masks (`mask_url`, `mask_evidence`, `mask_text`) |
+| `observability/metrics/` | Prometheus text exposition (atomics plus small mutex maps) |
 | `observability/eventlog.rs` | Async JSON-lines writer (bounded channel → file) |
-| `observability/inventory.rs` | API inventory (`Inventory`): confirmed routes and routes on probation (both LRU), per route the request, block, served and status counts, parameters with counts per inferred type, credential kinds, labels, the use of the spec's operations; confirmation (documented, or evidence from `confirm_clients` clients or days), shadow / change alerts (`observe`), zombie alerts (`zombies`), trusted uses (`mark_used`), the alert-line budget, export of the confirmed routes and capped restore for persistence; `route_of` / `sensitivity_of` |
+| `observability/inventory/` | API inventory (`Inventory`): confirmed routes and routes on probation (both LRU), per route the request, block, served and status counts, parameters with counts per inferred type, credential kinds, labels, the use of the spec's operations; confirmation (documented, or evidence from `confirm_clients` clients or days), shadow / change alerts (`observe`), zombie alerts (`zombies`), trusted uses (`mark_used`), the alert-line budget, export of the confirmed routes and capped restore for persistence; `route_of` / `sensitivity_of` |
 | `observability/template.rs` | When a path segment or a name is a value: generated tokens (`generated`), short ids (`short_id`), and the per-parent collapsing of literal segments into `{param}` (`Collapse`, learned from confirmed routes) |
-| `observability/discovery.rs` | API discovery on the request path (`record`): the discovery template, what counts as evidence of an endpoint (clean, not a scanner probe, 2xx / 304) and as a use, the client key, parameter extraction and type inference (values are never kept), credential kinds; trusted requests (`record_trusted`); the zombie check (every minute); the `event_type: "api"` log lines (masked with `[log] mask`); the `/inventory` and draft OpenAPI documents |
-| `observability/apispec.rs` | `[api] spec`: the subset of OpenAPI 3.x / Swagger 2.0 discovery needs (operations, base paths, typed path templates, declared query parameters and body fields, local `$ref`s), from JSON or YAML (`yaml-rust2` events, alias expansion and anchored copies bounded); matching a template to its operation (linear in the template's length, at most 512 bytes) |
+| `observability/discovery/` | API discovery on the request path (`record`): the discovery template, what counts as evidence of an endpoint (clean, not a scanner probe, 2xx / 304) and as a use, the client key, parameter extraction and type inference (values are never kept), credential kinds; trusted requests (`record_trusted`); the zombie check (every minute); the `event_type: "api"` log lines (masked with `[log] mask`); the `/inventory` and draft OpenAPI documents |
+| `observability/apispec/` | `[api] spec`: the subset of OpenAPI 3.x / Swagger 2.0 discovery needs (operations, base paths, typed path templates, declared query parameters and body fields, local `$ref`s), from JSON or YAML (`yaml-rust2` events, alias expansion and anchored copies bounded); matching a template to its operation (linear in the template's length, at most 512 bytes) |
 | `observability/jsonwalk.rs` | A bounded JSON walker that never builds a tree and tolerates a body cut at an inspection cap: each value with its path (`user.email`, `items[].sku`) |
 | `ipnet.rs` | `Cidr` parsing and matching, IPv4-mapped IPv6 normalisation |
 
@@ -343,7 +343,7 @@ gateway                                         browser
 - Stateless: nothing is stored per challenge. Replaying a solved challenge within its
   5-minute TTL just issues another cookie for the same IP.
 
-## Business operations and logins (`policy/operations.rs`)
+## Business operations and logins (`policy/operations/`)
 
 `operations.check` runs before the upstream is called and returns `(Option<OpHit>,
 Ticket)`. The ticket carries what can only be settled once the upstream's status is known:
@@ -426,7 +426,7 @@ on 4 vCPUs shared with the client and the upstream (`examples/loadtest.rs`).
 `event_type` is `alert` when the request was mitigated or had findings, and `http` otherwise.
 With `log.mask` (default), card numbers, IBANs, e-mail addresses, secrets, national ids and
 phone numbers in `http.url`, `http_user_agent`, WAF `location` / `sample` and `reasons` are
-masked before they are truncated (`hardening/classify.rs`); a masked URL value is
+masked before they are truncated (`hardening/classify/`); a masked URL value is
 percent-encoded again, so the URL keeps its structure, and the digits at the end of a WAF
 sample the WAF cut (`waf::SAMPLE_BYTES`) are masked. `src_ip` and
 `srcip` are both present for Suricata-style and Wazuh-style consumers. These fields are a

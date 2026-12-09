@@ -37,7 +37,7 @@ re-verified line by line.
 | 1.7 | Automatic IPS signature updates | Premium | 🔌 via Suricata-update / ET Open | Document |
 | 1.8 | Behavioural anti-bot | Premium | 🧪 behaviour ML + bot score 1–99 · ✅ proof-of-work challenge with IP-bound HMAC cookie (verified in real headless Chromium: solved in 142 ms; curl stays blocked) | Verified good bots (2.4) |
 | 1.9 | API schema enforcement (OpenAPI) | Premium | 🧪 `[api] enforce` (log / block with 400, under `enforce_paths`): undocumented routes and methods, typed path parameters, undeclared query parameters and body fields (mass assignment); e2e-tested · ⬜ value types, required fields and formats from the body schema | |
-| 1.10 | Block malicious IPs (ThreatCloud reputation) | Enterprise | 🔌✅ CrowdSec bouncer: community blocklist + local decisions, ban → block, captcha → challenge (`crates/gateway/src/intel/crowdsec.rs`, tested against a mock LAPI) | Test against a live CrowdSec |
+| 1.10 | Block malicious IPs (ThreatCloud reputation) | Enterprise | 🔌✅ CrowdSec bouncer: community blocklist + local decisions, ban → block, captcha → challenge (`crates/gateway/src/intel/crowdsec/`, tested against a mock LAPI) | Test against a live CrowdSec |
 | 1.11 | Block anonymizers & Tor | Enterprise | ⬜ | Load Tor exit list + VPN/hosting ASN lists as features/blocks |
 | 1.12 | IP-level access control on every request | Community | ✅ allow / deny / challenge CIDR lists, custom rules on IP / not-IP, country policy, trusted-proxy client-IP resolution | |
 | 1.13 | CrowdSec integration | Community | ✅ (as bouncer) · 🧪 push our bans to CrowdSec (`[crowdsec] push`: machine login, `POST /v1/alerts`; tested against CrowdSec v1.6.4) | |

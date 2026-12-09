@@ -1,6 +1,6 @@
 //! `[bola]` state across restarts: the owned objects of each user (their Bloom filters,
 //! hashed by construction) and the endpoints' baselines, in `<persistence.path>.bola`
-//! (written and read by `persistence.rs`). Windows and sharers are short-lived and
+//! (written and read by `persistence/`). Windows and sharers are short-lived and
 //! start empty.
 //!
 //! Users are written least recently active first, so restoring them in file order gives
