@@ -322,7 +322,7 @@ pub async fn handle(
     let intel = state.learned.intel.lookup(ip);
     let denied = any_contains(&c.deny, ip);
 
-    // ---- fuse: raise order = tie-break order (see verdict.rs); `detect_layers` (prevent
+    // ---- fuse: raise order = tie-break order (see verdict/); `detect_layers` (prevent
     // mode) only watch ----
     let mut verdict = Verdict::watching(c.watched);
     if denied {

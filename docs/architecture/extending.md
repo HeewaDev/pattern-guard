@@ -14,7 +14,7 @@ detection measured. General rules for every change:
 
 ## 1. Add a WAF indicator (a regex)
 
-1. **`crates/waf/src/indicators.rs`**, inside `indicators()`:
+1. **`crates/waf/src/indicators/`**, in its family's file (`sql.rs`, `xss.rs`, …; `mod.rs` joins the families in order):
    `i(AttackClass::X, "unique_name", weight, r"pattern")`.
    - The pattern sees **decoded, lower-cased, whitespace-collapsed** values (and the other
      variants), so write it in lower case and don't decode in the regex. `(?s)` is added for you.
@@ -23,7 +23,7 @@ detection measured. General rules for every change:
    - Weight: **≥ 7** blocks alone, so use it only for patterns that never appear in
      benign text. **4–6** is strong but needs one more signal. **2–3** is context.
 2. If the indicator must not fire in the URL path (JS names in page slugs), add its name to
-   `PATH_EXEMPT` in `inspect.rs`. If it is safe in arbitrary headers, its class must be
+   `PATH_EXEMPT` in `inspect/score/context.rs`. If it is safe in arbitrary headers, its class must be
    JNDI or Java (`jndi_only`).
 3. Tests: an attack that now scores ≥ 7 **and** a benign look-alike that stays below 7, in the
    module's tests or in `tests/corpus.rs`.
@@ -32,7 +32,7 @@ detection measured. General rules for every change:
 
 ## 2. Add an attack class
 
-1. Add a variant to `AttackClass` and its name to `as_str()` (`indicators.rs`). **The name is a public
+1. Add a variant to `AttackClass` and its name to `as_str()` (`indicators/mod.rs`). **The name is a public
    contract**: it appears in the decision log and as a metric label. Choose it once.
 2. Indicators for it (recipe 1), or an analyser (recipe 3).
 3. Is the class safe to inspect in every header (like JNDI)? Then extend the `jndi_only`
@@ -63,7 +63,7 @@ impl Xyz {
 
 Take `policy/rate_limit.rs` or `policy/protocol.rs` as the template.
 
-1. **Config** (`config.rs`): `XyzConfig` with `#[serde(deny_unknown_fields)]` and defaults
+1. **Config** (`config/`): `XyzConfig` with `#[serde(deny_unknown_fields)]` and defaults
    (`fn d_*()`), plus a field in `GatewayConfig` with `#[serde(default)]`.
 2. **Module** (`policy/xyz.rs`, `pub mod xyz;` in `policy/mod.rs`):
    - `compile(&cfg) -> Result<Self, String>` validates everything (regexes, CIDRs, ranges) at
@@ -76,7 +76,7 @@ Take `policy/rate_limit.rs` or `policy/protocol.rs` as the template.
    (`policy::definition_ids`), so it survives a reload.
 4. **Pipeline** (`proxy/mod.rs::handle`):
    - Compute the hit with the other gatekeeper checks (after the allow list and rules, before the fuse).
-   - Add a `Layer::Xyz` variant in `proxy/verdict.rs` (and to `Layer::ALL` and `as_str`;
+   - Add a `Layer::Xyz` variant in `proxy/verdict/` (and to `Layer::ALL` and `as_str`;
      the contract test lists every name).
    - `verdict.raise(Signal::new(action, Layer::Xyz, format!("xyz:{name}")))`. **The position
      of this call is the tie-break order** (see [gateway.md](gateway.md#fusion)). Put it where
@@ -127,7 +127,7 @@ key, so mention the minimum version in the CHANGELOG. A rename is a breaking cha
 
 ## 7. Add a threat-intelligence feed
 
-1. Add a `FeedKind` variant (`config.rs`) and a branch in `intel/feeds.rs::parse_alert` that
+1. Add a `FeedKind` variant (`config/`) and a branch in `intel/feeds.rs::parse_alert` that
    returns `(attacker IP, reason)`. Decide which field holds the attacker (see Suricata's
    `to_client` handling).
 2. Pick the source name: it prefixes entries in `IntelStore` and appears in reasons and metrics

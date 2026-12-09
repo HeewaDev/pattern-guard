@@ -77,7 +77,7 @@ pub use touch::Touch;
 
 /// The compiled `[deception]` section. The decoys are derived on first use, from the
 /// challenge key as it is by then (a reload carries the previous key over after
-/// compiling, see `reload.rs`).
+/// compiling, see `reload/`).
 pub struct Deception {
     pub cfg: DeceptionConfig,
     decoys: OnceLock<Decoys>,

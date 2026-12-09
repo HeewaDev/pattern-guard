@@ -26,7 +26,7 @@ pub(super) fn java() -> Vec<Indicator> {
     vec![
         // ---- Java attacks (deserialization, expression / class abuse) ----
         // A Java serialized object: AC ED 00 05 in base64 at each of its three alignments,
-        // or in hex. The stream is read by `java_serial.rs` (`inspect.rs` scores it by the
+        // or in hex. The stream is read by `java_serial/` (`inspect/` scores it by the
         // classes it names). `KztAA`, not CRS's `KztAAU`: the sixth character holds the top
         // bits of the next byte, and every object's first byte (0x70–0x7E) makes it `V`.
         i(

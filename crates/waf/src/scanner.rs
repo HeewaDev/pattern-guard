@@ -10,7 +10,7 @@
 //! a site may subscribe to (Hexometer, SiteLock) aren't either.
 //!
 //! A scanner's out-of-band callback host (`<id>.oast.fun`, `<id>.oastify.com`) is an
-//! indicator in `indicators.rs` (`oast_callback_host`): it can sit in any value.
+//! indicator in `indicators/` (`oast_callback_host`): it can sit in any value.
 
 use regex::Regex;
 

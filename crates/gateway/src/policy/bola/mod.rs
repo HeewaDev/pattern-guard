@@ -36,7 +36,7 @@
 //!   counts.
 //! * **Response**: the section's own `action` (`log` by default; `challenge`, `block`),
 //!   per endpoint if set, enforced like any layer only in prevent mode, and never
-//!   counted towards IP bans (verdict.rs: a user's signal says nothing about the others
+//!   counted towards IP bans (proxy/verdict/: a user's signal says nothing about the others
 //!   behind the IP). `sensitivity = "high"` halves an endpoint's thresholds; so does a
 //!   data-classification label of the route more sensitive than an e-mail address
 //!   ([`classification_label`]).

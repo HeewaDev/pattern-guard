@@ -2,7 +2,7 @@
 //!
 //! `cargo bench -p pattern-guard-waf`. A typical request should stay in the tens of
 //! microseconds; a jump to milliseconds means the indicator RegexSet fell back to the
-//! regex crate's slow engine (see the `dfa_size_limit` note in `inspect.rs`).
+//! regex crate's slow engine (see the `dfa_size_limit` note in `inspect/mod.rs`).
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use pattern_guard_waf::{HttpRequest, Inspector};

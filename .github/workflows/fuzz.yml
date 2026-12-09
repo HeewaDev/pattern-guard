@@ -10,7 +10,7 @@ on:
       - "crates/engine/src/logs/**"
       - "crates/engine/src/config/**"
       - "crates/engine/src/ml/model.rs"
-      - "crates/gateway/src/config.rs"
+      - "crates/gateway/src/config/**"
       - "crates/gateway/src/policy/**"
       - "crates/gateway/src/proxy/**"
       - "crates/gateway/src/server/**"

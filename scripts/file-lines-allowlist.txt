@@ -1,13 +1,4 @@
 # Files over 500 lines when the rule came in (2026-12-09), with their size then: each may only
 # shrink, and leaves this list once it is at or under 500. See scripts/check_file_lines.sh.
-3023 crates/gateway/src/config.rs
-554 crates/gateway/src/proxy/blocking.rs
-617 crates/gateway/src/proxy/forward.rs
 1062 crates/gateway/src/proxy/mod.rs
-1020 crates/gateway/src/proxy/verdict.rs
-639 crates/gateway/src/reload.rs
-704 crates/waf/src/decode.rs
-1050 crates/waf/src/indicators.rs
-3177 crates/waf/src/inspect.rs
-832 crates/waf/src/multipart.rs
 2485 docs/GATEWAY.md

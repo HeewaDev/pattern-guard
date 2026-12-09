@@ -33,15 +33,15 @@ Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaul
 
 | Path | Responsibility |
 |---|---|
-| `inspect.rs` | `Inspector`: request walking, the per-value pipeline, scoring, multipart, session fixation, JSON walking |
-| `decode.rs` | Server-like decoding (`%XX` ×≤4 with overlong UTF-8 folded to ASCII, `%uXXXX`, HTML entities, `\uXXXX` / `\xHH`), base64 variants, UTF-7, look-alike bracket folding, look-alike dot / slash and `0x2e` folding |
+| `inspect/` | `Inspector`: request walking, the per-value pipeline, scoring, multipart, session fixation, JSON walking |
+| `decode/` | Server-like decoding (`%XX` ×≤4 with overlong UTF-8 folded to ASCII, `%uXXXX`, HTML entities, `\uXXXX` / `\xHH`), base64 variants, UTF-7, look-alike bracket folding, look-alike dot / slash and `0x2e` folding |
 | `body.rs` | A body as text: byte-order marks, the declared charset, UTF-16 / UTF-32 transcoding (also undeclared, by RFC 4627 null-byte detection), `body_charset` for charsets that hide content (EBCDIC, UTF-7, unknown) |
-| `indicators.rs` | `AttackClass` and ~110 weighted regex indicators (`Indicator { class, name, weight, pattern }`) |
+| `indicators/` | `AttackClass` and ~110 weighted regex indicators (`Indicator { class, name, weight, pattern }`) |
 | `lexicon.rs` | OWASP CRS phrase lists with Aho-Corasick, each with a scope (`Values`, `Path`, `Call`) |
 | `sql/` | SQL tokenizer and structural scoring: breakouts, whole-value expressions, function calls |
 | `shell/` | Shell-command analyser: undoes evasions, splits commands, scores command words by position (Unix and Windows), resolves wildcard command and file paths |
 | `ssrf/` | URL analyser: host normalisation, internal / metadata / obfuscated targets, remote file inclusion |
-| `multipart.rs` | RFC 7578 parser with limits and anomaly detection; upload file-name and content checks |
+| `multipart/` | RFC 7578 parser with limits and anomaly detection; upload file-name and content checks |
 | `data/crs/*.data` | CRS lists, vendored unchanged (Apache-2.0, pinned commit in `data/crs/README.md`), compiled in with `include_str!` |
 
 ## Walking a request (`Inspector::inspect`)
@@ -99,7 +99,7 @@ Scoring rules:
 
 | Analyser | Class(es) | What it recognises | Indicator names |
 |---|---|---|---|
-| Regex indicators | all | Signatures per class: tags and event handlers, traversal sequences, template syntax, JNDI lookups, XXE entities, Mongo operators, PHP tags and wrappers, Java serialisation, Node / Perl / EL code, prototype pollution | ~110, e.g. `script_tag`, `jndi_lookup` (see `indicators.rs`) |
+| Regex indicators | all | Signatures per class: tags and event handlers, traversal sequences, template syntax, JNDI lookups, XXE entities, Mongo operators, PHP tags and wrappers, Java serialisation, Node / Perl / EL code, prototype pollution | ~110, e.g. `script_tag`, `jndi_lookup` (see `indicators/`) |
 | Lexicons (CRS) | PathTraversal, CommandInjection, PhpInjection, JavaInjection | OS files (3, values; +4 `lfi_path_value` when the whole value is that path), restricted files (7, path only), Unix shell words (4), PHP functions followed by `(` (5), Java classes (7) | `lfi_os_file`, `restricted_file`, `unix_shell`, `php_function_call`, `java_class` |
 | SQL tokenizer | SqlInjection | A quote breaking out of a string into SQL (7); numeric-context continuation (`1) or (1=1`), also into a comparison on a column (`1 or username='admin'`, `0 or id in (`, `1 or name is not null`: 7); the whole value is a SQL expression (3–4); database functions (3, dangerous ones 5). Values with three plain words in a row are prose | `sql_string_breakout`, `sql_numeric_breakout`, `sql_column_breakout`, `sql_expression`, `sql_known_function`, `sql_dangerous_function` |
 | Shell | CommandInjection | Undoes quotes, `${IFS}`, `{a,b}`, `[x]` and empty expansions, splits on `; \n \| & ( ) { }`, scores command words by position and arguments; Windows `FOR` and `IF`. **Wildcard paths** in command position (start of the value, after a separator, inside backticks or `$(`) are resolved: `/u?r/b?n/i?` against the commands of the standard `bin` / `sbin` directories, `/e*c/pa*wd` against a short list of sensitive files. Only wildcards that stand for letters inside a name count (`u?r`, `??t`, `pa*wd`, `[a-z]`), not ones that extend or replace a whole name (`*.log`, `py*`, `/**/`), and not a lone trailing `?` after a command's path (a question) | `shell_chained_command` (5), `shell_command_word`, `shell_command_args`, `shell_glob_command` (4), `shell_glob_file` (4), `windows_for_loop` (7), … |

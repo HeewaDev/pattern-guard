@@ -21,13 +21,13 @@ learning layers.
 | `observability/recent.rs` | The latest 500 notable decision-log lines for `/events` (filled by `proxy/decision_log.rs`) |
 | `util.rs` | `now_secs`, `header_str`, `form_decode` (exact one-pass form decoding) |
 | `state.rs` | `State { compiled, learned, runtime }`: the config snapshot (`Compiled`, swapped as a whole), what is learned from traffic (`Learned`) and process plumbing (`Runtime`). See [Shared state](#shared-state-and-concurrency) |
-| `config.rs` | `GatewayConfig` and every section (serde, `deny_unknown_fields`), defaults, `validate()` |
-| `reload.rs` | Hot reload: `reload`, `reload_from_path`, `watch_sighup` (Unix), `RESTART_ONLY` |
+| `config/` | `GatewayConfig` and every section (serde, `deny_unknown_fields`), defaults, `validate()` |
+| `reload/` | Hot reload: `reload`, `reload_from_path`, `watch_sighup` (Unix), `RESTART_ONLY` |
 | `proxy/mod.rs` | `handle`: the request pipeline and enforcement |
-| `proxy/verdict.rs` | Fusion: `Action`, `Layer` (the logged layer names), `Signal`, `Respond`, `Verdict` |
-| `proxy/blocking.rs` | `[block_response]`: how an enforced block is answered (`standard`, `uniform`, `tarpit` with its capped `Drip` body, `fake_success`, `shadow` via `forward_to` the sandbox: capped, its whole answer read within `shadow_timeout_secs` and made uncacheable, credentials stripped, login and operation routes answered `fake_success`) |
+| `proxy/verdict/` | Fusion: `Action`, `Layer` (the logged layer names), `Signal`, `Respond`, `Verdict` |
+| `proxy/blocking/` | `[block_response]`: how an enforced block is answered (`standard`, `uniform`, `tarpit` with its capped `Drip` body, `fake_success`, `shadow` via `forward_to` the sandbox: capped, its whole answer read within `shadow_timeout_secs` and made uncacheable, credentials stripped, login and operation routes answered `fake_success`) |
 | `proxy/client_ip.rs` | Real client IP behind trusted proxies |
-| `proxy/forward.rs` | Upstream request (header hygiene, timeout), response headers, response leak inspection, response sampling for classification |
+| `proxy/forward/` | Upstream request (header hygiene, timeout), response headers, response leak inspection, response sampling for classification |
 | `proxy/verify.rs` | `/.pattern-guard/verify`: checks a proof-of-work solution, sets the clearance cookie |
 | `proxy/responses.rs` | Block page, 429 with `Retry-After`, error responses, header helpers |
 | `proxy/decision_log.rs` | Decision-log JSON line and the rate-limited console line, with sensitive values masked (`log.mask`) |
@@ -131,7 +131,7 @@ task holds a `Token` (a `watch::Receiver`); the `Drain` waits for `Sender::close
 it knows when the last connection is gone without counting. The grace period is read from
 the config current when the shutdown starts, so it follows reloads.
 
-**Reload** (`reload.rs`): `reload` / `reload_from_path` run under one lock, so reloads never
+**Reload** (`reload/`): `reload` / `reload_from_path` run under one lock, so reloads never
 interleave. They set the restart-only keys (`RESTART_ONLY`) back to their running values,
 then read the CrowdSec key, load the engine config, and build a whole new `Compiled`
 (carrying the `Challenger` key over when `challenge.secret` is unchanged). The last
@@ -188,7 +188,7 @@ although the engine was unsure (an app or server route), or when `log.include_al
 
 ### Fusion
 
-Fusion lives in `proxy/verdict.rs` (`Action`, `Layer`, `Signal`, `Respond`, `Verdict`, with
+Fusion lives in `proxy/verdict/` (`Action`, `Layer`, `Signal`, `Respond`, `Verdict`, with
 unit tests for every rule). Each layer that fires calls `verdict.raise(Signal::new(action, layer,
 reason))`, optionally with `.respond(...)` to say how an enforced block answers. The highest action
 wins. On a tie, the **first** layer raised keeps the attribution, because `raise` only replaces on a strictly
@@ -252,7 +252,7 @@ headers) and `[deception]` still injects decoys. Repeat-offender bans are only c
 noted (`would ban for <n>s`); leak and exploit blocking happen only in prevent mode. The
 user-facing list is in [GATEWAY.md](../GATEWAY.md#what-detect-mode-still-does).
 
-### Forwarding (`proxy/forward.rs`)
+### Forwarding (`proxy/forward/`)
 
 Request to the upstream:
 1. URI rebuilt from `upstream` + the original path and query. A bad target → 400.
