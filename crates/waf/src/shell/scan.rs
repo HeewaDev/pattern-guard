@@ -32,7 +32,8 @@ struct Found {
     /// it has a long flag (`--version`)
     long_flag: bool,
     /// it follows the value's start, or the one word a field holds, and a separator
-    /// (`| id`, `127.0.0.1;pwd`, `127.0.0.1\nid`)
+    /// (`| id`, `127.0.0.1;pwd`, `127.0.0.1\nid`), or it is the whole of a substitution
+    /// glued to that word (`127.0.0.1`pwd``)
     appended: bool,
 }
 
@@ -60,6 +61,15 @@ fn field_word(w: &str) -> bool {
     w.len() <= 255
         && file_chars(w)
         && !w.contains('=')
+        && w.bytes().any(|b| b.is_ascii_digit() || b == b'.')
+}
+
+/// An address, a host name or a number (`127.0.0.1`, `example.com`, `::1`, `42`): letters,
+/// digits, `.`, `-`, `_` and `:`, with a digit or a dot.
+fn host_word(w: &str) -> bool {
+    w.len() <= 255
+        && w.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
         && w.bytes().any(|b| b.is_ascii_digit() || b == b'.')
 }
 
@@ -244,9 +254,21 @@ impl Shell {
             // code, so there only a command hidden behind wildcards counts, or one whose
             // substitution follows a separator with no space (`;`cat<<<id``): its output
             // is run as a command, and prose puts a space before a code span.
-            // (or inside a parameter expansion: `${`id`}`)
+            // (or inside a parameter expansion: `${`id`}`), or one glued to the address, host
+            // or number the value starts with, with nothing after it but a comment
+            // (`127.0.0.1`id``, `example.com`ls -la` #`): the shell runs it to build that
+            // argument, and the value is that word and one command line.
+            let mut ticks = segment.split('`');
+            let glued = first
+                && ticks.next().is_some_and(|w| host_word(w.trim_start()))
+                && ticks.next().is_some()
+                && ticks.next().is_some_and(|t| {
+                    let rest = t.trim_start();
+                    rest.is_empty() || (rest.starts_with('#') && rest.len() < t.len())
+                });
             let substituted = (!first && at_command && segment.starts_with('`'))
-                || segment.split('`').next().is_some_and(|s| s.ends_with("${"));
+                || segment.split('`').next().is_some_and(|s| s.ends_with("${"))
+                || glued;
             let in_backticks = segment
                 .split('`')
                 .skip(1)
@@ -255,8 +277,8 @@ impl Shell {
                 .filter_map(|(k, s)| {
                     self.command(s, redirections)
                         .filter(|c| c.globbed || (k == 0 && substituted))
-                })
-                .map(|c| (c, false));
+                        .map(|c| (c, k == 0 && glued))
+                });
             // nothing before the command but separators and blanks (`;id`, `| id`, `$(id)`)
             let leading = lead;
             lead = lead
@@ -291,7 +313,7 @@ impl Shell {
                     appended,
                 });
             }
-            found.extend(in_backticks.map(|(c, _)| Found {
+            found.extend(in_backticks.map(|(c, whole)| Found {
                 c,
                 at_value_start: false,
                 segment: index,
@@ -301,7 +323,7 @@ impl Shell {
                 last,
                 closed: false,
                 long_flag: false,
-                appended: false,
+                appended: whole && last,
             }));
             if !first {
                 gap &= segment.trim().is_empty();
@@ -350,14 +372,14 @@ impl Shell {
         };
         let counted: Vec<&Found> = found.iter().filter(|f| counts(f)).collect();
         // The whole value is one command line after a separator, or after the one word a
-        // field holds: `| dir`, `& sleep 5`, `\nid`, `127.0.0.1;pwd`, `127.0.0.1\nid`,
-        // `photo.jpg&net view`, the shape of a value made to be appended to a command
-        // (`ping $host`). The command reads like one: a shell's arguments or its own, or
-        // a probe on its own; and its output goes nowhere (`| id |` is a table row).
+        // field holds (or substituted into it): `| dir`, `& sleep 5`, `\nid`,
+        // `127.0.0.1;pwd`, `127.0.0.1\nid`, `photo.jpg&net view`, `127.0.0.1`pwd``, the
+        // shape of a value made to be appended to a command (`ping $host`). The command
+        // reads like one: a shell's arguments or its own, or a probe on its own; and its
+        // output goes nowhere (`| id |` is a table row).
         let whole_line = match counted[..] {
             [f] => {
-                f.main
-                    && f.appended
+                f.appended
                     && f.last
                     && !f.piped
                     && (f.c.has_args

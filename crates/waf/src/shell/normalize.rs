@@ -189,11 +189,16 @@ impl Shell {
     /// empty or unset expansion inside (`curl$u`, `c${x}at`, `pi$()ng`, `pi``ng`,
     /// `pi<()ng`).
     fn obfuscated_command(&self, word: &str) -> Option<String> {
-        // the backticks of a substitution around the word are not part of it
+        // the backticks of a substitution around the word are not part of it, nor the
+        // argument the substitution is glued to (`127.0.0.1`h''ostname``)
         let w = if word.contains("``") {
             word
         } else {
-            word.trim_matches('`')
+            let w = word.trim_matches('`');
+            match word.trim_end_matches('`').rsplit_once('`') {
+                Some((_, inner)) if word.ends_with('`') => inner,
+                _ => w,
+            }
         };
         let b = w.as_bytes();
         // a command name is letters, digits and `._/+-`; anything else must be something

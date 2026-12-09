@@ -26,7 +26,7 @@ pub(super) fn shell() -> Vec<Indicator> {
     // glued to the argument before it, as a shell reads it (`127.0.0.1`id``): Markdown
     // puts a space before inline code, and MySQL a dot before a quoted column
     let backtick_glued = format!(r"[a-z0-9=]`\s*{cmds}\s*`");
-    let abs_cmd = format!(r"(^|[;&|(\s])/(usr/)?s?bin/{cmds}\b");
+    let abs_cmd = format!(r"(^|[;&|(\s`])/(usr/)?s?bin/{cmds}\b");
     vec![
         // ---- command injection ----
         built(CommandInjection, "shell_chain", 7.0, cmd_chain),

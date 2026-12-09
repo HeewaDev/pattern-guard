@@ -38,8 +38,8 @@ use inject::{Injection, injections};
 
 /// Floors of the sample's catch rates: injections that must block, and the weakest value
 /// of any dimension (one separator, evasion, argument shape...).
-const MUST_BLOCK_PCT: f64 = 93.5;
-const WEAKEST_PCT: f64 = 51.0;
+const MUST_BLOCK_PCT: f64 = 96.5;
+const WEAKEST_PCT: f64 = 89.0;
 
 /// How many look-alikes are generated (sensor strings of both kinds and binary bodies),
 /// and how many of them may still block as command injection.

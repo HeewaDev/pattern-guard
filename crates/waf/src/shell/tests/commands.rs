@@ -34,13 +34,24 @@ fn here_strings_redirections_and_substitutions_score_high() {
         "time whoami | sh #",
         "x;cat</etc/passwd",
         "x|`id>/tmp/x`",
+        // a substitution glued to the one word a field holds builds that argument
+        "127.0.0.1`pwd`",
+        "example.com`ls -la /var/www` #",
+        "42`h''ostname` &",
     ] {
         assert!(score(&s, v) >= 7.0, "{v}: {:?}", s.scan(v));
     }
     // a code span after a separator and a space is Markdown, a `#` after a word is not
-    // a comment, and `<` between words is a comparison
+    // a comment, and `<` between words is a comparison; a template literal glued to a
+    // tag inside code, or a code span inside text, is no argument a field holds
     for v in [
         "first step; `cat notes.txt` shows it",
+        "const a = html`<b>${x}</b>`, b = css`display: flex`;",
+        "v2.1`ls` lists files",
+        "see notes.txt`cat x`, then",
+        // random characters (an ad server's cookie) with a backtick after the first word
+        "hv7r!t3w@b5/qe@`ss)kd8*m~y`x1n",
+        "k3x9`ss)f2*q`j]z",
         "if x<y and y>z then x<z",
         "issue #42; see the bug",
         "a<b, b<c: so a<c",
