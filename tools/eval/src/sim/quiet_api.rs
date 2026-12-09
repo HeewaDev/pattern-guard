@@ -33,7 +33,8 @@
 //! Tested by us only: the kinds of client and their habits come from one deployment's first
 //! day; the rates, sizes and shares are our choices, not measurements.
 
-use super::{EPOCH, JAVA_CLIENT, PYTHON, Profile, Rec, Rng, Sim, UPTIME, Who};
+use super::clients::{JAVA_CLIENT, PYTHON, UPTIME};
+use super::{EPOCH, Profile, Rec, Rng, Sim, Who};
 
 /// Every install of the mobile app sends this.
 const DART: &str = "Dart/3.13 (dart:io)";
