@@ -230,8 +230,11 @@ fn bare_and_short_commands_count_where_they_run_to_an_end() {
     }
     // fields of delimited lists and beacons piped into words that are no commands,
     // and short names between punctuation in random text, bare, glued to a
-    // redirection of whatever follows, with a flag, or split by quotes
+    // redirection of whatever follows, with a flag, split by quotes, or last in a
+    // subshell they are not the whole of
     for v in [
+        "z]p;(q9;w<l+c%m)e5|k",
+        "k3&(x7;w)o4]j",
         "color|cat|size",
         "shop.example|cc|tabs|cart",
         "$a=1|1|_load_|-|1700000000000|fetch|9|rm|x|svn|2|fetch|_load_",

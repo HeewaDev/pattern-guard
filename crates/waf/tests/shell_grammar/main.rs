@@ -44,7 +44,7 @@ const WEAKEST_PCT: f64 = 51.0;
 /// How many look-alikes are generated (sensor strings of both kinds and binary bodies),
 /// and how many of them may still block as command injection.
 const GENERATED: usize = 3000;
-const GENERATED_BLOCKED_MAX: usize = 38;
+const GENERATED_BLOCKED_MAX: usize = 36;
 
 fn scored(w: &Inspector, sample: &[Injection]) -> Vec<(Injection, String, f64)> {
     par_map(sample, |v| (*v, v.value(), score(w, v.loc, &v.wire())))

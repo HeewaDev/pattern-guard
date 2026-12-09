@@ -129,6 +129,8 @@ impl Shell {
         let mut start = Start::Other;
         // whether every segment after the first, so far, was blank (`&&`, `;\n`)
         let mut gap = true;
+        // the separator before the segment
+        let mut before = None;
         loop {
             let (raw_segment, after, next) = {
                 let b = rest.as_bytes();
@@ -272,8 +274,9 @@ impl Shell {
                 });
             // its output goes into a pipe (`|`, not `||`)
             let piped = after == Some(b'|') && !next.is_some_and(|n| n.starts_with('|'));
-            // it ends a subshell or substitution (`(sh)0>/dev/tcp/…`, `x$(id)x`)
-            let closed = after == Some(b')') && ends;
+            // it is the whole of a subshell or substitution (`(sh)0>/dev/tcp/…`, `x$(id)x`),
+            // not the last command in one (`(…;w)` in random characters)
+            let closed = before == Some(b'(') && after == Some(b')') && ends;
             if let Some(c) = command {
                 found.push(Found {
                     c,
@@ -306,6 +309,7 @@ impl Shell {
             index += 1;
             first = false;
             at_command = next_at_command;
+            before = after;
             match next {
                 Some(n) => rest = n,
                 None => break,
