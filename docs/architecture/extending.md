@@ -88,7 +88,7 @@ Take `policy/rate_limit.rs` or `policy/protocol.rs` as the template.
 5. **The new layer name `xyz` is a public value.** It shows up in `pattern_guard.layer`,
    `blocked_by{layer}` and the console. Document it in `docs/GATEWAY.md` (decisions) and
    `docs/OPERATIONS.md` (log queries).
-6. Tests: unit tests in the module and one end-to-end test in `tests/e2e.rs` (block, the status
+6. Tests: unit tests in the module and one end-to-end test in the feature's file under `tests/e2e/` (block, the status
    code, and detect mode). Add the example config.
 
 [target.md](target.md) proposes a `Signal` / `Verdict` refactor that reduces steps 4 and 5 to

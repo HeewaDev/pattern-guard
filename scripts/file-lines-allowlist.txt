@@ -6,8 +6,6 @@
 1062 crates/gateway/src/proxy/mod.rs
 1020 crates/gateway/src/proxy/verdict.rs
 639 crates/gateway/src/reload.rs
-7410 crates/gateway/tests/e2e.rs
-888 crates/gateway/tests/limits.rs
 704 crates/waf/src/decode.rs
 1050 crates/waf/src/indicators.rs
 3177 crates/waf/src/inspect.rs
