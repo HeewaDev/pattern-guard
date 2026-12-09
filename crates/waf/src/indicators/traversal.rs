@@ -34,6 +34,15 @@ pub(super) fn traversal() -> Vec<Indicator> {
             2.0,
             r"\.\.[/\\]+(\.[/\\]+)*(etc|proc|sys|boot|root|var|usr|opt|srv|mnt|windows|winnt|inetpub|programdata|program files( \(x86\))?|progra~\d|documents and settings)([/\\]|$)|\.\.\\+(\.\\+)*users\\",
         ),
+        // a climb that ends at a hidden file or directory (`../../.vexrc`,
+        // `../../.app/credentials`): a user's or a tool's settings and secrets, which no
+        // page links to. Two levels with this block, one doesn't.
+        i(
+            PathTraversal,
+            "climb_to_hidden_file",
+            2.0,
+            r"\.\.[/\\]+(\.[/\\]+)*\.[a-z0-9_]",
+        ),
         // a file's NTFS stream (`index.php::$DATA`, `web.config:x:$DATA`) or a
         // directory's (`admin::$INDEX_ALLOCATION`): Windows opens the file or directory
         // itself, but IIS and extension filters see another name, so the server hands out
