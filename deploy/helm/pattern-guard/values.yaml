@@ -1,4 +1,4 @@
-# Pattern-Guard gateway. Full config reference: docs/GATEWAY.md and
+# Pattern-Guard gateway. Full config reference: docs/gateway/README.md and
 # config/gateway.toml.example in the repository.
 
 image:

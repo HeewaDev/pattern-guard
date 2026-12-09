@@ -33,7 +33,7 @@ In scope:
   legitimate users look abusive.
 
 Known and documented limits are not vulnerabilities by themselves. See
-[docs/GATEWAY.md](docs/GATEWAY.md#limits-of-this-version) and
+[docs/gateway/performance.md](docs/gateway/performance.md#limits-of-this-version) and
 [docs/architecture/gateway.md](docs/architecture/gateway.md). Examples: without `[admin] token_env` the
 admin port has no authentication (bind it to loopback or a private network), with
 `waf.flag_oversize = false` only the first `waf.inspect_body_bytes` of a body are inspected,

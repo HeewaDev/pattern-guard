@@ -91,7 +91,7 @@ needs an explicit decision.
    decision, so a deployment can be validated on real traffic before it can hurt anyone.
    It is not a pass-through: what the gateway can't take in (a body over `max_body_bytes`,
    a slow body, `[limits]`) is still refused, headers are still rewritten and trap bans
-   still recorded ([GATEWAY.md](../GATEWAY.md#what-detect-mode-still-does)).
+   still recorded ([gateway/decisions.md](../gateway/decisions.md#what-detect-mode-still-does)).
 7. **Integrate, don't rebuild.** Packet inspection (Suricata), host monitoring (Wazuh) and
    a global reputation network (CrowdSec) are consumed, not reimplemented.
 8. **Measured, not claimed.** Detection numbers come from runnable tools (`tools/eval`),

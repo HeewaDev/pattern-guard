@@ -37,7 +37,7 @@ detection measured. General rules for every change:
 2. Indicators for it (recipe 1), or an analyser (recipe 3).
 3. Is the class safe to inspect in every header (like JNDI)? Then extend the `jndi_only`
    mapping in `Inspector::new`.
-4. Docs: the class list in `README.md`, `docs/GATEWAY.md` and `docs/FEATURES.md`. CHANGELOG "Added".
+4. Docs: the class list in `README.md`, `docs/gateway/README.md` and `docs/FEATURES.md`. CHANGELOG "Added".
 
 ## 3. Add a WAF analyser (structural detection)
 
@@ -86,7 +86,7 @@ Take `policy/rate_limit.rs` or `policy/protocol.rs` as the template.
    - If the layer needs the upstream's answer (like `[[operations]]`), return a ticket and
      settle it next to `op_ticket.complete(status)`.
 5. **The new layer name `xyz` is a public value.** It shows up in `pattern_guard.layer`,
-   `blocked_by{layer}` and the console. Document it in `docs/GATEWAY.md` (decisions) and
+   `blocked_by{layer}` and the console. Document it in `docs/gateway/decisions.md` (decisions) and
    `docs/OPERATIONS.md` (log queries).
 6. Tests: unit tests in the module and one end-to-end test in the feature's file under `tests/e2e/` (block, the status
    code, and detect mode). Add the example config.
@@ -101,7 +101,7 @@ returning a value.
 | Field | `#[serde(default = "d_name")]` on the section struct | `#[serde(default = "default_name")]` on `GuardConfig` / `AdaptiveConfig` |
 | Per actor? | — | also add it to `ActorOverride` and `EffectiveConfig` / `for_actor` |
 | Validate | `GatewayConfig::validate`, or the module's `compile` | `EffectiveConfig::validate` / `Config::validate` |
-| Document | `docs/GATEWAY.md`, `config/gateway.toml.example` | `docs/CONFIG.md`, `config/guard.toml.example` |
+| Document | `docs/gateway/`, `config/gateway.toml.example` | `docs/CONFIG.md`, `config/guard.toml.example` |
 
 Gateway sections use `deny_unknown_fields`. Older binaries therefore reject configs that use a new
 key, so mention the minimum version in the CHANGELOG. A rename is a breaking change.
@@ -133,7 +133,7 @@ key, so mention the minimum version in the CHANGELOG. A rename is a breaking cha
 2. Pick the source name: it prefixes entries in `IntelStore` and appears in reasons and metrics
    (`inc_feed`).
 3. Tests with real sample lines (positive, filtered by severity, malformed). Document it in
-   `docs/GATEWAY.md#threat-intelligence`.
+   `docs/gateway/api-and-intel.md#threat-intelligence`.
 
 Pull-based sources (like CrowdSec) get their own module and task in `start_background`.
 
@@ -156,4 +156,4 @@ endpoints as if the port had **no authentication**:
 - never return secrets (challenge key, CrowdSec key) or raw identifiers;
 - bound the size of what you return (the inventory stops at 10 000 routes).
 
-Document it in `docs/GATEWAY.md#admin-endpoints-admin_listen-keep-private`.
+Document it in `docs/gateway/lifecycle.md#admin-endpoints-admin_listen-keep-private`.

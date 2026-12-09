@@ -2,7 +2,7 @@
 # Setup: docs/DEPLOYMENT.md, section "systemd".
 [Unit]
 Description=Pattern-Guard Gateway
-Documentation=https://github.com/HeewaDev/pattern-guard/blob/main/docs/GATEWAY.md
+Documentation=https://github.com/HeewaDev/pattern-guard/blob/main/docs/gateway/README.md
 After=network-online.target
 Wants=network-online.target
 
@@ -11,7 +11,7 @@ User=pattern-guard
 Group=pattern-guard
 ExecStartPre=/usr/local/bin/pattern-guard-gateway --config /etc/pattern-guard/gateway.toml --check
 ExecStart=/usr/local/bin/pattern-guard-gateway --config /etc/pattern-guard/gateway.toml
-# `systemctl reload`: check the file, then reload it in place (docs/GATEWAY.md, "Reloading the config")
+# `systemctl reload`: check the file, then reload it in place (docs/gateway/lifecycle.md, "Reloading the config")
 ExecReload=/usr/local/bin/pattern-guard-gateway --config /etc/pattern-guard/gateway.toml --check
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always

@@ -250,7 +250,7 @@ browser made) still create ban entries and marks through `bans.ban_now`, which a
 forwarding still rewrites headers (`[response_headers]`, `forward_scores`, the client-IP
 headers) and `[deception]` still injects decoys. Repeat-offender bans are only counted and
 noted (`would ban for <n>s`); leak and exploit blocking happen only in prevent mode. The
-user-facing list is in [GATEWAY.md](../GATEWAY.md#what-detect-mode-still-does).
+user-facing list is in [gateway/decisions.md](../gateway/decisions.md#what-detect-mode-still-does).
 
 ### Forwarding (`proxy/forward/`)
 

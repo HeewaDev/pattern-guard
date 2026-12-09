@@ -8,7 +8,7 @@ These pages are also a searchable site: `scripts/build_docs.sh` builds them into
 | If you want to… | Read |
 |---|---|
 | Understand what Pattern-Guard is and what it can do today | [../README.md](../README.md) |
-| Put the gateway in front of an app | [GATEWAY.md](GATEWAY.md) → [DEPLOYMENT.md](DEPLOYMENT.md) |
+| Put the gateway in front of an app | [gateway/](gateway/README.md) → [DEPLOYMENT.md](DEPLOYMENT.md) |
 | Roll it out safely and run it day to day | [OPERATIONS.md](OPERATIONS.md) |
 | Embed the engine in your Rust service | [USE-CASES.md](USE-CASES.md) → [CONFIG.md](CONFIG.md) |
 | Understand or retrain the ML | [ML.md](ML.md) |
@@ -24,7 +24,7 @@ These pages are also a searchable site: `scripts/build_docs.sh` builds them into
 
 | Document | Contents |
 |---|---|
-| [GATEWAY.md](GATEWAY.md) | Gateway config, decisions, threat intel (CrowdSec, Suricata, Wazuh), WAF tuning, admin endpoints, limits |
+| [gateway/](gateway/README.md) | Gateway config, decisions, threat intel (CrowdSec, Suricata, Wazuh), WAF tuning, admin endpoints, limits |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Topology, build, TLS terminator (Caddy/nginx/CDN), systemd, integrations, multiple instances, sizing |
 | [OPERATIONS.md](OPERATIONS.md) | Rollout plan, decision-log queries, fixing false positives, Prometheus alerts, attack playbook, troubleshooting |
 | [CONFIG.md](CONFIG.md) | Every `guard.toml` key (behavioural engine) |

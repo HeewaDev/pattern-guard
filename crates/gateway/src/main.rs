@@ -20,7 +20,7 @@ async fn main() {
             }
             "-h" | "--help" => {
                 println!(
-                    "pattern-guard-gateway --config gateway.toml [--check]\n\nReverse proxy with WAF, behavioural ML, bot challenge and threat intel.\nSee docs/GATEWAY.md."
+                    "pattern-guard-gateway --config gateway.toml [--check]\n\nReverse proxy with WAF, behavioural ML, bot challenge and threat intel.\nSee docs/gateway/README.md."
                 );
                 return;
             }

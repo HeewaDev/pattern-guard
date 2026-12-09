@@ -376,7 +376,7 @@ impl ClientKind {
     }
 }
 
-/// `[clients]`: the kind of client of each route (see docs/GATEWAY.md#client-kinds).
+/// `[clients]`: the kind of client of each route (see docs/gateway/decisions.md#client-kinds).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ClientsConfig {

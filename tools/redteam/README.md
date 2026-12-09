@@ -31,7 +31,7 @@ compare with,
 `--max-wait-secs N` / `--wait-budget-secs N` for `Retry-After` (10 / 30), `--scenario NAME`
 and `--vuln NAME` (repeatable), `--config FILE` (another gateway config, with
 `{{UPSTREAM}}`), `--block-mode MODE` (answer blocks as `uniform`, `tarpit` (1 s),
-`fake_success` or `shadow`: see `[block_response]` in docs/GATEWAY.md), `--attacker-cmd CMD`
+`fake_success` or `shadow`: see `[block_response]` in docs/gateway/decisions.md), `--attacker-cmd CMD`
 (an external attacker), `--verbose` (one line per
 request on stderr). The exit status is 0 whatever the results: this measures, it does not
 gate.

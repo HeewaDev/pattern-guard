@@ -1,4 +1,4 @@
-//! `gateway.toml`. See docs/GATEWAY.md.
+//! `gateway.toml`. See docs/gateway/README.md.
 //!
 //! [`GatewayConfig`] is the whole file: its top-level keys, `load` and the limits
 //! constants are here. Each group of sections has a file with its types and defaults
@@ -53,7 +53,7 @@ pub enum Mode {
     /// body budget 503, broken framing 400, `[limits]` 429 or a dropped connection),
     /// response and forwarded headers are still rewritten (`[response_headers]`,
     /// `forward_scores`), trap and decoy hits still record bans, and `[deception]` still
-    /// injects decoys. See docs/GATEWAY.md#what-detect-mode-still-does.
+    /// injects decoys. See docs/gateway/decisions.md#what-detect-mode-still-does.
     Detect,
     /// Enforce: block, challenge, delay.
     #[default]
@@ -71,7 +71,7 @@ pub struct GatewayConfig {
     pub mode: Mode,
     /// With `mode = "prevent"`: the layers (`pattern_guard.layer` names) that only watch,
     /// as in detect mode, while the others are enforced. Ignored in detect mode. See
-    /// docs/GATEWAY.md#watching-some-layers.
+    /// docs/gateway/decisions.md#watching-some-layers.
     #[serde(default)]
     pub detect_layers: Vec<String>,
     /// Metrics, health and API inventory. Keep it on loopback or a private network.
@@ -117,7 +117,7 @@ pub struct GatewayConfig {
     pub challenge: ChallengeConfig,
     /// What kind of client each route serves (`browser`, `app`, `server`), so the
     /// behavioural engine's unsure verdict is never answered with a challenge the client
-    /// can't solve (see docs/GATEWAY.md#client-kinds).
+    /// can't solve (see docs/gateway/decisions.md#client-kinds).
     #[serde(default)]
     pub clients: ClientsConfig,
     #[serde(default)]
@@ -128,14 +128,14 @@ pub struct GatewayConfig {
     pub feeds: Vec<FeedConfig>,
     #[serde(default)]
     pub log: LogConfig,
-    /// Custom firewall rules, evaluated in order (see docs/GATEWAY.md#custom-rules).
+    /// Custom firewall rules, evaluated in order (see docs/gateway/rules.md#custom-rules).
     #[serde(default)]
     pub rules: Vec<RuleConfig>,
-    /// Rate limits per route and key (see docs/GATEWAY.md#rate-limits).
+    /// Rate limits per route and key (see docs/gateway/rules.md#rate-limits).
     #[serde(default)]
     pub rate_limits: Vec<RateLimitConfig>,
     /// Business operations: per-account limits, allowed sources, replay protection
-    /// (see docs/GATEWAY.md#business-operations).
+    /// (see docs/gateway/rules.md#business-operations).
     #[serde(default)]
     pub operations: Vec<OperationConfig>,
     /// Login protection: failures per account across IPs, accounts tried per IP.
@@ -182,26 +182,26 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub geo: GeoConfig,
     /// Keep learned state (behaviour, reputation, a generated clearance key) across
-    /// restarts (see docs/GATEWAY.md#persistence).
+    /// restarts (see docs/gateway/lifecycle.md#persistence).
     #[serde(default)]
     pub persistence: PersistenceConfig,
     /// Decoys in HTML pages and robots.txt; touching one bans the client (see
-    /// docs/GATEWAY.md#deception).
+    /// docs/gateway/bans-and-deception.md#deception).
     #[serde(default)]
     pub deception: DeceptionConfig,
-    /// How an enforced block is answered (see docs/GATEWAY.md#block-responses).
+    /// How an enforced block is answered (see docs/gateway/decisions.md#block-responses).
     #[serde(default)]
     pub block_response: BlockResponseConfig,
     /// API discovery against the application's OpenAPI description (see
-    /// docs/GATEWAY.md#api-discovery).
+    /// docs/gateway/api-and-intel.md#api-discovery).
     #[serde(default)]
     pub api: ApiConfig,
-    /// Verified user identity from a JWT (see docs/GATEWAY.md#verified-identity).
+    /// Verified user identity from a JWT (see docs/gateway/identity.md#verified-identity).
     /// Absent = no identity: every request is its client IP.
     #[serde(default)]
     pub identity: Option<IdentityConfig>,
     /// Broken object level authorization: verified users touching objects that aren't
-    /// theirs (see docs/GATEWAY.md#bola-detection). Needs `[identity]`.
+    /// theirs (see docs/gateway/bola.md#bola-detection). Needs `[identity]`.
     #[serde(default)]
     pub bola: BolaConfig,
     /// A secret header added to every upstream request, so the application can refuse

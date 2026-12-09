@@ -104,7 +104,7 @@ Prometheus metrics, a JSON decision log for your SIEM, a web console on the admi
 ## Quick start
 
 It starts in `mode = "detect"`: it logs what each layer would do and enforces none of it
-([what it still does](docs/GATEWAY.md#what-detect-mode-still-does), such as refusing a body over `max_body_bytes`).
+([what it still does](docs/gateway/decisions.md#what-detect-mode-still-does), such as refusing a body over `max_body_bytes`).
 
 With Docker (the gateway in front of a demo application):
 
@@ -180,7 +180,7 @@ config/      example configs          deploy/   Docker, systemd, Helm, Grafana, 
 ui/          the admin console        docs/     documentation
 ```
 
-Documentation: [index](docs/README.md) · [gateway](docs/GATEWAY.md) ·
+Documentation: [index](docs/README.md) · [gateway](docs/gateway/README.md) ·
 [deployment](docs/DEPLOYMENT.md) · [operations](docs/OPERATIONS.md) ·
 [architecture](docs/ARCHITECTURE.md) · [behavioural model](docs/ML.md) ·
 [features and status](docs/FEATURES.md) · [live findings](docs/LIVE-FINDINGS.md) · [benchmarks](docs/BENCHMARKS.md) ·

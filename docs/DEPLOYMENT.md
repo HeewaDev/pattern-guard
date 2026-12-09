@@ -13,13 +13,13 @@ internet ─► TLS terminator (Caddy / nginx / HAProxy / cloud LB / CDN)
 ```
 
 The gateway speaks HTTP/1.1, or terminates TLS itself with HTTP/2 (`[tls]`, see
-[GATEWAY.md](GATEWAY.md#tls-http2-and-ja4)), which also gives it each client's JA4 TLS
+[gateway/connections.md](gateway/connections.md#tls-http2-and-ja4)), which also gives it each client's JA4 TLS
 fingerprint. Otherwise put TLS, HTTP/2/3 and certificates in the terminator in front of it,
 and list that hop in `client_ip.trusted_proxies`. Your app should only accept
 traffic from the gateway (bind it to localhost, or firewall it), otherwise attackers can
 go around the gateway. Where the app has to stay reachable some other way, turn on
 `[origin_auth]` and have the app refuse requests without the gateway's secret header
-(see [GATEWAY.md](GATEWAY.md#origin-authentication)).
+(see [gateway/hardening.md](gateway/hardening.md#origin-authentication)).
 
 ## 0. Docker (quickest)
 
@@ -39,7 +39,7 @@ docker run --rm -v "$PWD/gateway.toml:/etc/pattern-guard/gateway.toml:ro" patter
   requests in progress `limits.shutdown_grace_secs` (default 7) to finish, and after that writes the
   queued decision-log lines. Docker kills a container 10 s after SIGTERM by default, so
   give it a few seconds more (`--stop-timeout 15`, or `stop_grace_period: 15s` in
-  compose). See [GATEWAY.md](GATEWAY.md#graceful-shutdown).
+  compose). See [gateway/lifecycle.md](gateway/lifecycle.md#graceful-shutdown).
 
 - The image (~125 MB, Debian slim) runs as an unprivileged user (uid 10001). It contains
   `pattern-guard-gateway`, the `pattern-guard` CLI and the example configs in
@@ -49,9 +49,9 @@ docker run --rm -v "$PWD/gateway.toml:/etc/pattern-guard/gateway.toml:ro" patter
   `/var/log/pattern-guard` volume, learned state (`[persistence]`) in
   `/var/lib/pattern-guard/state.json`. Mount your own config over it, and keep
   `/var/lib/pattern-guard` on a named volume: otherwise every new container starts with
-  nothing learned (see [GATEWAY.md](GATEWAY.md#persistence)).
+  nothing learned (see [gateway/lifecycle.md](gateway/lifecycle.md#persistence)).
 - Publish the admin port (9901) on a private address only, and give it a token
-  (`[admin] token_env`, see [GATEWAY.md](GATEWAY.md#admin-endpoints-admin_listen-keep-private)):
+  (`[admin] token_env`, see [gateway/lifecycle.md](gateway/lifecycle.md#admin-endpoints-admin_listen-keep-private)):
   it lifts bans and shows the decisions. Its console is at `http://127.0.0.1:9901/`
   (through an SSH tunnel from your machine: `ssh -L 9901:127.0.0.1:9901 server`).
 - [deploy/docker/compose.yml](../deploy/docker/compose.yml) runs the gateway in front of a
@@ -90,7 +90,7 @@ pattern-guard-gateway --config /etc/pattern-guard/gateway.toml --check
 ## 2. TLS terminator in front
 
 Or keep your proxy and only ask the gateway: `[authz]` answers nginx's `auth_request` and
-Envoy's `ext_authz` (see [GATEWAY.md](GATEWAY.md#decision-endpoint-nginx-auth_request-envoy-ext_authz));
+Envoy's `ext_authz` (see [gateway/decision-endpoint.md](gateway/decision-endpoint.md#decision-endpoint-nginx-auth_request-envoy-ext_authz));
 it sees no bodies and no answers, so it judges less than a gateway in the request path.
 
 Or none: `[tls]` with your certificate (Let's Encrypt's `fullchain.pem` and `privkey.pem`
@@ -178,7 +178,7 @@ journalctl -u pattern-guard-gateway -f
 ```
 
 `systemctl stop` and `systemctl restart` send SIGTERM: the gateway drains (see
-[GATEWAY.md](GATEWAY.md#graceful-shutdown)) and exits within `limits.shutdown_grace_secs`
+[gateway/lifecycle.md](gateway/lifecycle.md#graceful-shutdown)) and exits within `limits.shutdown_grace_secs`
 plus about a second. `TimeoutStopSec` must stay above that, or systemd kills it before
 the decision log is written and the learned state is saved.
 
@@ -227,7 +227,7 @@ change the LAPI's `listen_uri`.
 
 To push the gateway's own bans to CrowdSec (so the host firewall bouncer drops those
 clients too), add a machine and `push = true`
-([GATEWAY.md](GATEWAY.md#threat-intelligence)):
+([gateway/api-and-intel.md](gateway/api-and-intel.md#threat-intelligence)):
 
 ```bash
 sudo cscli machines add pattern-guard --password "$(openssl rand -hex 24)" -f /dev/null
@@ -247,7 +247,7 @@ block_secs = 3600
 - *Wazuh → gateway:* add a `[[feeds]] kind = "wazuh"` entry with
   `path = "/var/ossec/logs/alerts/alerts.json"`.
 - *Gateway → Wazuh:* have the Wazuh agent read `/var/log/pattern-guard/decisions.jsonl`
-  as JSON. A rule example is in [GATEWAY.md](GATEWAY.md#threat-intelligence).
+  as JSON. A rule example is in [gateway/api-and-intel.md](gateway/api-and-intel.md#threat-intelligence).
 
 **Prometheus**: scrape `http://127.0.0.1:9901/metrics`. Alert examples are in
 [OPERATIONS.md](OPERATIONS.md#metrics-and-alerts).
@@ -292,7 +292,7 @@ it. Both recipes below were tested with nginx 1.27:
   location = /pattern-guard {
       internal;
       proxy_pass http://127.0.0.1:9100/authz;
-      # ... as in GATEWAY.md
+      # ... as in gateway/decision-endpoint.md
       proxy_connect_timeout 1s;
       proxy_read_timeout 2s;
       error_page 500 502 503 504 = @pattern_guard_down;
@@ -334,7 +334,7 @@ Failing open trades protection for availability while the gateway is down: alert
   reload (`systemctl reload pattern-guard-gateway`, or `kill -HUP`): baselines are kept,
   and a reload doesn't switch to a model trained for another version's features. Most
   config changes reload the same way; the few that need a restart are listed in
-  [GATEWAY.md](GATEWAY.md#reloading-the-config).
+  [gateway/lifecycle.md](gateway/lifecycle.md#reloading-the-config).
 - The `[persistence]` state files carry format versions. A release that can't read the
   previous ones says so in one warning line at startup, keeps the unusable file as
   `<file>.bad` and starts with nothing learned for that part only: an engine with a new
@@ -348,7 +348,7 @@ The first weeks in front of a real application: the gateway inspects, scores and
 everything and enforces no layer's decision, so a false positive costs a log line, not a
 customer. It still refuses what it can't take in (a body over `max_body_bytes` gets 413),
 rewrites some headers and records trap bans: see
-[GATEWAY.md](GATEWAY.md#what-detect-mode-still-does).
+[gateway/decisions.md](gateway/decisions.md#what-detect-mode-still-does).
 This is how a real false-block rate gets measured before anything is enforced.
 
 **Before you start**
@@ -364,7 +364,7 @@ This is how a real false-block rate gets measured before anything is enforced.
   host or Kubernetes, and your domain points at it. The application can stay where it
   is, also on a hosting or serverless platform (Vercel, Netlify, Render, …): give its
   platform URL as `upstream = "https://my-app.example-platform.app"` with
-  `preserve_host = false` ([GATEWAY.md](GATEWAY.md#quick-start)). Then make the platform
+  `preserve_host = false` ([gateway/decisions.md](gateway/decisions.md#quick-start)). Then make the platform
   URL reachable only through the gateway if the platform allows it (`[origin_auth]` sends
   a secret header the app can require), or attackers can go around the gateway.
 - **WebSockets** are passed through with `[websocket] enabled = true` (their paths in

@@ -15,7 +15,7 @@ Rules:
 
 Detect mode. Running: the WAF with `[waf.near_duplicate]`, the behavioural engine and
 `[sessions]` (log). Also running, because they are on by default and act in detect mode too
-([what detect mode still does](GATEWAY.md#what-detect-mode-still-does)): `[protocol]` (judged,
+([what detect mode still does](gateway/decisions.md#what-detect-mode-still-does)): `[protocol]` (judged,
 not enforced), `max_body_bytes` and `[limits]` (refusals before any layer: 413, 408, 503,
 400, 429) and the API inventory. `[bans]` is enabled in the config; in detect mode it logs
 `would ban` and bans nothing (A-5). Gateway at commit `3c4b304` since 2026-12-02 00:06 UTC

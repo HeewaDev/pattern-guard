@@ -1,4 +1,4 @@
-# Pattern-Guard Gateway example config. Full reference: docs/GATEWAY.md
+# Pattern-Guard Gateway example config. Full reference: docs/gateway/README.md
 #   pattern-guard-gateway --config gateway.toml --check   # validate
 #   pattern-guard-gateway --config gateway.toml
 
@@ -13,7 +13,7 @@ upstream = "http://127.0.0.1:3000"     # your application: http:// or https://
 #   pass-through: a body over max_body_bytes still gets 413 (raise it for uploads), slow
 #   bodies 408, [limits] 429 / 503, headers are still rewritten ([response_headers],
 #   forward_scores), and trap and decoy hits still record bans. See
-#   docs/GATEWAY.md#what-detect-mode-still-does
+#   docs/gateway/decisions.md#what-detect-mode-still-does
 # "prevent": block, challenge and delay.
 mode = "detect"
 # With "prevent": layers that only watch, logged as detect mode logs them and never
@@ -70,7 +70,7 @@ header = "x-forwarded-for"
 # the parameter's name (/api/orders/{order}). Counts per user and endpoint within
 # window_secs, of objects that aren't the user's own; 0 turns one off. action is
 # independent of mode: "log" (default) records only; "challenge" / "block" apply in
-# prevent mode (never towards IP bans). See docs/GATEWAY.md#bola-detection.
+# prevent mode (never towards IP bans). See docs/gateway/bola.md#bola-detection.
 # [bola]
 # enabled = true                         # false: off, endpoints kept ([identity] not needed)
 # action = "log"
@@ -334,7 +334,7 @@ ban_secs = 3600
 # prefetch, a clicked link: Fetch Metadata, a foreign Referer, an old Safari) or a link
 # previewer is only logged, because a third party can cause that. The key in the body or
 # the target and the field are not looked for on waf.exclude_paths and skip_waf routes.
-# Only uncompressed pages get decoys. See docs/GATEWAY.md.
+# Only uncompressed pages get decoys. See docs/gateway/bans-and-deception.md.
 [deception]
 enabled = false
 secret = ""                   # hex, ≥ 32 chars; empty = derived from the challenge key
@@ -350,7 +350,7 @@ challenge_fingerprint = false # needs client_ip.fingerprint_header; shared by wh
 # tarpit: the uniform answer dripped out over tarpit_secs (at most tarpit_max at once).
 # fake_success: a plausible empty 200 (HTML page, {} or []). shadow: forwarded to a sandbox.
 # The decision log keeps the real layer and status, plus pattern_guard.response_mode.
-# A person blocked by mistake gets no message with fake_success / shadow: see docs/GATEWAY.md.
+# A person blocked by mistake gets no message with fake_success / shadow: see docs/gateway/decisions.md.
 [block_response]
 mode = "standard"
 standard_layers = []          # e.g. ["rate_limit", "operation"] for API clients

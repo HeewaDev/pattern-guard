@@ -6,7 +6,7 @@ regexes and five Aho-Corasick automata) and shared across threads.
 
 Detection results and their history are in [../FEATURES.md](../FEATURES.md) and
 [../RESEARCH.md](../RESEARCH.md). Tuning from the operator's side is in
-[../GATEWAY.md](../GATEWAY.md#waf-tuning).
+[../gateway/waf.md](../gateway/waf.md#waf-tuning).
 
 ## Public API
 
@@ -182,7 +182,7 @@ A body that fails to parse as multipart falls back to whole-body inspection.
   type, or any body whose content reads as JSON or a form (applications parse those whatever the
   type says). A file (binary content, plain text, CSV under another type or none) is not flagged:
   its head is inspected and binary content is searched whole for server code. Why a block rather
-  than a log line, with the numbers: [GATEWAY.md](../GATEWAY.md#waf-tuning).
+  than a log line, with the numbers: [gateway/waf.md](../gateway/waf.md#waf-tuning).
 
 ## Testing
 

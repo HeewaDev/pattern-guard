@@ -370,7 +370,7 @@ fn d_sessions_max() -> usize {
     100_000
 }
 
-/// See docs/GATEWAY.md#origin-authentication.
+/// See docs/gateway/hardening.md#origin-authentication.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OriginAuthConfig {
