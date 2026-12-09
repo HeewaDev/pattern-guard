@@ -119,7 +119,8 @@ crate also depends on `pattern-guard-eval` (the simulator); both are unpublished
 
 | Workflow / job | When | What |
 |---|---|---|
-| `rust.yml` · `check` | every push and pull request to `main` | Rust **1.85** (the MSRV, also the Docker build image): `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace`, `cargo bench --workspace --no-run` |
+| `rust.yml` · `check` | every push and pull request to `main` | Rust **1.85** (the MSRV, also the Docker build image): `scripts/check_file_lines.sh` (no file over 500 lines), `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace` |
+| `rust.yml` · `bench` | same | Rust 1.85: `cargo bench --workspace --no-run`, beside `check` instead of after it. Every Rust job caches its dependencies' builds (`Swatinem/rust-cache`) |
 | `rust.yml` · `stable` | same | newest stable Rust: `cargo test --workspace`, `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` |
 | `rust.yml` · `deny` | same | `cargo-deny` with `deny.toml`: permissive licences only, every RustSec advisory fails, crates.io only |
 | `eval.yml` | every push to `main`, pull requests touching `crates/waf`, `crates/engine`, `tools/eval` or the data scripts, by hand | fetches the pinned data (`tools/eval/data` cached, keyed on `datasets.sha256` and the fetch script), runs `scripts/eval_gates.sh`: fails below a gate; the gate table, every evaluation's output and the hold-out numbers (not gated) go to the job summary |

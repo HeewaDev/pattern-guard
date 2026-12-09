@@ -9,15 +9,18 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Each job caches its dependencies' builds (Swatinem/rust-cache: ~/.cargo and target/, keyed
+# on the toolchain, Cargo.lock and the job), so a push compiles only the workspace's own crates.
 jobs:
   check:
-    name: MSRV 1.85 (fmt, clippy, test, bench build)
+    name: MSRV 1.85 (fmt, clippy, test)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - name: no file over 500 lines (scripts/file-lines-allowlist.txt may only shrink)
         run: scripts/check_file_lines.sh
       - name: cargo fmt
@@ -26,6 +29,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --workspace --verbose
+
+  # A release build of its own: beside the tests instead of after them.
+  bench:
+    name: MSRV 1.85 (bench build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85
+      - uses: Swatinem/rust-cache@v2
       - name: compile benchmarks
         run: cargo bench --workspace --no-run
 
@@ -35,6 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: cargo test
         run: cargo test --workspace
       - name: cargo doc
