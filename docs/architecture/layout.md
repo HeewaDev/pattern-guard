@@ -2,7 +2,7 @@
 
 The owner's rule (2026-12-09): **no file over 500 lines** — code, tests and documents. A file
 that grows past it is a sign that it holds more than one idea. This page is the design the code
-is being moved to; [target.md](target.md) records the earlier, larger plan (state split,
+was moved to, by 2026-12-09 evening (no file is over the limit now); [target.md](target.md) records the earlier, larger plan (state split,
 pipeline as data), which still holds.
 
 ## Rules
@@ -41,7 +41,8 @@ change is open in that crate. Before the first commit and after the last:
 `scripts/check_file_lines.sh` fails CI when a tracked file (code, tests, configuration,
 documents) is over 500 lines, unless it is listed in `scripts/file-lines-allowlist.txt` with
 its size when the rule came in. A listed file may only shrink, and leaves the list once it is
-under the limit. New files are never listed. The list is the remaining work.
+under the limit. New files are never listed. The list held 60 files when the rule came in
+and has been empty since the evening of 2026-12-09: any file over 500 lines now fails CI.
 
 ## Engine (`crates/engine`)
 
@@ -145,10 +146,10 @@ tests/bypass_regressions/   main.rs + one file per attack class (was one file, 1
 
 ## Gateway (`crates/gateway`)
 
-About 35 files are over the limit. Two of them are the gateway's spine and need real design,
-not only moves: `proxy::handle` is **one 915-line function** (finding F1 of
-[target.md](target.md), which measured 440 lines in November), and `config.rs` holds every
-section's schema, defaults and validation (2 441 lines without its tests). The rest are
+About 35 files were over the limit. Two of them were the gateway's spine and needed real design,
+not only moves: `proxy::handle` was **one 915-line function** (finding F1 of
+[target.md](target.md), which measured 440 lines in November), and `config.rs` held every
+section's schema, defaults and validation (2 441 lines without its tests). The rest were
 feature modules that split by concern, and test files.
 
 ```
@@ -195,5 +196,5 @@ tests/
   limits/                   (was limits.rs, 888): the same, by limit
 ```
 
-The `proxy::handle` split is done last and alone, with the end-to-end tests as its proof:
+The `proxy::handle` split was done last and alone, with the end-to-end tests as its proof:
 it is the one change here that moves control flow, not only code.

@@ -72,7 +72,9 @@ lost 1 659 of 1 679 requests). At paranoia 2, 372 130 of the 419 272 refusals ar
 sites with 513 323 requests held out). The development half may be read and tuned on to
 reduce these false positives; the hold-out half is only ever measured
 (`HALF=holdout scripts/bench_openappsec.sh`), and later results on this page are judged by
-it. The attack set stays hold-out as a whole.
+it. The attack set stayed hold-out as a whole until 2026-12-09, when it was split in two
+the same way, request by request (`tools/eval/openappsec/split_attacks.py`; see the last
+results below).
 
 ### After the false-positive work of 2026-12-04
 
