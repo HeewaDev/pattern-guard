@@ -18,7 +18,7 @@ use crate::state::{Compiled, State};
 
 /// The honeypot trap the request's path names, and why a hit on it is only logged. A
 /// hit that isn't only logged bans the client at once.
-pub(in crate::proxy) fn trap(
+pub(super) fn trap(
     state: &State,
     c: &Compiled,
     ctx: &RequestCtx,
@@ -43,12 +43,7 @@ pub(in crate::proxy) fn trap(
 /// unless a browser did it for a page (logged only); an earlier touch marks the account,
 /// subnet and fingerprint. `payload`: whether the request's target and body are
 /// inspected.
-pub(in crate::proxy) fn decoy(
-    state: &State,
-    c: &Compiled,
-    ctx: &RequestCtx,
-    payload: bool,
-) -> Deceived {
+pub(super) fn decoy(state: &State, c: &Compiled, ctx: &RequestCtx, payload: bool) -> Deceived {
     let decoy = crate::policy::deception::check(
         c,
         &state.learned,
@@ -68,7 +63,7 @@ pub(in crate::proxy) fn decoy(
 }
 
 /// `[protocol]`: a request refused for its form, with the violation's own status.
-pub(in crate::proxy) fn raise_protocol(verdict: &mut Verdict, violation: Option<&Violation>) {
+pub(super) fn raise_protocol(verdict: &mut Verdict, violation: Option<&Violation>) {
     if let Some(v) = violation {
         verdict.raise(
             Signal::new(
@@ -85,11 +80,7 @@ pub(in crate::proxy) fn raise_protocol(verdict: &mut Verdict, violation: Option<
 }
 
 /// A trap hit: a block, or an allowed line when it was only logged.
-pub(in crate::proxy) fn raise_trap(
-    verdict: &mut Verdict,
-    trap: Option<&str>,
-    logged: Option<&'static str>,
-) {
+pub(super) fn raise_trap(verdict: &mut Verdict, trap: Option<&str>, logged: Option<&'static str>) {
     match (trap, logged) {
         (Some(t), None) => {
             verdict.raise(Signal::new(Action::Block, Layer::Trap, format!("trap:{t}")));
@@ -103,7 +94,7 @@ pub(in crate::proxy) fn raise_trap(
 }
 
 /// A decoy touched: a block (layer `trap`), or an allowed line when it was only logged.
-pub(in crate::proxy) fn raise_decoy(verdict: &mut Verdict, decoy: &Deceived) {
+pub(super) fn raise_decoy(verdict: &mut Verdict, decoy: &Deceived) {
     if let Some(k) = decoy.touch {
         let reason = format!("trap:decoy:{}", k.as_str());
         verdict.raise(Signal::new(Action::Block, Layer::Trap, reason));
@@ -115,7 +106,7 @@ pub(in crate::proxy) fn raise_decoy(verdict: &mut Verdict, decoy: &Deceived) {
 }
 
 /// The first terminal custom rule (an `allow` rule never gets here: it is a shortcut).
-pub(in crate::proxy) fn raise_rule(verdict: &mut Verdict, rule: &RuleOutcome) {
+pub(super) fn raise_rule(verdict: &mut Verdict, rule: &RuleOutcome) {
     if let Some((a, name)) = &rule.terminal {
         let a = match a {
             RuleAction::Block => Action::Block,
@@ -127,7 +118,7 @@ pub(in crate::proxy) fn raise_rule(verdict: &mut Verdict, rule: &RuleOutcome) {
 }
 
 /// `[geo]`: the client's country, blocked or challenged.
-pub(in crate::proxy) fn raise_geo(verdict: &mut Verdict, c: &Compiled, country: Option<&str>) {
+pub(super) fn raise_geo(verdict: &mut Verdict, c: &Compiled, country: Option<&str>) {
     let geo = match c.geo_policy.verdict(country) {
         Some(crate::geo::GeoVerdict::Block) => Some(Action::Block),
         Some(crate::geo::GeoVerdict::Challenge) => Some(Action::Challenge),
@@ -143,7 +134,7 @@ pub(in crate::proxy) fn raise_geo(verdict: &mut Verdict, c: &Compiled, country: 
 }
 
 /// A rate limit exceeded: a block answers 429 with `Retry-After`.
-pub(in crate::proxy) fn raise_rate_limit(verdict: &mut Verdict, limit: Option<&LimitHit>) {
+pub(super) fn raise_rate_limit(verdict: &mut Verdict, limit: Option<&LimitHit>) {
     if let Some(hit) = limit {
         let a = match hit.action {
             LimitAction::Block => Action::Block,
@@ -161,7 +152,7 @@ pub(in crate::proxy) fn raise_rate_limit(verdict: &mut Verdict, limit: Option<&L
 }
 
 /// A business operation's or a login's check that failed, answered with its own status.
-pub(in crate::proxy) fn raise_operation(verdict: &mut Verdict, op_hit: Option<&OpHit>) {
+pub(super) fn raise_operation(verdict: &mut Verdict, op_hit: Option<&OpHit>) {
     if let Some(hit) = op_hit {
         let a = match hit.action {
             OperationAction::Block => Action::Block,
@@ -196,7 +187,7 @@ pub(in crate::proxy) fn raise_operation(verdict: &mut Verdict, op_hit: Option<&O
 }
 
 /// The `log` rules that matched: a reason each, never an action.
-pub(in crate::proxy) fn raise_rule_logged(verdict: &mut Verdict, rule: &RuleOutcome) {
+pub(super) fn raise_rule_logged(verdict: &mut Verdict, rule: &RuleOutcome) {
     for name in &rule.logged {
         verdict.raise(Signal::new(
             Action::Allow,

@@ -20,7 +20,7 @@ use crate::state::{Compiled, State};
 /// counted), what it left out and what a higher paranoia level alone would block; every
 /// value's score, also below `log_score`; and the near-duplicate matcher, which saw the
 /// same values.
-pub(in crate::proxy) fn inspect<'a>(
+pub(super) fn inspect<'a>(
     state: &'a State,
     c: &'a Compiled,
     ctx: &RequestCtx,
@@ -69,7 +69,7 @@ pub(in crate::proxy) fn inspect<'a>(
 
 /// The WAF's block: its strongest finding, at or over `block_score`. Returns that
 /// finding's class (what `[sessions]` reads).
-pub(in crate::proxy) fn raise(
+pub(super) fn raise(
     verdict: &mut Verdict,
     c: &Compiled,
     findings: &[Finding],
@@ -95,7 +95,7 @@ pub(in crate::proxy) fn raise(
 /// `policy::near_duplicate`. Returns whether the client had a WAF block (an exploit
 /// probe, for `[exploit_detection]`) and whether this request is a near-duplicate of
 /// one (for `[sessions]`).
-pub(in crate::proxy) fn raise_near_duplicate(
+pub(super) fn raise_near_duplicate(
     verdict: &mut Verdict,
     state: &State,
     c: &Compiled,

@@ -15,12 +15,7 @@ use crate::proxy::{Action, Layer, Respond, Signal, Verdict};
 use crate::state::{Compiled, State};
 
 /// Verified identity: only a token that checks out names a user.
-pub(in crate::proxy) fn user(
-    state: &State,
-    c: &Compiled,
-    ctx: &RequestCtx,
-    now: u64,
-) -> Option<User> {
+pub(super) fn user(state: &State, c: &Compiled, ctx: &RequestCtx, now: u64) -> Option<User> {
     c.identity.as_ref().and_then(|i| {
         let counts = &state.runtime.metrics.identity_tokens;
         i.user(&ctx.parts.headers, now, counts)
@@ -29,7 +24,7 @@ pub(in crate::proxy) fn user(
 
 /// BOLA: a verified user on an object endpoint (settled with the response, through the
 /// ticket), with the route's data label: personal data makes its thresholds stricter.
-pub(in crate::proxy) fn bola<'a>(
+pub(super) fn bola<'a>(
     state: &State,
     c: &'a Compiled,
     ctx: &RequestCtx,
@@ -56,12 +51,7 @@ pub(in crate::proxy) fn bola<'a>(
 
 /// `[api] enforce`: what the OpenAPI spec doesn't allow, under `enforce_paths`: a block
 /// (400) with `enforce = "block"`, else a note.
-pub(in crate::proxy) fn raise_schema(
-    verdict: &mut Verdict,
-    state: &State,
-    c: &Compiled,
-    ctx: &RequestCtx,
-) {
+pub(super) fn raise_schema(verdict: &mut Verdict, state: &State, c: &Compiled, ctx: &RequestCtx) {
     let acfg = &c.cfg.api;
     if let (Some(spec), true) = (c.api_spec.as_deref(), acfg.enforce != SpecEnforce::Off) {
         let view = crate::policy::path::PathView::new(ctx.parts.uri.path());
@@ -102,7 +92,7 @@ pub(in crate::proxy) fn raise_schema(
 }
 
 /// `[bola]`: what the user's reads of other users' objects come to.
-pub(in crate::proxy) fn raise_bola(verdict: &mut Verdict, bola_hit: Option<&BolaHit>) {
+pub(super) fn raise_bola(verdict: &mut Verdict, bola_hit: Option<&BolaHit>) {
     if let Some(hit) = bola_hit {
         let a = match hit.action {
             BolaAction::Block => Action::Block,

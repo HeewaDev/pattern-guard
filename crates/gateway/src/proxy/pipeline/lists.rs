@@ -8,14 +8,14 @@ use crate::proxy::{Action, Layer, Signal, Verdict};
 use crate::state::Compiled;
 
 /// The deny list.
-pub(in crate::proxy) fn raise_deny(verdict: &mut Verdict, c: &Compiled, ip: IpAddr) {
+pub(super) fn raise_deny(verdict: &mut Verdict, c: &Compiled, ip: IpAddr) {
     if any_contains(&c.deny, ip) {
         verdict.raise(Signal::new(Action::Block, Layer::DenyList, "deny_list"));
     }
 }
 
 /// The challenge list.
-pub(in crate::proxy) fn raise_challenge(verdict: &mut Verdict, c: &Compiled, ip: IpAddr) {
+pub(super) fn raise_challenge(verdict: &mut Verdict, c: &Compiled, ip: IpAddr) {
     if any_contains(&c.challenge_list, ip) {
         verdict.raise(Signal::new(
             Action::Challenge,

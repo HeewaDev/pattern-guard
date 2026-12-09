@@ -26,7 +26,7 @@ pub(in crate::proxy) struct Session {
 }
 
 impl Session {
-    pub(in crate::proxy) fn new(c: &Compiled, keys: Option<Keys>) -> Self {
+    pub(super) fn new(c: &Compiled, keys: Option<Keys>) -> Self {
         let scfg = &c.cfg.sessions;
         let block = scfg.action == crate::config::LeakAction::Block && c.enforces(Layer::Session);
         let block_for =
@@ -56,7 +56,7 @@ impl Session {
 
 /// An account a decision blocked, from any address. Returns the request's session keys
 /// (`None` with `[sessions]` off).
-pub(in crate::proxy) fn raise_account(
+pub(super) fn raise_account(
     verdict: &mut Verdict,
     state: &State,
     c: &Compiled,

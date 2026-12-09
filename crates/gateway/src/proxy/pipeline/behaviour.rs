@@ -15,7 +15,7 @@ use crate::util::header_str;
 
 /// The request as the engine sees it, the kind of client its route has, and the engine's
 /// assessment (always recorded, even if another layer blocks).
-pub(in crate::proxy) fn assess(
+pub(super) fn assess(
     state: &State,
     c: &Compiled,
     ctx: &RequestCtx,
@@ -62,7 +62,7 @@ pub(in crate::proxy) fn assess(
 /// The engine's decision: only noted for a crawler from its published ranges
 /// (`[verified_bots]`); otherwise raised, an unsure engine (`Challenge`) as what the
 /// route's clients can answer.
-pub(in crate::proxy) fn raise(
+pub(super) fn raise(
     verdict: &mut Verdict,
     c: &Compiled,
     assessment: &Assessment,

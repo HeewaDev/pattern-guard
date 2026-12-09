@@ -36,17 +36,15 @@ use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
 use payload::WafFindings;
-use pipeline::sessions::{self, Session};
-use pipeline::{api, behaviour, gatekeeper, intel, lists, waf};
+use pipeline::{Ruling, Tickets, sessions};
 use responses::{respond, wants_html};
 
-use crate::config::{Mode, RuleAction};
+use crate::config::RuleAction;
 use crate::hardening::exploit::Watch;
 use crate::ipnet::any_contains;
 use crate::observability::discovery;
-use crate::policy::sessions::{Evidence, Stage, recon_path};
+use crate::policy::sessions::{Evidence, Stage};
 use crate::state::{Compiled, State};
-use crate::util::header_str;
 
 pub type Body = BoxBody<Bytes, hyper::Error>;
 
@@ -94,128 +92,41 @@ pub async fn handle(
     if matches!(rule.terminal, Some((RuleAction::Allow, _))) {
         return Ok(trusted(&state, &c, ctx, upgrade.take()).await);
     }
-    // ---- verified identity: only a token that checks out names a user ----
-    let now = crate::util::now_secs();
-    let user = api::user(&state, &c, &ctx, now);
-    let limit = c
-        .rate_limits
-        .check(&state.learned.rate_buckets, ctx.ip, &ctx.parts);
-    // business operations and logins (settled with the upstream status below)
-    let (op_hit, op_ticket) =
-        c.operations
-            .check(&state.learned.operations, ctx.ip, &ctx.parts, &ctx.body);
-    // BOLA: a verified user on an object endpoint (settled with the response below)
-    let (bola_hit, mut bola_ticket) = api::bola(&state, &c, &ctx, user, now);
-    let violation = c.protocol.check(&ctx.parts);
-    let (trap, trap_logged) = gatekeeper::trap(&state, &c, &ctx);
-    // Payload inspection (the WAF, the decoy key and field) is off for exempted paths
-    // and `skip_waf` rules.
-    let payload = payload::inspected(&c, ctx.parts.uri.path(), rule.skip_waf);
-    let decoy = gatekeeper::decoy(&state, &c, &ctx, payload);
-
-    // ---- behavioural ML (always recorded, even if another layer blocks) ----
-    let (event, client_kind, assessment) = behaviour::assess(&state, &c, &ctx, user);
-
-    // ---- WAF (and near-duplicates of payloads this client had blocked) ----
-    let (near, seen, found) = waf::inspect(&state, &c, &ctx, payload);
-    let WafFindings {
-        findings,
-        excluded: waf_excluded,
-        detection_only,
-    } = found;
-
-    // ---- reputation ----
-    let intel = state.learned.intel.lookup(ctx.ip);
-
-    // ---- fuse: raise order = tie-break order (see verdict/); `detect_layers` (prevent
-    // mode) only watch ----
-    let mut verdict = Verdict::watching(c.watched);
-    lists::raise_deny(&mut verdict, &c, ctx.ip);
-    gatekeeper::raise_protocol(&mut verdict, violation.as_ref());
-    gatekeeper::raise_trap(&mut verdict, trap.as_deref(), trap_logged);
-    gatekeeper::raise_decoy(&mut verdict, &decoy);
-    gatekeeper::raise_rule(&mut verdict, &rule);
-    gatekeeper::raise_geo(&mut verdict, &c, country);
-    gatekeeper::raise_rate_limit(&mut verdict, limit.as_ref());
-    gatekeeper::raise_operation(&mut verdict, op_hit.as_ref());
-    gatekeeper::raise_rule_logged(&mut verdict, &rule);
-    lists::raise_challenge(&mut verdict, &c, ctx.ip);
-    intel::raise_reputation(&mut verdict, intel.as_ref());
-    intel::raise_decoy_mark(&mut verdict, decoy.mark);
-    // `[sessions]`: an account a decision blocked, from any address
-    let skeys = sessions::raise_account(&mut verdict, &state, &c, &ctx, user);
-    let waf_block = waf::raise(&mut verdict, &c, &findings);
-    let (had_blocks, near_hit) = waf::raise_near_duplicate(&mut verdict, &state, &c, near, ctx.ip);
-    let verified_crawler = intel::raise_crawler(&mut verdict, &state, &c, &ctx);
-    behaviour::raise(&mut verdict, &c, &assessment, client_kind, verified_crawler);
-    api::raise_schema(&mut verdict, &state, &c, &ctx);
-    api::raise_bola(&mut verdict, bola_hit.as_ref());
-    // `[sessions]`: what this request shows of an attack's stages; a session that went
-    // through `block_after` of them in order is decided here (blocking this request)
-    let mut session = Session::new(&c, skeys);
-    if let Some(k) = skeys {
-        let mut e = Evidence::default();
-        if recon_path(ctx.parts.uri.path()) {
-            e.saw(Stage::Recon, "recon_path");
-        }
-        if decoy.touch.is_some() || decoy.logged.is_some() {
-            e.saw(Stage::Recon, "decoy");
-        }
-        if trap.is_some() {
-            e.saw(Stage::Recon, "trap");
-        }
-        if !findings.is_empty() {
-            e.saw(Stage::Probe, "waf");
-        }
-        if violation.is_some() {
-            e.saw(Stage::Probe, "protocol");
-        }
-        if bola_hit.is_some() {
-            e.saw(Stage::Probe, "bola");
-        }
-        if near_hit {
-            e.saw(Stage::Mutation, "near_duplicate");
-        }
-        e.waf_block = waf_block;
-        if let Some(reason) = session.record(&state, &c, k, &e) {
-            session.logged = true;
-            sessions::decided(&state, &c, &mut verdict, ctx.ip, &reason, session.block);
-        }
-    }
-    if !c.cfg.challenge.enabled {
-        verdict.challenge_disabled();
-    }
-    // the engine's challenge, as `raise_behaviour` eased it for this route
-    let unsure = verdict.unsure();
-    let forwarded_unsure = matches!(unsure, Some(Unsure::Forwarded(_)));
-    // what another layer suspected (or would have, watched), before a clearance lifts it
-    // (an exploit probe); an unsure engine, delayed or forwarded instead of challenged,
-    // suspected it too
-    let (would, would_layer) = verdict.would();
-    let suspected = (would >= Action::Challenge)
-        .then_some(would_layer)
-        .or(unsure.map(|_| Layer::Behaviour));
-    if verdict.clearable()
-        && c.challenger
-            .has_clearance(ctx.ip, header_str(&ctx.parts.headers, "cookie"))
-    {
-        verdict.clear();
-    }
-    // What is enforced, and what the line shows: in prevent mode, a decision only
-    // `detect_layers` would make is logged as detect mode logs it (`Verdict::decide`).
-    let Decided {
+    // ---- every layer, fused into one decision (pipeline/) ----
+    let (ruling, tickets) = pipeline::decide(&state, &c, &ctx, &rule, country);
+    let Ruling {
+        mut verdict,
         action,
         layer,
-        enforced: enforce,
-    } = verdict.decide(c.cfg.mode == Mode::Prevent);
-    // every layer's decision, watched ones included (`action` without `detect_layers`):
-    // what learning reads, and the would-be bans
-    let (would, would_layer) = verdict.would();
-    if would >= Action::Challenge {
-        // (a refused request's window says nothing about normal use: kept out of the
-        // BOLA baseline, in detect mode and when only watched too)
-        bola_ticket.refused(&state.learned.bola, would == Action::Block);
-    }
+        enforce,
+        would,
+        would_layer,
+        suspected,
+        unsure,
+        forwarded_unsure,
+        user,
+        event,
+        assessment,
+        waf:
+            WafFindings {
+                findings,
+                excluded: waf_excluded,
+                detection_only,
+            },
+        seen,
+        had_blocks,
+        intel,
+        violation,
+        bola_hit,
+        mut session,
+        rule_logged,
+        decoy_logged,
+        trap_logged,
+    } = ruling;
+    let Tickets {
+        op: op_ticket,
+        bola: bola_ticket,
+    } = tickets;
 
     let decide_us = ctx.started.elapsed().as_micros() as u64;
     state
@@ -526,9 +437,9 @@ pub async fn handle(
         log_decision(&state, &ctx.parts, &log, status);
     } else if action > Action::Allow
         || !findings.is_empty()
-        || !rule.logged.is_empty()
-        || decoy.logged.is_some()
-        || trap_logged.is_some()
+        || rule_logged
+        || decoy_logged
+        || trap_logged
         || bola_hit.is_some()
         || session.logged
         || forwarded_unsure

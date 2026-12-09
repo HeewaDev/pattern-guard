@@ -14,7 +14,7 @@ use crate::state::{Compiled, State};
 use crate::util::header_str;
 
 /// What threat intel holds against the client: a ban blocks, else a challenge.
-pub(in crate::proxy) fn raise_reputation(verdict: &mut Verdict, intel: Option<&IntelEntry>) {
+pub(super) fn raise_reputation(verdict: &mut Verdict, intel: Option<&IntelEntry>) {
     if let Some(e) = intel {
         let a = match e.action {
             IntelAction::Ban => Action::Block,
@@ -30,7 +30,7 @@ pub(in crate::proxy) fn raise_reputation(verdict: &mut Verdict, intel: Option<&I
 
 /// A mark an earlier decoy touch left on the account, subnet or fingerprint (layer
 /// `reputation`): a block or a challenge.
-pub(in crate::proxy) fn raise_decoy_mark(verdict: &mut Verdict, mark: Option<MarkHit>) {
+pub(super) fn raise_decoy_mark(verdict: &mut Verdict, mark: Option<MarkHit>) {
     if let Some(m) = mark {
         let a = if m.block {
             Action::Block
@@ -44,7 +44,7 @@ pub(in crate::proxy) fn raise_decoy_mark(verdict: &mut Verdict, mark: Option<Mar
 /// `[verified_bots]`: a crawler from its published ranges isn't challenged for behaving
 /// like one; a client that only claims to be one is (`fake_action`). Both are counted.
 /// Returns the verified crawler's name.
-pub(in crate::proxy) fn raise_crawler<'c>(
+pub(super) fn raise_crawler<'c>(
     verdict: &mut Verdict,
     state: &State,
     c: &'c Compiled,
