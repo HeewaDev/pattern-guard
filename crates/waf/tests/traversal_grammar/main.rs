@@ -18,7 +18,10 @@
 //! `dims.rs` holds the dimensions a variant is built from (encodings, separators,
 //! steps, starts, suffixes, depths), `values.rs` the targets, absolute paths and
 //! benign values, `climb.rs` a variant and the fixed sample of them, and `harness.rs`
-//! the request scoring and the catch-rate tables.
+//! the request scoring and the catch-rate tables. `iis.rs` is a test of its own: climbs
+//! in the encodings an IIS 4/5-era decoder undoes (letters as hex digits, overlong UTF-8
+//! of five and six bytes, a lead before no continuation byte, private-use separators),
+//! with the text that has the same bytes in `iis_benign.rs`.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +30,8 @@ use pattern_guard_waf::Inspector;
 mod climb;
 mod dims;
 mod harness;
+mod iis;
+mod iis_benign;
 mod values;
 
 use climb::{Climb, climbs};

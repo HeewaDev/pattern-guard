@@ -1,5 +1,5 @@
-//! Scoring a value as a query parameter, a form field or the end of the URL path, and
-//! the catch-rate tables.
+//! Scoring a value as a query parameter, a form field, a JSON field, the end of the URL
+//! path or of the URL in IIS's `X-Original-URL`, and the catch-rate tables.
 
 use std::collections::BTreeMap;
 
@@ -12,13 +12,22 @@ pub(crate) enum Loc {
     Query,
     Form,
     Path,
+    /// the text as written, in a JSON string (for an application that URL-decodes it)
+    Json,
+    /// `X-Original-URL: /static/…`: the URL IIS's rewrite module serves instead
+    Header,
 }
 
 pub(crate) const LOCS: [Loc; 3] = [Loc::Query, Loc::Form, Loc::Path];
 
-/// The request's highest score with `payload` as a query parameter, a form field or the
-/// end of the URL path, written as a client puts it on the wire.
+/// Every location a value is tried in.
+pub(crate) const ALL_LOCS: [Loc; 5] = [Loc::Query, Loc::Form, Loc::Json, Loc::Path, Loc::Header];
+
+/// The request's highest score with `payload` as a query parameter, a form field, a JSON
+/// field, or the end of the URL path or of `X-Original-URL`, written as a client puts it
+/// on the wire.
 pub(crate) fn score(w: &Inspector, loc: Loc, payload: &str) -> f64 {
+    let mut headers = Vec::new();
     let (target, body, ct) = match loc {
         Loc::Query => (
             format!("/download?lang=en&file={payload}"),
@@ -31,10 +40,23 @@ pub(crate) fn score(w: &Inspector, loc: Loc, payload: &str) -> f64 {
             Some("application/x-www-form-urlencoded"),
         ),
         Loc::Path => (format!("/static/{payload}"), String::new(), None),
+        Loc::Json => (
+            "/api/download".to_string(),
+            format!(
+                r#"{{"lang":"en","file":"{}"}}"#,
+                payload.replace('\\', "\\\\").replace('"', "\\\"")
+            ),
+            Some("application/json"),
+        ),
+        Loc::Header => {
+            let url = format!("/static/{payload}");
+            headers.push(("X-Original-URL".to_string(), url));
+            ("/download".to_string(), String::new(), None)
+        }
     };
     w.inspect(&HttpRequest {
         path_and_query: &target,
-        headers: &[],
+        headers: &headers,
         content_type: ct,
         body: body.as_bytes(),
     })
