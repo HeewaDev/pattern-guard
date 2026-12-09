@@ -1764,12 +1764,13 @@ against a live Wazuh manager:
   and in `pattern_guard_waf_detection_only_total`; the decision doesn't change. Raise
   `paranoia` once those notes are attacks and not your users. It costs a second
   inspection of clean requests while set.
-* `inspect_body_bytes` (default 65 536): body bytes inspected, counted as received (invalid
-  UTF-8 or UTF-16 that decodes to longer text doesn't count twice). In a multipart body the
-  fields, part names and file names count and the file content doesn't, so large uploads
-  are fine: text files are inspected up to 64 KiB each until they reach
-  `inspect_body_bytes` together, and binary files are searched whole for server code. A
-  part's header block is read up to 8 KiB; a body may have 256 fields and 1 024 parts.
+* `inspect_body_bytes` (default 131 072, ModSecurity's `SecRequestBodyNoFilesLimit`; Azure's
+  and Cloudflare Enterprise's WAFs inspect 128 KB): parameter bytes inspected, counted as
+  received (text that decodes longer doesn't count twice). File content has its own budget,
+  `inspect_file_bytes` (default 65 536): a file body, or a multipart body's text files
+  together, is inspected that far, never flagged (at 128 KiB, binary read as text blocked
+  uploads); binary files are searched whole for server code. Part headers: 8 KiB; 256
+  fields, 1 024 parts.
 * `flag_oversize` (default `true`): input the WAF could not inspect whole gets an
   `inspection_limit` finding (7, so blocked in prevent mode): a body of parameters longer
   than `inspect_body_bytes`, a value longer than 64 KiB (or `inspect_body_bytes`, if
@@ -1782,7 +1783,7 @@ against a live Wazuh manager:
     `json.NewDecoder(r.Body)`, PHP's `json_decode(file_get_contents('php://input'))` and
     Flask's `get_json(force=True)` don't look at the type. Anything else (binary content,
     plain text, CSV, with any other type or none, as `curl -T` sends) is a file: not
-    flagged, its first `inspect_body_bytes` inspected, binary content searched whole for
+    flagged, its first `inspect_file_bytes` inspected, binary content searched whole for
     server code. A form body stays a form whatever it holds, because every framework
     reads `&q=` out of binary or CSV-looking padding too: `curl --data-binary @file`
     without `-H 'Content-Type: …'` sends `application/x-www-form-urlencoded`, so declare
@@ -1797,14 +1798,13 @@ against a live Wazuh manager:
     misreading what a body is, and are fixed: of 19 large legitimate requests in the same
     probe (Latin-1 and UTF-16 text, raw images and text with no type, CSV, 300 and 1 000
     photos in one upload, 20 text files of 100 KB), 11 were blocked before and 4 are now:
-    two JSON bodies over 64 KiB (by design: see below) and two raw uploads sent with
-    curl's default form type (one of them, binary, also scores 8 on its content, as it
-    always has).
+    two JSON bodies over 64 KiB, the limit then (by design: see below), and two raw uploads
+    with curl's default form type (one, binary, also scores 8 on its content, as always).
   * Such a block **doesn't count towards a ban**: a client whose bodies are too large to
     inspect is refused each time, not banned.
   * If an API takes larger JSON or form bodies, raise `inspect_body_bytes` (CPU grows with
-    it: roughly 1.6 ms per 8 KiB of random-looking text, 13 ms for a 64 KiB body of it, and
-    about 0.25 ms per 8 KiB of prose; `inspect_bench`) or exempt the route with a
+    it, linearly: about 31 ms per 64 KiB of random text in one JSON string, so 62 ms at the
+    default, and 4.5 ms per 64 KiB of prose; `body_size_bench`) or exempt the route with a
     `skip_waf` rule. `exclude_params` can scope a long value (the finding is at its
     location) but not a long body: the uninspected rest may hold any parameter.
   * `false` restores the old behaviour. Both keys apply on reload.

@@ -71,8 +71,8 @@ sends a request and the gateway receives it:
     invalid names or bytes), max_body_bytes (413) and [protocol]: refusals with their
     own status, which the project counts as passed;
   - the WAF through the gateway's own code (proxy::payload, as proxy::handle calls it):
-    inspect_body_bytes, flag_oversize, paranoia, log_score, block_score, exclude_paths,
-    exclude_params, [[waf.exclusions]] and exclusion_packages.
+    inspect_body_bytes, inspect_file_bytes, flag_oversize, paranoia, log_score, block_score,
+    exclude_paths, exclude_params, [[waf.exclusions]] and exclusion_packages.
 Not reproduced:
   - timing: the client gives up after 0.5 s (three tries), so a slow answer (a large
     upload) counts as no answer in a real run, and its retries can log a block twice;

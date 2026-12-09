@@ -193,6 +193,21 @@ hold-out lists: 9 809 to 9 826 of 10 173 (file inclusion 84.0 % to 85.5 %, XSS 8
 own alternated runs): a 64 KiB random form body 17.2 to 18.6 ms, an 8 KiB value 592 to
 603 µs.
 
+**Then the body limit** (`inspect_body_bytes` 64 to 128 KiB for parameters, text file content
+kept at 64 KiB by the new `inspect_file_bytes`; `7dad4f6`), same tool and settings:
+
+| | Before | After |
+|---|---|---|
+| **Attacks blocked** (all 73 924, never tuned on) | 65 238 (88.25 %) | **65 238 (88.25 %)** |
+| **Hold-out half, legitimate requests blocked** | 2 109 of 497 064 (0.424 %) | **1 854 (0.373 %)** |
+| Development half, legitimate requests blocked | 2 504 (0.486 %) | 2 299 (0.446 %), none newly blocked |
+
+The 205 development requests no longer blocked were all `inspection_limit` blocks of JSON and
+form bodies between 64 and 128 KiB; 146 such blocks remain, for bodies over 128 KiB. One
+128 KiB limit for files too would have blocked 32 uploads it never blocked before (binary
+content read as text), hence the separate budget. All six gate metrics files are identical
+(the evaluation tools use the library's own 64 KiB defaults).
+
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two
 minutes; on the development half it gives the gateway's count exactly (18 748). It is our

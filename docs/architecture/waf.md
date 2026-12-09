@@ -170,8 +170,9 @@ A body that fails to parse as multipart falls back to whole-body inspection.
   letter; UTF-7 needs `+…-`) keep the common case cheap.
 - Input caps: `max_value_len` per value (64 KiB, inspected in 8 KiB windows that each count as a value
   and share at least 1 KiB, so a payload of up to 1 KiB is whole in one window wherever it sits),
-  `max_body_len` of a body (gateway: `inspect_body_bytes`, 64 KiB; multipart fields and names count,
-  file content doesn't, text files have a budget of the same size), JSON depth 64, 8 192 values,
+  `max_body_len` of a body (gateway: `inspect_body_bytes`, 128 KiB; multipart fields and names count,
+  file content doesn't) and `max_file_len` of text file content (gateway: `inspect_file_bytes`,
+  64 KiB; a file body, or a multipart body's text files together), JSON depth 64, 8 192 values,
   multipart fields (256), parts (1 024) and part headers (8 KiB), base64 candidates ≤ 16 KiB. Caps
   are on the bytes received: text decoded from invalid UTF-8 (U+FFFD is 3 bytes) or UTF-16 may be up
   to 3 times longer and is still inspected whole.

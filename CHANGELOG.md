@@ -132,6 +132,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Bodies of parameters are inspected up to 128 KiB, file content on a budget of its
+  own** (behaviour change). `[waf] inspect_body_bytes` now defaults to 131 072 (was
+  65 536), the size ModSecurity's `SecRequestBodyNoFilesLimit` gives non-file data and the
+  inspection limit of Azure Application Gateway's and Cloudflare Enterprise's WAFs; a body
+  of parameters over it still gets `inspection_limit` (`flag_oversize`). New key
+  `inspect_file_bytes` (default 65 536) bounds text file content (a body that is a file,
+  or a multipart body's text files together), which is never flagged; binary files are
+  still searched whole for server code. Both apply on reload. Raising one limit for both
+  would have blocked uploads: on the development half, all 32 requests it newly blocked
+  were file content (binary read as text). Measured by `oa_replay`: development half
+  2 504 to 2 299 requests blocked, none newly blocked; **hold-out half 2 109 to 1 854
+  (0.424 % to 0.373 %)**; attack set unchanged at 88.25 %. Cost: the worst case, random
+  text in one JSON string, about 31 ms per 64 KiB, so about 62 ms per request at the
+  default (`body_size_bench`); smaller requests unchanged. Set `inspect_body_bytes =
+  65536` to keep the old limit.
 - **More path traversal caught on data it was never tuned on** (WAF). On the open-appsec
   attack set 88.25 % of the 73 924 attacks are blocked at paranoia 1 (85.50 % before); on
   the hold-out half of its legitimate set 0.424 % of requests are blocked (0.437 % before);
