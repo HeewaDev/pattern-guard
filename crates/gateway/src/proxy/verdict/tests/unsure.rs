@@ -4,7 +4,7 @@ use super::sig;
 use crate::config::ClientKind;
 use crate::proxy::verdict::{Action, Layer, Respond, Unsure, Verdict};
 
-/// `proxy::handle`'s order: the engine's signal, then the disabled-challenge rule.
+/// `proxy::pipeline::decide`'s order: the engine's signal, then the disabled-challenge rule.
 fn behaviour(v: &mut Verdict, action: Action, kind: ClientKind, enabled: bool) {
     v.raise_behaviour(action, "ml:client_new_actor_share", || kind, enabled);
     if !enabled {

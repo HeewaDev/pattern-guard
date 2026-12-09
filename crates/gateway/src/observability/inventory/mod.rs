@@ -17,7 +17,7 @@
 //! `MAX_PARAMS_PER_ROUTE` parameters per route and `MAX_PARAMS` in all, each named in at
 //! most `MAX_PARAM_KEY` bytes; `MAX_STATUSES` status codes per route; `MAX_OPS` tracked
 //! spec operations; the template collapser's own bounds (`template::Collapse`). The request
-//! path doesn't record requests refused by `[protocol]` (see `proxy/mod.rs`).
+//! path doesn't record requests refused by `[protocol]` (see `proxy/settle.rs`).
 
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;

@@ -1,8 +1,8 @@
 //! The WAF's part of the request path: which requests it inspects, what it is given
 //! (target, headers, body, limits, exclusions), which findings count, and when it
-//! blocks. [`handle`](super::handle) calls these; so does the offline replay of recorded
-//! traffic (`tools/redteam`, `oa_replay`), which therefore inspects a request exactly as
-//! the gateway does instead of through a copy that could drift.
+//! blocks. The request path calls these (`pipeline/waf.rs`); so does the offline replay
+//! of recorded traffic (`tools/redteam`, `oa_replay`), which therefore inspects a request
+//! exactly as the gateway does instead of through a copy that could drift.
 
 use hyper::http::request::Parts;
 use pattern_guard::waf::{Finding, HttpRequest, Inspector, ValueView};

@@ -167,15 +167,18 @@ src/
   proxy/
     mod.rs                  handle(): glue only, read the request, shortcuts, decide,
                             enforce or forward, settle (target.md, "the pipeline as data")
-    ctx.rs                  RequestCtx: id, client address, parts, body, country, route
-    pipeline/               decide(): one file per group of layers, in order: gatekeeper.rs
-                            (rules, geo, protocol, traps, rate limits, operations, logins),
-                            api.rs (schema, BOLA, identity), behaviour.rs, waf.rs
-                            (payload.rs today), intel.rs, lists.rs
+    ctx.rs                  RequestCtx: id, client address, parts, body, request target (the
+                            country is looked up after the allow list, in handle)
+    pipeline/               decide() in mod.rs calls the layers in order, one file per group:
+                            gatekeeper.rs (rules, geo, protocol, traps, rate limits,
+                            operations, logins), api.rs (schema, BOLA, identity),
+                            behaviour.rs, waf.rs (through payload.rs, kept as it is: the
+                            replay tool and the tests call it), intel.rs, lists.rs,
+                            sessions.rs (also read after the answer)
     enforce.rs              what each action does to the answer (and detect mode)
     settle.rs               after the answer: tickets, observe_response, inventory, log
-    (blocking, client_ip, decision_log, forward, responses, tunnel, verdict, verify, authz:
-     kept, each under 500 once its tests move out)
+    (authz, blocking, client_ip, decision_log, forward, payload, responses, tunnel, verdict,
+     verify: kept, each under 500 once its tests move out)
   server/                   (was server.rs): accept.rs (the loop, per-address cap), tls.rs
                             (handshake, the start of the first request), body.rs (read_body,
                             the shared budget), tests.rs

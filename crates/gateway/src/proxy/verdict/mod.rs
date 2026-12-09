@@ -4,7 +4,7 @@
 //! Rules (unchanged from the original inline code, now unit-tested):
 //! * the most severe action wins (`Block > Challenge > Delay > Allow`);
 //! * on a tie the signal raised **first** keeps the attribution, so the order of
-//!   [`Verdict::raise`] calls in `proxy::handle` is the tie-break order;
+//!   [`Verdict::raise`] calls in `proxy::pipeline::decide` is the tie-break order;
 //! * every reason is kept, whichever layer wins; an `Allow` signal only adds a reason;
 //! * with no winner the layer is [`Layer::Behaviour`] and a block answers with the
 //!   block page;
