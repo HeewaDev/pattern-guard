@@ -39,7 +39,7 @@ const PASSES: usize = 3;
 /// environment's lookups are left as text, or read as empty when only that holds a JNDI
 /// lookup.
 pub(crate) fn resolve(s: &str) -> Option<String> {
-    if !s.contains("${") {
+    if !s.contains("${") || inert(s) {
         return None;
     }
     let kept = substitute_all(s, false);
@@ -52,6 +52,42 @@ pub(crate) fn resolve(s: &str) -> Option<String> {
     } else {
         kept
     })
+}
+
+/// Whether Log4j leaves every lookup in `s` as it is, in any environment: none is nested
+/// in another, has a default, is escaped or names a lookup that returns the sender's text
+/// (`${ifs}`, `${name}`). Most text with a `${` is such, and is left as it is here without
+/// being resolved twice. (A `${` left unclosed still counts as open, so some text is
+/// resolved that needn't be.)
+fn inert(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut open = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'$' if b.get(i + 1) == Some(&b'$') && b.get(i + 2) == Some(&b'{') => return false,
+            b'$' if b.get(i + 1) == Some(&b'{') => {
+                if open > 0 {
+                    return false;
+                }
+                let rest = &b[i + 2..];
+                if let Some(p) = rest.iter().position(|&c| c == b':' || c == b'}') {
+                    let prefix: Vec<char> = s[i + 2..i + 2 + p].chars().collect();
+                    if rest[p] == b':' && named(&prefix).is_some() {
+                        return false;
+                    }
+                }
+                open += 1;
+                i += 2;
+                continue;
+            }
+            b'}' => open = open.saturating_sub(1),
+            b':' if open > 0 && b.get(i + 1) == Some(&b'-') => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    true
 }
 
 /// `s` resolved, then resolved again up to [`PASSES`] times while that changes it, with
@@ -214,27 +250,26 @@ fn lookup(name: &[char]) -> Value<'_> {
         return Value::Unset;
     };
     let key = &name[colon + 1..];
-    // the prefix, in any case (Log4j lower-cases it), white space around it ignored
-    let prefix = &name[..colon];
+    let text = || key.iter().collect::<String>();
+    match named(&name[..colon]) {
+        Some("jndi") => Value::Jndi(key),
+        Some("lower") => Value::Text(text().to_lowercase().chars().collect()),
+        Some("upper") => Value::Text(text().to_uppercase().chars().collect()),
+        Some("date") => Value::Text(date(key)),
+        _ => Value::Unset,
+    }
+}
+
+/// The lookup `prefix` names, of those whose value the sender picks: in any case (Log4j
+/// lower-cases it), white space around it ignored.
+fn named(prefix: &[char]) -> Option<&'static str> {
     let start = (prefix.iter().position(|c| !c.is_whitespace())).unwrap_or(prefix.len());
     let end = (prefix.iter().rposition(|c| !c.is_whitespace())).map_or(start, |e| e + 1);
     let prefix = &prefix[start..end];
-    let is = |want: &str| {
+    ["jndi", "lower", "upper", "date"].into_iter().find(|want| {
         prefix.len() == want.len()
             && (prefix.iter().zip(want.chars())).all(|(c, w)| c.to_lowercase().eq([w]))
-    };
-    let text = || key.iter().collect::<String>();
-    if is("jndi") {
-        Value::Jndi(key)
-    } else if is("lower") {
-        Value::Text(text().to_lowercase().chars().collect())
-    } else if is("upper") {
-        Value::Text(text().to_uppercase().chars().collect())
-    } else if is("date") {
-        Value::Text(date(key))
-    } else {
-        Value::Unset
-    }
+    })
 }
 
 /// The time formatted with `pattern` as `SimpleDateFormat` does: quoted text is itself

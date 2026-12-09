@@ -87,6 +87,55 @@ fn other_placeholders_are_left_as_they_are() {
 }
 
 #[test]
+fn text_left_as_it_is_without_resolving_is_what_resolving_gives() {
+    use super::{inert, substitute_all};
+    const TOKENS: [&str; 20] = [
+        "$", "{", "}", ":", "-", "${", "$${", ":-", "jndi", "lower", "upper", "date", "j", "ndi",
+        "x", "env:x", " ", "\u{a0}", "ı", "'",
+    ];
+    let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n) as usize
+    };
+    let mut inert_seen = 0;
+    for _ in 0..200_000 {
+        let len = 1 + next(10);
+        let s: String = (0..len)
+            .map(|_| TOKENS[next(TOKENS.len() as u64)])
+            .collect();
+        if !s.contains("${") || !inert(&s) {
+            continue;
+        }
+        inert_seen += 1;
+        assert_eq!(substitute_all(&s, false), s, "{s:?}");
+        assert!(!substitute_all(&s, true).contains("${jndi:"), "{s:?}");
+    }
+    assert!(inert_seen > 10_000, "{inert_seen}");
+    for s in [
+        "${ifs}",
+        "a=${home}/x",
+        "${server.port:8080}",
+        "${jndi}",
+        "${{ x }}",
+    ] {
+        assert!(inert(s), "{s}");
+    }
+    for s in [
+        "${ jndi :x}",
+        "${Lower:x}",
+        "${a:-b}",
+        "$${a}",
+        "${a${b}}",
+        "${a ${b}",
+    ] {
+        assert!(!inert(s), "{s}");
+    }
+}
+
+#[test]
 fn bounded() {
     // nested deeper than the bound: the innermost levels are left as text
     let deep = "${lower:".repeat(1000) + "j" + &"}".repeat(1000);
