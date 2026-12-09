@@ -203,16 +203,21 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
-    /// A file parameter given a URL to a raw address, or with what cuts off a forced
-    /// extension; any parameter given a URL to a raw address that ends in a script or
-    /// text file, or that ends in `?`.
+    /// A file parameter given a URL to a raw address, or with an empty query, fragment
+    /// or a NUL that cuts off a forced extension; any parameter given a URL to a raw
+    /// address that ends in a script or text file, or cut by a NUL. Measured, not
+    /// required: a URL that ends in `?` in other parameters (analytics send the current
+    /// page so, `dl=https://host/?`, hundreds of times in the development half of
+    /// legitimate traffic) and an empty last parameter (`?x=`), with which a search
+    /// form's URL ends (`page=https://host/search?q=&sort=` in an error report).
     pub(crate) fn must_block(&self) -> bool {
-        let cut = self.cut != Cut::None;
+        let cut = matches!(
+            self.cut,
+            Cut::Question | Cut::Questions | Cut::Hash | Cut::Nul
+        );
         let ip = self.host == Host::Ip;
         let code = matches!(self.file, RemoteFile::Text | RemoteFile::Script);
-        (self.file_param && (cut || ip))
-            || (ip && code)
-            || matches!(self.cut, Cut::Question | Cut::Questions | Cut::Nul)
+        (self.file_param && (cut || ip)) || (ip && code) || self.cut == Cut::Nul
     }
 
     /// An ordinary link in any parameter: a named host, a page, an image or nothing,

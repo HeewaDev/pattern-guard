@@ -73,4 +73,13 @@ pub(crate) const BENIGN: &[(&str, &str)] = &[
     ("file", "https://cdn.example.com/files/manual.pdf"),
     ("callback", "https://hooks.example.com/notify"),
     ("path", "https://www.example.com/robots.txt"),
+    // the page an error report comes from: a search form's URL, its last field empty
+    (
+        "page",
+        "https%3A%2F%2Fwww.example.com%2Fpackages%3Fairports%255B%255D%3Dlhr%26until%3D%26sortby%3D",
+    ),
+    ("dl", "https://www.example.com/?"),
+    ("cb", "https://www.example.com/ht/pixel.gif?"),
+    ("redirect_uri", "https://www.example.com/gs/login.aspx?"),
+    ("oid", "https://www.example.com/search/?key=chairs%23"),
 ];

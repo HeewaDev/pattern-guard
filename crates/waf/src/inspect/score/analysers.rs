@@ -111,9 +111,10 @@ impl Inspector {
         // URLs and host names: SSRF targets and remote file inclusion.
         // (the Referer is set by browsers; `http://localhost` there is development)
         if !NO_URL_ANALYSIS.contains(&location) {
-            let param = location
-                .split_once(':')
-                .map(|(_, n)| n.rsplit('.').next().unwrap_or(n));
+            // the parameter's name: `query:page`, `body:page`, a JSON field `json.a.page`
+            let param = (location.split_once(':').map(|(_, n)| n))
+                .or_else(|| location.strip_prefix("json."))
+                .map(|n| n.rsplit('.').next().unwrap_or(n));
             for (name, w) in self.ssrf.scan(decoded, param, strict) {
                 let class = if name.starts_with("rfi_") {
                     RemoteFileInclusion

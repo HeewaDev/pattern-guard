@@ -219,3 +219,42 @@ fn json_ld_in_a_form_value_passes() {
     });
     assert!(inspection.max_score() < 7.0, "{:?}", inspection.findings);
 }
+
+/// A URL in a parameter an application includes a file from, with what cuts off the
+/// extension it appends (`?`, `#`) or to a raw address, blocks; the same URL in a URL
+/// parameter, and a page's own URL in `page` (analytics, error reports), doesn't.
+#[test]
+fn a_url_in_a_file_parameter_with_a_cut_is_remote_inclusion() {
+    let s = Ssrf::new();
+    let sum = |v: &str, p: &str| -> f64 { s.scan(v, Some(p), false).iter().map(|(_, w)| w).sum() };
+    for (p, v) in [
+        ("page", "http://vexqor.com/shell.txt?"),
+        ("file", "https://vexqor.com/x/shell.php??"),
+        ("include", "ftp://user@vexqor.com/shell.txt??"),
+        ("template", "http://vexqor.com:8080/shell#"),
+        ("lang", "https://vexqor.com?"),
+        ("PAGE[0]", "http://vexqor.com/shell.jpg?"),
+        ("path", "http://203.0.113.7/"),
+    ] {
+        assert!(sum(v, p) >= 7.0, "{p}={v}: {:?}", s.scan(v, Some(p), false));
+    }
+    for (p, v) in [
+        ("dl", "https://www.example.com/?"),
+        ("redirect_uri", "https://example.com/gs/login.aspx?"),
+        ("cb", "https://example.com/ht/pixel.gif?"),
+        ("oid", "https://example.com/search/?key=chairs#"),
+        (
+            "page",
+            "https://www.example.com/checkout/overview#/enteraddress",
+        ),
+        ("page", "https://www.example.com/search?q=shoes"),
+        ("page", "https://www.example.com/?_gl=1*abc"),
+        (
+            "page",
+            "https://www.example.com/packages?airports[]=lhr&until=&sortby=",
+        ),
+        ("file", "https://cdn.example.com/files/manual.pdf"),
+    ] {
+        assert!(sum(v, p) < 7.0, "{p}={v}: {:?}", s.scan(v, Some(p), false));
+    }
+}

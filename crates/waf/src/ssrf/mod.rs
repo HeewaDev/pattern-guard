@@ -22,6 +22,60 @@ const RFI_PARAMS: &[&str] = &[
     "config[root_dir]",
 ];
 
+/// Parameter names of PHP's include idiom (`include($_GET['page'] . '.php')`): the file,
+/// page, template, module or language an application includes. Analytics beacons send
+/// the current page's URL as `page` or `path` too, so a URL there counts only a little
+/// on its own; with a cut ([`cuts_suffix`]) or a raw address it blocks.
+const FILE_PARAMS: &[&str] = &[
+    "file",
+    "filename",
+    "file_name",
+    "filepath",
+    "file_path",
+    "page",
+    "pg",
+    "include",
+    "inc",
+    "incl",
+    "require",
+    "path",
+    "template",
+    "tpl",
+    "document",
+    "doc",
+    "module",
+    "mod",
+    "view",
+    "load",
+    "read",
+    "lang",
+    "language",
+    "dir",
+    "folder",
+    "conf",
+    "config",
+    "style",
+    "layout",
+    "content",
+    "show",
+    "cat",
+    "nav",
+    "root",
+    "prefix",
+    "basedir",
+    "base_dir",
+];
+
+/// Whether `rest`, what follows a URL's host, ends in what cuts off the extension an
+/// application appends to an included file: an empty query (`?`, `??`) or an empty
+/// fragment (`#`). `include($p . '.php')` with `http://host/shell.txt?` fetches
+/// `shell.txt?.php`: the remote server serves the text. An empty last parameter
+/// (`?x=`) cuts too, but a search form's URL ends so (`…&sortby=`), a page's own URL
+/// that analytics and error reports send as `page`.
+fn cuts_suffix(rest: &str) -> bool {
+    rest.ends_with('?') || rest.ends_with('#')
+}
+
 /// Host names that resolve to the local machine, a container host or a cluster.
 const INTERNAL_SUFFIXES: &[&str] = &[
     ".localdomain",
@@ -68,7 +122,7 @@ impl Ssrf {
             url: Regex::new(r"(?:^|[^a-z0-9+.\-])([a-z][a-z0-9+.\-_]+):(/{0,3})(\[[^\]\s]+\][^/?#\s]*|[^/?#\s\[]+)([^\s]*)").unwrap(),
             // a value that is only a host (optionally :port and path): `localhost/`
             bare_host: Regex::new(r"^([a-z0-9][a-z0-9.\-]*)(:\d+)?(/\S*)?$").unwrap(),
-            script: Regex::new(r"\.(php\d?|phtml|txt|sh|pl|py|asp|aspx|jsp|cgi|inc)(\?.*)?$").unwrap(),
+            script: Regex::new(r"\.(php\d?|phtml|txt|sh|pl|py|asp|aspx|jsp|cgi|inc)([?#].*)?$").unwrap(),
         }
     }
 
@@ -149,8 +203,19 @@ impl Ssrf {
                 }
                 if let Some(p) = param {
                     // parameter names are case-insensitive in PHP (`_CONF[path]`)
-                    if RFI_PARAMS.contains(&p.to_ascii_lowercase().as_str()) {
+                    let p = p.to_ascii_lowercase();
+                    if RFI_PARAMS.contains(&p.as_str()) {
                         push("rfi_known_parameter", 7.0);
+                    }
+                    // a whole URL in a parameter named for the file an application
+                    // includes (`page=`, `file=`, `template=`); with what cuts off the
+                    // extension the application appends, or a raw address, it blocks
+                    let base = p.split('[').next().unwrap_or(&p);
+                    if whole_value_is_url && FILE_PARAMS.contains(&base) {
+                        push("rfi_file_parameter", 3.0);
+                        if cuts_suffix(rest) {
+                            push("rfi_cut_suffix", 4.0);
+                        }
                     }
                 }
             }

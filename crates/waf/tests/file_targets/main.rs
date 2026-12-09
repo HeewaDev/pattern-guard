@@ -289,4 +289,4 @@ const CLIMB_PCT: f64 = 99.5;
 const CLIMB_WEAKEST_PCT: f64 = 95.0;
 const ABSOLUTE_PCT: f64 = 99.5;
 const WRAPPER_PCT: f64 = 100.0;
-const REMOTE_PCT: f64 = 40.0;
+const REMOTE_PCT: f64 = 99.5;
