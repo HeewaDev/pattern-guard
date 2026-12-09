@@ -208,6 +208,30 @@ form bodies between 64 and 128 KiB; 146 such blocks remain, for bodies over 128 
 content read as text), hence the separate budget. All six gate metrics files are identical
 (the evaluation tools use the library's own 64 KiB defaults).
 
+**Then three detection changes, measured one at a time** (`12ab555` file targets, `9b0e4a0`
+Log4j lookups and Shellshock, `81577c0` the shell analyser's false positives), same tool and
+settings:
+
+| | Before | File targets | Log4j, Shellshock | Shell analyser |
+|---|---|---|---|---|
+| **Attacks blocked** (all 73 924) | 65 238 (88.25 %) | 65 308 | 65 330 | **65 332 (88.38 %)** |
+| **Hold-out half, legitimate requests blocked** | 1 854 (0.373 %) | 1 855 | 1 855 | **1 468 (0.295 %)** |
+| Development half, legitimate requests blocked | 2 299 (0.446 %) | 2 299 | 2 299 | 1 692 (0.328 %), none newly blocked |
+
+The file-target and Log4j work had generator tests go from 95 % and 75 % to about 100 %,
+and moved the attack set by 92 attacks: its misses were elsewhere. Reading where they are
+(totals per file of the set): path traversal 8 208 of the 8 594 attacks still missed, then
+XSS 213, SQL injection 82, command injection 78. So the attack set was split like the
+legitimate set (`tools/eval/openappsec/split_attacks.py`, request by request): a
+development half of 37 049 attacks (32 722 blocked, 88.32 %) that may be read and tuned on,
+and a hold-out half of 36 875 (32 610 blocked, **88.43 %**) that is only measured; the
+stage-3 target is judged on the hold-out half from now on. On the development half, 3 034
+of the 4 131 path traversal misses score nothing: their targets are plain (`etc/passwd`,
+`boot.ini`) and the dots and separators are encoded the way old IIS and permissive
+decoders read them (IIS's sloppy hex, 5- and 6-byte overlong UTF-8, `%u` forms), which the
+decoder does not undo yet. 230 of them carry a NUL byte in the request target, which
+the gateway refuses with 400 before the WAF and the benchmark counts as passed.
+
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two
 minutes; on the development half it gives the gateway's count exactly (18 748). It is our

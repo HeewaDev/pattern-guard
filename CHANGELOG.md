@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The open-appsec attack set has a development and a hold-out half**
+  (`tools/eval/openappsec/split_attacks.py`, request by request by a hash: 37 049 and
+  36 875). Path traversal was 95 % of the attacks still missed, while our own development
+  list of path traversal is caught at 99.93 %, so it no longer showed the gap. The development half
+  may be read and tuned on; the hold-out half is only measured, and the stage-3 target is
+  judged on it. At the split both halves stood at 88.3 % and 88.4 %.
 - **What `[waf] inspect_body_bytes` costs, measured** (`cargo bench -p pattern-guard-waf
   --bench body_size_bench`, 64 to 512 KiB): the worst case, random text in one JSON string,
   takes about 31 ms per 64 KiB on an M1 Max, linear in the size (a form 18 ms, prose
@@ -16,7 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No file over 500 lines** (`scripts/check_file_lines.sh`, run in CI): the files over the
   limit when the rule came in are listed with their size in
   `scripts/file-lines-allowlist.txt` and may only shrink; the target layout of each crate
-  is in [docs/architecture/layout.md](docs/architecture/layout.md).
+  is in [docs/architecture/layout.md](docs/architecture/layout.md). Sixty files were over it
+  that morning; by the evening the list is empty. The last two were `proxy::handle`, now glue
+  over `proxy/pipeline/` (`decide`: the layers' evidence, then one raise per layer in
+  tie-break order), `enforce.rs` and `settle.rs`, with the same tests, byte-identical gate
+  metrics and the same decisions on the development half of real traffic; and the gateway
+  reference, now the folder [docs/gateway/](docs/gateway/README.md) (`docs/GATEWAY.md`
+  points there).
 - **Refusals before inspection show in the metrics:** `pattern_guard_requests_rejected_total`
   gains `reason="bad_request"` (a request the HTTP/1.1 parser refuses with 400, 414 or 431:
   a raw `<` or `>` in the target, a broken header line) and `reason="bad_body"` (a 400 for
@@ -132,6 +144,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Fewer false positives from the shell analyser** (WAF, behaviour change): a short command
+  inside random text counts with arguments only if they name a system path; a command counts
+  as a subshell's whole only when nothing else is in it; a two-letter command in the chain
+  pattern only as the shell grammar reads it; a redirection written apart from its target
+  only to a file with a directory or an extension; only a valid variable name before `=`
+  makes an assignment; a command word alone after an assignment only if it is a probe. A
+  substitution glued to the address or host a value starts with now counts. On the hold-out
+  half of the open-appsec legitimate set 1 468 requests are blocked (0.295 %; 1 855 before),
+  attacks 65 332 of 73 924 (65 330 before). Development half 2 299 to 1 692 blocked (command
+  injection 764 to 140), none newly blocked. A new test builds command injection from the
+  grammar of a spliced command line: 93.8 % to 97.0 % of 6 000 injections blocked (backticks
+  51.7 % to 89.5 %), its generated look-alikes 140 to 22 of 3 000. CRS 932 60.40 % and
+  development command injection 76.85 % unchanged; CRS negatives at paranoia 2 17.00 % to
+  16.78 % (gate tightened). Typical requests within 3 % (`inspect_bench`). Left: random bot-sensor strings
+  that happen to read as a command line (about 50 on the development half).
+- **Log4j lookups are resolved as Log4j resolves them** (WAF): a bounded resolver
+  (`crates/waf/src/lookup/`: depth 16, 4 096 lookups, 128 K characters) reads nested names,
+  `:-` defaults, `lower`, `upper` and `date`, the `$${` escape and a padding of empty server
+  properties (`${j${sys:sun.cpu.isalist}ndi:`); it replaces a one-level pattern. A Shellshock
+  function import counts wherever a variable's value starts (a path segment, after `X=`,
+  `env x='() {`). New tests from both grammars: Log4Shell 75.2 % to 100 % of 6 000,
+  Shellshock 69.4 % to 100 % of 2 982, none of their look-alikes blocked. On the open-appsec
+  attack set 65 308 to 65 330 blocked; hold-out legitimate half 1 855, unchanged; gates
+  unchanged (the development lists' lookups were all caught already). Inspection time within
+  3 % (alternated runs); text without a lookup Log4j would change skips the resolver.
+- **File reads and inclusions whose target no list names** (WAF, behaviour change): a climb
+  of two levels or more to a root directory (`../../etc/`), a hidden file or a
+  configuration, key, log or backup file counts; so do a whole value that is a `file:` URL or
+  a path through a drive's share, a `data:` URI whose content is PHP, a URL cut off with `?`,
+  `??` or `#` in a file parameter, and a path from a root directory without its `/`
+  (`etc/shadow`). On the open-appsec attack set 65 238 to 65 308 blocked; hold-out legitimate
+  half 1 854 to 1 855. The test of file targets built from their grammar went from 95.1 % to
+  99.9 % of climbs, 50.8 % to 100 % of absolute paths and 53.3 % to 100 % of remote
+  inclusions; the gain on the outside set is small because its misses are encodings, not
+  targets (see the attack set's halves above). CRS 931 43.24 % to 45.95 % (gate raised),
+  development file inclusion 81.76 % to 81.89 % (gate raised); development half of the legitimate set
+  unchanged, none newly blocked.
 - **Bodies of parameters are inspected up to 128 KiB, file content on a budget of its
   own** (behaviour change). `[waf] inspect_body_bytes` now defaults to 131 072 (was
   65 536), the size ModSecurity's `SecRequestBodyNoFilesLimit` gives non-file data and the
