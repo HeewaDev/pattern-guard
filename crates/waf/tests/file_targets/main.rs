@@ -285,7 +285,7 @@ fn explain() {
 
 /// Floors of the catch rates: climbs that must block and the weakest value of any of
 /// their dimensions, absolute paths that must block, wrappers, remote inclusion.
-const CLIMB_PCT: f64 = 95.0;
+const CLIMB_PCT: f64 = 97.0;
 const CLIMB_WEAKEST_PCT: f64 = 53.0;
 const ABSOLUTE_PCT: f64 = 50.0;
 const WRAPPER_PCT: f64 = 80.0;

@@ -22,6 +22,18 @@ pub(super) fn traversal() -> Vec<Indicator> {
             2.0,
             r"(\.\.[/\\]+(\.[/\\]+)*){4,}",
         ),
+        // a climb that ends at a top directory of a file system's root (`../../etc/`,
+        // `..\..\inetpub\`): it has left the application for the system, whatever file
+        // it then names. A relative link climbs to the application's own directories
+        // (`../img/`, `../../assets/`); directories that apps also have (`home`, `lib`,
+        // `bin`, `tmp`, `dev`) are left out, and `users` counts only after `\` (a Windows
+        // path, never a link). Two levels with this block, one doesn't.
+        i(
+            PathTraversal,
+            "climb_to_root_dir",
+            2.0,
+            r"\.\.[/\\]+(\.[/\\]+)*(etc|proc|sys|boot|root|var|usr|opt|srv|mnt|windows|winnt|inetpub|programdata|program files( \(x86\))?|progra~\d|documents and settings)([/\\]|$)|\.\.\\+(\.\\+)*users\\",
+        ),
         // a file's NTFS stream (`index.php::$DATA`, `web.config:x:$DATA`) or a
         // directory's (`admin::$INDEX_ALLOCATION`): Windows opens the file or directory
         // itself, but IIS and extension filters see another name, so the server hands out
