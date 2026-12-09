@@ -81,6 +81,17 @@ fn paths_read_as_a_file_api_reads_them() {
     );
     // nothing a canonicaliser changes, a URL's `//`, full-width text without a path,
     // random punctuation after a `;` (a sensor string), which is no parameter
+    // the private-use separators where they join two parts
+    assert_eq!(
+        c("..\u{f025}..\u{efc8}etc\u{f025}passwd").as_deref(),
+        Some("../../etc/passwd")
+    );
+    assert_eq!(
+        c("??\u{f025}etc\u{efc8}issue").as_deref(),
+        Some("??/etc/issue")
+    );
+    assert_eq!(c("rabatt 50\u{f025}"), None);
+    assert_eq!(c("\u{f025} off"), None);
     assert_eq!(c("../../etc/passwd"), None);
     assert_eq!(c("..;7^x/b"), None);
     assert_eq!(c("https://example.com/a/b"), None);

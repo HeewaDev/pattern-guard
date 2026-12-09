@@ -42,11 +42,43 @@ pub(crate) fn from_root_dir(v: &str) -> bool {
 /// Java, PHP and .NET there), each segment's `;` parameters dropped (Tomcat and Jetty
 /// resolve `..;/` as `../`), a run of separators read as one and `.` segments dropped
 /// (`/etc//passwd`, `/./etc/./passwd`). `name/..` is left as written: the climb is what
-/// the indicators count. `None` when this changes nothing.
+/// the indicators count. The private-use separators ([`join_private_use`]) count where
+/// they join two parts. `None` when this changes nothing.
 pub(crate) fn canonical_path(s: &str) -> Option<String> {
-    let folded = fold_path_chars(s)?;
+    let joined = join_private_use(s);
+    let folded = match fold_path_chars(joined.as_deref().unwrap_or(s)) {
+        Some(f) => f,
+        None => joined?,
+    };
     let canonical = path_segments(&folded);
     (canonical != s).then_some(canonical)
+}
+
+/// `s` with the private-use characters U+F025 and U+EFC8 (`%uf025`, `%uefc8`) read as `/`
+/// where they join two parts (not white space, not the start or end of the value). Old
+/// IIS bypass lists and CRS rule 930100 count them as separators, but no decoder that
+/// could be found makes one of them: Windows' best-fit tables map neither to `/` or `\`
+/// (Big5 turns them into 83 73 and 82 D5), and their low bytes are `%` and `È`. So they
+/// are read as look-alike separators only, where a separator would stand; with white space
+/// or the value's end beside them (`Rabatt 50`, then a Symbol-font `%` from a word
+/// processor: U+F025) they are left.
+fn join_private_use(s: &str) -> Option<String> {
+    let private = |c: char| matches!(c, '\u{f025}' | '\u{efc8}');
+    if s.is_ascii() || !s.contains(private) {
+        return None;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let part = |i: Option<usize>| {
+        i.and_then(|i| chars.get(i))
+            .is_some_and(|c| !c.is_whitespace())
+    };
+    let joined: String = (chars.iter().enumerate())
+        .map(|(i, &c)| match c {
+            c if private(c) && part(i.checked_sub(1)) && part(Some(i + 1)) => '/',
+            c => c,
+        })
+        .collect();
+    (joined != s).then_some(joined)
 }
 
 /// The path left when a filter removes `../` (or `..\`) once, as `str_replace('../', '',
