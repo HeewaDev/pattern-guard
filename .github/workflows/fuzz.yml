@@ -7,8 +7,8 @@ on:
     branches: ["main"]
     paths:
       - "crates/waf/**"
-      - "crates/engine/src/logs.rs"
-      - "crates/engine/src/config.rs"
+      - "crates/engine/src/logs/**"
+      - "crates/engine/src/config/**"
       - "crates/engine/src/ml/model.rs"
       - "crates/gateway/src/config.rs"
       - "crates/gateway/src/policy/**"
