@@ -4,6 +4,7 @@
 pub(crate) mod authz;
 mod blocking;
 mod client_ip;
+mod ctx;
 mod decision_log;
 mod forward;
 pub mod payload;
@@ -33,12 +34,11 @@ pub use verdict::{
 
 use crate::config::{ClientKind, CrawlerAction, SpecEnforce};
 use crate::policy::verified_bots::Claim;
+use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
 use responses::{respond, wants_html};
-use verify::verify;
 
-use crate::challenge::VERIFY_PATH;
 use crate::config::{BolaAction, LimitAction, Mode, OperationAction, RuleAction};
 use crate::hardening::exploit::{Seen, Watch};
 use crate::intel::IntelAction;
@@ -78,122 +78,42 @@ pub async fn handle(
     peer: SocketAddr,
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    let started = Instant::now();
-    let id = format!(
-        "{:x}-{:x}",
-        crate::util::now_secs(),
-        state.runtime.req_counter.fetch_add(1, Relaxed)
-    );
-    let (mut parts, body) = req.into_parts();
-    // a WebSocket handshake: its connection, should `[websocket]` tunnel it
-    let on_upgrade = tunnel::is_websocket(&parts)
-        .then(|| parts.extensions.remove::<hyper::upgrade::OnUpgrade>())
-        .flatten();
-    let ip = client_ip(&c, peer.ip(), &parts.headers);
-
-    if parts.uri.path() == VERIFY_PATH {
-        return Ok(verify(&state, &c, ip, parts.uri.query().unwrap_or("")));
-    }
-
-    // 413 / 408 (too slow) / 503 (body budget) / 400; the reservation is held until the
-    // request is done, i.e. as long as the buffered body.
-    let (body, _body_reservation) = match crate::server::read_body(&state, &c, body).await {
-        Ok(b) => b,
-        Err(refusal) => return Ok(*refusal),
+    let (ctx, c, mut upgrade) = match RequestCtx::read(&state, c, peer, req).await {
+        Ok(read) => read,
+        Err(answer) => return Ok(*answer),
     };
-    // A body may take hours to arrive (`body_min_bytes_per_sec`); decide on the config
-    // current now, not the one from when the head arrived.
-    let c = state.compiled();
-    let ip = client_ip(&c, peer.ip(), &parts.headers);
-
-    // `[websocket]`: an allowed upgrade is tunnelled once forwarded; at `max_tunnels`, 503
-    let ws = &c.cfg.websocket;
-    let mut upgrade = match on_upgrade {
-        Some(on) if ws.enabled && tunnel::allowed(ws, parts.uri.path()) => {
-            let metrics = &state.runtime.metrics;
-            if metrics.websocket_open.load(Relaxed) >= ws.max_tunnels as u64 {
-                metrics.websocket_refused.fetch_add(1, Relaxed);
-                return Ok(respond(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "text/plain",
-                    "too many WebSocket connections",
-                ));
-            }
-            Some(tunnel::Upgrade {
-                on,
-                state: state.clone(),
-                slot: parts.extensions.remove::<crate::server::ConnectionSlot>(),
-            })
-        }
-        _ => None,
-    };
-    let path_q = parts
-        .uri
-        .path_and_query()
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| "/".into());
 
     // Trusted requests skip inspection; they only mark the documented operation they call
     // as used, so an operation only a partner calls is no zombie.
-    if any_contains(&c.allow, ip) {
-        let method = parts.method.clone();
-        let (resp, status, _) = forward(
-            &state,
-            &c,
-            parts,
-            body,
-            peer.ip(),
-            ip,
-            &id,
-            None,
-            false,
-            None,
-            upgrade.take(),
-        )
-        .await;
-        discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
-        return Ok(resp);
+    if any_contains(&c.allow, ctx.ip) {
+        return Ok(trusted(&state, &c, ctx, upgrade.take()).await);
     }
 
     // ---- custom rules (an `allow` rule bypasses inspection like the allow list) ----
-    let country = c.geo_db.as_ref().and_then(|g| g.lookup(ip));
-    let rule = c.rules.evaluate(ip, &parts, country);
+    let country = c.geo_db.as_ref().and_then(|g| g.lookup(ctx.ip));
+    let rule = c.rules.evaluate(ctx.ip, &ctx.parts, country);
     if matches!(rule.terminal, Some((RuleAction::Allow, _))) {
-        let method = parts.method.clone();
-        let (resp, status, _) = forward(
-            &state,
-            &c,
-            parts,
-            body,
-            peer.ip(),
-            ip,
-            &id,
-            None,
-            false,
-            None,
-            upgrade.take(),
-        )
-        .await;
-        discovery::record_trusted(&state, &c, method.as_str(), &path_q, status);
-        return Ok(resp);
+        return Ok(trusted(&state, &c, ctx, upgrade.take()).await);
     }
     // ---- verified identity: only a token that checks out names a user ----
     let now = crate::util::now_secs();
     let user = c.identity.as_ref().and_then(|i| {
         let counts = &state.runtime.metrics.identity_tokens;
-        i.user(&parts.headers, now, counts)
+        i.user(&ctx.parts.headers, now, counts)
     });
-    let limit = c.rate_limits.check(&state.learned.rate_buckets, ip, &parts);
+    let limit = c
+        .rate_limits
+        .check(&state.learned.rate_buckets, ctx.ip, &ctx.parts);
     // business operations and logins (settled with the upstream status below)
-    let (op_hit, op_ticket) = c
-        .operations
-        .check(&state.learned.operations, ip, &parts, &body);
+    let (op_hit, op_ticket) =
+        c.operations
+            .check(&state.learned.operations, ctx.ip, &ctx.parts, &ctx.body);
     // BOLA: a verified user on an object endpoint (settled with the response below)
     // with the route's data label: personal data makes its thresholds stricter
     let label = || {
         (state.learned.inventory).sensitivity_of(
-            parts.method.as_str(),
-            parts.uri.path(),
+            ctx.parts.method.as_str(),
+            ctx.parts.uri.path(),
             c.api_spec.as_deref(),
         )
     };
@@ -201,33 +121,40 @@ pub async fn handle(
         &state.learned.bola,
         &state.runtime.metrics,
         user,
-        &parts,
-        &body,
+        &ctx.parts,
+        &ctx.body,
         now,
         &label,
     );
-    let violation = c.protocol.check(&parts);
-    let trap = c.bans.trap(parts.uri.path()).map(str::to_string);
+    let violation = c.protocol.check(&ctx.parts);
+    let trap = c.bans.trap(ctx.parts.uri.path()).map(str::to_string);
     // A browser fetching a trap path for a page (`<img src=/wp-login.php>` in a comment)
     // or a previewer fetching a posted link may do so for someone else: logged, not
     // banned (as for decoys).
-    let trap_logged = trap.as_ref().and_then(|_| made_for_a_page(&parts));
+    let trap_logged = trap.as_ref().and_then(|_| made_for_a_page(&ctx.parts));
     if let (Some(t), None) = (&trap, trap_logged) {
         c.bans.ban_now(
             &state.learned.offenders,
-            ip,
+            ctx.ip,
             &state.learned.intel,
             format!("honeypot trap {t}"),
         );
     }
     // Payload inspection (the WAF, the decoy key and field) is off for exempted paths
     // and `skip_waf` rules.
-    let payload = payload::inspected(&c, parts.uri.path(), rule.skip_waf);
+    let payload = payload::inspected(&c, ctx.parts.uri.path(), rule.skip_waf);
     // `[deception]`: touching a decoy is a trap hit (banned at once, also in detect mode),
     // unless a browser did it for a page (logged only); an earlier touch marks the
     // account, subnet and fingerprint
-    let decoy =
-        crate::policy::deception::check(&c, &state.learned, ip, peer.ip(), &parts, &body, payload);
+    let decoy = crate::policy::deception::check(
+        &c,
+        &state.learned,
+        ctx.ip,
+        peer.ip(),
+        &ctx.parts,
+        &ctx.body,
+        payload,
+    );
     if let Some(k) = decoy.touch {
         state.runtime.metrics.inc_decoy_touch(k.as_str(), "banned");
     }
@@ -240,22 +167,22 @@ pub async fn handle(
         Some(u) if c.identity.as_ref().is_some_and(|i| i.engine_actor) => {
             format!("user:{}", u.id())
         }
-        _ => format!("ip:{ip}"),
+        _ => format!("ip:{}", ctx.ip),
     };
     let mut event = Event::new(
         actor,
-        parts.method.as_str(),
-        path_q.clone(),
+        ctx.parts.method.as_str(),
+        ctx.path_q.clone(),
         SystemTime::now(),
     )
-    .with_ip(ip);
+    .with_ip(ctx.ip);
     // `[clients]`: what calls this route. The engine doesn't count a first write on a
     // route other servers call, and its unsure verdict is eased by the same kind below.
-    let client_kind = c.clients.kind(&parts.method, parts.uri.path());
+    let client_kind = c.clients.kind(&ctx.parts.method, ctx.parts.uri.path());
     if client_kind == ClientKind::Server {
         event = event.server_to_server();
     }
-    if let Some(ua) = header_str(&parts.headers, "user-agent") {
+    if let Some(ua) = header_str(&ctx.parts.headers, "user-agent") {
         event = event.with_user_agent(ua);
     }
     if let Some(fp) = c
@@ -263,10 +190,10 @@ pub async fn handle(
         .client_ip
         .fingerprint_header
         .as_deref()
-        .and_then(|h| header_str(&parts.headers, h))
+        .and_then(|h| header_str(&ctx.parts.headers, h))
     {
         event = event.with_fingerprint(fp);
-    } else if let Some(f) = parts.extensions.get::<crate::tls::Fingerprint>() {
+    } else if let Some(f) = ctx.parts.extensions.get::<crate::tls::Fingerprint>() {
         // `[tls]`: the connection's JA4
         event = event.with_fingerprint(f.0.to_string());
     }
@@ -275,7 +202,7 @@ pub async fn handle(
     // ---- WAF (and near-duplicates of payloads this client had blocked) ----
     let nd = &c.cfg.waf.near_duplicate;
     let mut near = (nd.enabled && c.cfg.waf.enabled && payload).then(|| {
-        (state.learned.near_duplicates).matcher(nd, c.cfg.waf.block_score, ip, Instant::now())
+        (state.learned.near_duplicates).matcher(nd, c.cfg.waf.block_score, ctx.ip, Instant::now())
     });
     // every value's score, also below `log_score`: what `[exploit_detection]` reads
     let mut seen = Seen::default();
@@ -298,9 +225,9 @@ pub async fn handle(
         let found = payload::inspect_waf(
             &c,
             &state.runtime.waf,
-            &parts,
-            &path_q,
-            &body,
+            &ctx.parts,
+            &ctx.path_q,
+            &ctx.body,
             if observing { Some(&mut observe) } else { None },
         );
         if found.detection_only.is_some() {
@@ -319,8 +246,8 @@ pub async fn handle(
     }
 
     // ---- reputation ----
-    let intel = state.learned.intel.lookup(ip);
-    let denied = any_contains(&c.deny, ip);
+    let intel = state.learned.intel.lookup(ctx.ip);
+    let denied = any_contains(&c.deny, ctx.ip);
 
     // ---- fuse: raise order = tie-break order (see verdict/); `detect_layers` (prevent
     // mode) only watch ----
@@ -431,7 +358,7 @@ pub async fn handle(
             format!("rule-log:{name}"),
         ));
     }
-    if any_contains(&c.challenge_list, ip) {
+    if any_contains(&c.challenge_list, ctx.ip) {
         verdict.raise(Signal::new(
             Action::Challenge,
             Layer::ChallengeList,
@@ -460,7 +387,8 @@ pub async fn handle(
     // `[sessions]`: an account a decision blocked, from any address
     let sessions = &state.learned.sessions;
     let scfg = &c.cfg.sessions;
-    let skeys = (scfg.enabled).then(|| sessions.keys(ip, user.map(|u| u.hash), &parts.headers));
+    let skeys =
+        (scfg.enabled).then(|| sessions.keys(ctx.ip, user.map(|u| u.hash), &ctx.parts.headers));
     if let Some(why) = skeys.and_then(|k| sessions.blocked(scfg, k, Instant::now())) {
         state
             .runtime
@@ -490,7 +418,7 @@ pub async fn handle(
     let had_blocks = near.as_ref().is_some_and(|m| m.had_blocks());
     let near_hit = near.as_ref().is_some_and(|m| m.hit().is_some());
     if let Some(m) = near {
-        crate::policy::near_duplicate::apply(&state, &c, &mut verdict, m, ip);
+        crate::policy::near_duplicate::apply(&state, &c, &mut verdict, m, ctx.ip);
     }
     let ml = match assessment.decision {
         Decision::Block => Action::Block,
@@ -501,8 +429,8 @@ pub async fn handle(
     // `[verified_bots]`: a crawler from its published ranges isn't challenged for
     // behaving like one; a client that only claims to be one is
     let crawler = (c.verified_bots.as_ref()).map(|vb| {
-        let ua = header_str(&parts.headers, "user-agent");
-        (vb, vb.check(&state.runtime.crawler_ranges, ua, ip))
+        let ua = header_str(&ctx.parts.headers, "user-agent");
+        (vb, vb.check(&state.runtime.crawler_ranges, ua, ctx.ip))
     });
     let verified_crawler = match crawler {
         Some((_, Claim::Verified(name))) => {
@@ -551,18 +479,18 @@ pub async fn handle(
     // `[api] enforce`: what the OpenAPI spec doesn't allow, under `enforce_paths`
     let acfg = &c.cfg.api;
     if let (Some(spec), true) = (c.api_spec.as_deref(), acfg.enforce != SpecEnforce::Off) {
-        let view = crate::policy::path::PathView::new(parts.uri.path());
+        let view = crate::policy::path::PathView::new(ctx.parts.uri.path());
         if acfg.enforce_paths.iter().any(|p| view.protects_prefix(p)) {
             let params = if acfg.enforce_params {
                 crate::observability::discovery::request_params(
-                    &parts,
-                    &body,
+                    &ctx.parts,
+                    &ctx.body,
                     c.cfg.waf.inspect_body_bytes,
                 )
             } else {
                 Vec::new()
             };
-            let (method, path) = (parts.method.as_str(), parts.uri.path());
+            let (method, path) = (ctx.parts.method.as_str(), ctx.parts.uri.path());
             if let Some(v) =
                 crate::policy::api_schema::check(spec, method, path, &params, acfg.enforce_params)
             {
@@ -603,7 +531,7 @@ pub async fn handle(
     let mut session_logged = false;
     if let Some(k) = skeys {
         let mut e = Evidence::default();
-        if recon_path(parts.uri.path()) {
+        if recon_path(ctx.parts.uri.path()) {
             e.saw(Stage::Recon, "recon_path");
         }
         if decoy.touch.is_some() || decoy.logged.is_some() {
@@ -627,7 +555,7 @@ pub async fn handle(
         e.waf_block = waf_block;
         if let Some(d) = sessions.record(scfg, k, &e, block_for, Instant::now()) {
             session_logged = true;
-            decided_session(&state, &c, &mut verdict, ip, &d.reason, session_block);
+            decided_session(&state, &c, &mut verdict, ctx.ip, &d.reason, session_block);
         }
     }
     if !c.cfg.challenge.enabled {
@@ -645,7 +573,7 @@ pub async fn handle(
         .or(unsure.map(|_| Layer::Behaviour));
     if verdict.clearable()
         && c.challenger
-            .has_clearance(ip, header_str(&parts.headers, "cookie"))
+            .has_clearance(ctx.ip, header_str(&ctx.parts.headers, "cookie"))
     {
         verdict.clear();
     }
@@ -665,7 +593,7 @@ pub async fn handle(
         bola_ticket.refused(&state.learned.bola, would == Action::Block);
     }
 
-    let decide_us = started.elapsed().as_micros() as u64;
+    let decide_us = ctx.started.elapsed().as_micros() as u64;
     state
         .runtime
         .metrics
@@ -707,13 +635,13 @@ pub async fn handle(
     if enforce && action == Action::Block {
         if counts(layer) {
             if let Some(d) =
-                (c.bans).record_block(&state.learned.offenders, ip, &state.learned.intel)
+                (c.bans).record_block(&state.learned.offenders, ctx.ip, &state.learned.intel)
             {
                 verdict.note(format!("banned for {}s", d.as_secs()));
             }
         }
     } else if would == Action::Block && counts(would_layer) {
-        if let Some(d) = c.bans.would_ban(&state.learned.offenders, ip) {
+        if let Some(d) = c.bans.would_ban(&state.learned.offenders, ctx.ip) {
             verdict.note(format!("would ban for {}s", d.as_secs()));
         }
     }
@@ -724,10 +652,10 @@ pub async fn handle(
         if violation.is_none() {
             let clean = would == Action::Allow && findings.is_empty();
             let seen = discovery::Seen {
-                parts: &parts,
-                body: &body,
-                ip,
-                id: &id,
+                parts: &ctx.parts,
+                body: &ctx.body,
+                ip: ctx.ip,
+                id: &ctx.id,
                 clean,
             };
             discovery::record(&state, &c, &seen, status, blocked);
@@ -741,9 +669,9 @@ pub async fn handle(
     if let Some(why) = detection_only {
         verdict.note(why);
     }
-    let ctx = LogCtx {
-        id: &id,
-        ip,
+    let log = LogCtx {
+        id: &ctx.id,
+        ip: ctx.ip,
         peer,
         assessment: &assessment,
         findings: &findings,
@@ -777,13 +705,13 @@ pub async fn handle(
     .min(max_delay);
 
     // ---- `[authz]`: the decision is the answer; nothing is forwarded ----
-    if parts.extensions.get::<authz::Check>().is_some() {
+    if ctx.parts.extensions.get::<authz::Check>().is_some() {
         if enforce && action == Action::Delay {
             tokio::time::sleep(delay).await;
         }
         let status = authz::status(&c.cfg.authz, enforce, action);
-        log_decision(&state, &parts, &ctx, status);
-        return Ok(authz::answer(status, &id, &assessment, action));
+        log_decision(&state, &ctx.parts, &log, status);
+        return Ok(authz::answer(status, &ctx.id, &assessment, action));
     }
 
     // ---- enforce ----
@@ -800,44 +728,51 @@ pub async fn handle(
                     layer,
                     respond,
                     peer,
-                    ip,
-                    id: &id,
+                    ip: ctx.ip,
+                    id: &ctx.id,
                 };
                 let (resp, mode) =
-                    blocking::answer(&state, &c, to, &parts, body, &assessment).await;
+                    blocking::answer(&state, &c, to, &ctx.parts, ctx.body, &assessment).await;
                 state.runtime.metrics.inc_block_response(mode.as_str());
-                let ctx = LogCtx {
+                let log = LogCtx {
                     response_mode: Some(mode.as_str()),
-                    ..ctx
+                    ..log
                 };
-                log_decision(&state, &parts, &ctx, status);
+                log_decision(&state, &ctx.parts, &log, status);
                 return Ok(resp);
             }
             Action::Challenge => {
                 // Neutral for the behavioural engine: a human who meets a challenge must
                 // not look like a client collecting failures.
                 discover(403, true);
-                log_decision(&state, &parts, &ctx, 403);
-                let resp = if wants_html(&parts.headers) {
+                log_decision(&state, &ctx.parts, &log, 403);
+                let resp = if wants_html(&ctx.parts.headers) {
                     // A browser: the proof-of-work page. A challenged form POST is sent again
                     // once solved when it came from this origin, else the user returns to
                     // the form (see challenge::resubmission).
-                    let page = if parts.method == hyper::Method::GET {
-                        c.challenger.page(ip, &path_q)
-                    } else if let Some(fields) =
-                        crate::challenge::resubmission(&parts.headers, &parts.method, &body)
-                    {
-                        c.challenger.page_resubmit(ip, &path_q, &fields)
+                    let page = if ctx.parts.method == hyper::Method::GET {
+                        c.challenger.page(ctx.ip, &ctx.path_q)
+                    } else if let Some(fields) = crate::challenge::resubmission(
+                        &ctx.parts.headers,
+                        &ctx.parts.method,
+                        &ctx.body,
+                    ) {
+                        c.challenger.page_resubmit(ctx.ip, &ctx.path_q, &fields)
                     } else {
-                        c.challenger
-                            .page(ip, &crate::challenge::return_after_post(&parts.headers))
+                        c.challenger.page(
+                            ctx.ip,
+                            &crate::challenge::return_after_post(&ctx.parts.headers),
+                        )
                     };
                     respond(StatusCode::FORBIDDEN, "text/html; charset=utf-8", page)
                 } else {
                     respond(
                         StatusCode::FORBIDDEN,
                         "application/json",
-                        format!("{{\"error\":\"challenge_required\",\"request_id\":\"{id}\"}}"),
+                        format!(
+                            "{{\"error\":\"challenge_required\",\"request_id\":\"{}\"}}",
+                            ctx.id
+                        ),
                     )
                 };
                 return Ok(resp);
@@ -848,7 +783,7 @@ pub async fn handle(
     }
 
     let watch = (c.exploit.as_ref())
-        .filter(|x| !x.excluded(parts.uri.path()))
+        .filter(|x| !x.excluded(ctx.parts.uri.path()))
         .map(|x| {
             let probe = match (&seen.top, suspected) {
                 (Some((s, class, at)), _) if *s >= x.cfg.probe_score => {
@@ -864,14 +799,14 @@ pub async fn handle(
                 && findings.is_empty()
                 && violation.is_none();
             let route = (state.learned.inventory).route_of(
-                parts.method.as_str(),
-                parts.uri.path(),
+                ctx.parts.method.as_str(),
+                ctx.parts.uri.path(),
                 c.api_spec.as_deref(),
             );
             let mut mentions = seen.mentions;
             let mut weak = None;
             if probe.is_none() {
-                weak = type_violation(&state, &route, &parts, &body, x.cfg.min_samples);
+                weak = type_violation(&state, &route, &ctx.parts, &ctx.body, x.cfg.min_samples);
                 if weak.is_some() {
                     mentions |= crate::hardening::exploit::mention::TYPE;
                 } else if mentions & crate::hardening::exploit::mention::QUERY != 0 {
@@ -892,11 +827,11 @@ pub async fn handle(
     let (resp, status, flag) = forward(
         &state,
         &c,
-        parts.clone_head(),
-        body.clone(),
+        ctx.parts.clone_head(),
+        ctx.body.clone(),
         peer.ip(),
-        ip,
-        &id,
+        ctx.ip,
+        &ctx.id,
         Some(&assessment),
         violation.is_none(),
         watch.as_ref(),
@@ -904,7 +839,7 @@ pub async fn handle(
     )
     .await;
     op_ticket.complete(status);
-    let resp = bola_ticket.settle(&state, &parts.method, status, resp);
+    let resp = bola_ticket.settle(&state, &ctx.parts.method, status, resp);
     state.learned.guard.observe_response(&event, status);
     discover(status, false);
     // `[sessions]`: what the answer showed (a missing path, an exploit, another user's
@@ -913,7 +848,7 @@ pub async fn handle(
     if let Some(k) = skeys {
         let mut e = Evidence::default();
         if status == 404 {
-            e.not_found = Some(parts.uri.path().to_string());
+            e.not_found = Some(ctx.parts.uri.path().to_string());
         }
         if flag.as_ref().is_some_and(|f| f.layer == Layer::Exploit) {
             e.saw(Stage::Exploit, "exploit");
@@ -924,7 +859,7 @@ pub async fn handle(
         if let Some(d) = sessions.record(scfg, k, &e, block_for, Instant::now()) {
             session_logged = true;
             let mut after = Verdict::default();
-            decided_session(&state, &c, &mut after, ip, &d.reason, session_block);
+            decided_session(&state, &c, &mut after, ctx.ip, &d.reason, session_block);
             reasons.extend(after.reasons().iter().cloned());
         }
     }
@@ -934,9 +869,12 @@ pub async fn handle(
         // an answer that shows an exploit worked: the client is banned (prevent mode,
         // `action = "block"`), as for near-duplicates
         if f.layer == Layer::Exploit && f.blocked {
-            if let Some(d) =
-                (c.bans).ban_offender(&state.learned.offenders, ip, &state.learned.intel, f.reason)
-            {
+            if let Some(d) = (c.bans).ban_offender(
+                &state.learned.offenders,
+                ctx.ip,
+                &state.learned.intel,
+                f.reason,
+            ) {
                 leak_reasons.push(format!("banned for {}s", d.as_secs()));
             }
         }
@@ -954,14 +892,14 @@ pub async fn handle(
                 leak_reasons.push(watched_note(f.layer, Action::Block));
             }
         }
-        let ctx = LogCtx {
+        let log = LogCtx {
             reasons: &leak_reasons,
             action: if f.blocked { Action::Block } else { action },
             layer: if f.blocked { f.layer } else { layer },
             enforced,
-            ..ctx
+            ..log
         };
-        log_decision(&state, &parts, &ctx, status);
+        log_decision(&state, &ctx.parts, &log, status);
     } else if action > Action::Allow
         || !findings.is_empty()
         || !rule.logged.is_empty()
@@ -972,16 +910,43 @@ pub async fn handle(
         || forwarded_unsure
         || c.cfg.log.include_allowed
     {
-        let ctx = LogCtx {
+        let log = LogCtx {
             reasons: &reasons,
-            ..ctx
+            ..log
         };
-        log_decision(&state, &parts, &ctx, status);
+        log_decision(&state, &ctx.parts, &log, status);
     } else {
         // a clean, allowed request: not logged, but counted in the analytics
-        decision_log::record_analytics(&state, &parts, &ctx, status);
+        decision_log::record_analytics(&state, &ctx.parts, &log, status);
     }
     Ok(resp)
+}
+
+/// A trusted request (the allow list, an `allow` rule): forwarded without inspection. It
+/// only marks the documented operation it calls as used.
+async fn trusted(
+    state: &State,
+    c: &Compiled,
+    ctx: RequestCtx,
+    upgrade: Option<tunnel::Upgrade>,
+) -> Response<Body> {
+    let method = ctx.parts.method.clone();
+    let (resp, status, _) = forward(
+        state,
+        c,
+        ctx.parts,
+        ctx.body,
+        ctx.peer.ip(),
+        ctx.ip,
+        &ctx.id,
+        None,
+        false,
+        None,
+        upgrade,
+    )
+    .await;
+    discovery::record_trusted(state, c, method.as_str(), &ctx.path_q, status);
+    resp
 }
 
 /// The first parameter of the request whose value is of another type than its usual one
