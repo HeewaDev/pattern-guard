@@ -98,10 +98,10 @@ fn page_head_metadata_sets_nothing() {
             let n = c
                 .iter()
                 .enumerate()
-                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+                .fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
             for i in 0..4 {
                 out.push(if i <= c.len() {
-                    A[(n >> (18 - 6 * i) & 63) as usize] as char
+                    A[((n >> (18 - 6 * i)) & 63) as usize] as char
                 } else {
                     '='
                 });

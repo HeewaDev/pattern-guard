@@ -1039,7 +1039,15 @@ mod tests {
     }
 
     fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
+        const D: &[u8; 16] = b"0123456789abcdef";
+        b.iter()
+            .flat_map(|&x| {
+                [
+                    D[usize::from(x >> 4)] as char,
+                    D[usize::from(x & 15)] as char,
+                ]
+            })
+            .collect()
     }
 
     fn verdict(stream: &[u8]) -> Verdict {
