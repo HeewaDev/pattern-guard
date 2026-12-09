@@ -32,18 +32,15 @@ pub use verdict::{
     Action, Decided, Layer, LayerSet, Respond, Signal, Unsure, Verdict, watched_note,
 };
 
-use crate::config::CrawlerAction;
-use crate::policy::verified_bots::Claim;
 use ctx::RequestCtx;
 use decision_log::{LogCtx, log_decision};
 use forward::{CloneHead, forward};
 use payload::WafFindings;
-use pipeline::{api, behaviour, gatekeeper, waf};
+use pipeline::{api, behaviour, gatekeeper, intel, lists, waf};
 use responses::{respond, wants_html};
 
 use crate::config::{Mode, RuleAction};
 use crate::hardening::exploit::Watch;
-use crate::intel::IntelAction;
 use crate::ipnet::any_contains;
 use crate::observability::discovery;
 use crate::policy::sessions::{Evidence, Stage, recon_path};
@@ -128,14 +125,11 @@ pub async fn handle(
 
     // ---- reputation ----
     let intel = state.learned.intel.lookup(ctx.ip);
-    let denied = any_contains(&c.deny, ctx.ip);
 
     // ---- fuse: raise order = tie-break order (see verdict/); `detect_layers` (prevent
     // mode) only watch ----
     let mut verdict = Verdict::watching(c.watched);
-    if denied {
-        verdict.raise(Signal::new(Action::Block, Layer::DenyList, "deny_list"));
-    }
+    lists::raise_deny(&mut verdict, &c, ctx.ip);
     gatekeeper::raise_protocol(&mut verdict, violation.as_ref());
     gatekeeper::raise_trap(&mut verdict, trap.as_deref(), trap_logged);
     gatekeeper::raise_decoy(&mut verdict, &decoy);
@@ -144,32 +138,9 @@ pub async fn handle(
     gatekeeper::raise_rate_limit(&mut verdict, limit.as_ref());
     gatekeeper::raise_operation(&mut verdict, op_hit.as_ref());
     gatekeeper::raise_rule_logged(&mut verdict, &rule);
-    if any_contains(&c.challenge_list, ctx.ip) {
-        verdict.raise(Signal::new(
-            Action::Challenge,
-            Layer::ChallengeList,
-            "challenge_list",
-        ));
-    }
-    if let Some(e) = &intel {
-        let a = match e.action {
-            IntelAction::Ban => Action::Block,
-            IntelAction::Challenge => Action::Challenge,
-        };
-        verdict.raise(Signal::new(
-            a,
-            Layer::Reputation,
-            format!("{}: {}", e.source, e.reason),
-        ));
-    }
-    if let Some(m) = decoy.mark {
-        let a = if m.block {
-            Action::Block
-        } else {
-            Action::Challenge
-        };
-        verdict.raise(Signal::new(a, Layer::Reputation, m.reason));
-    }
+    lists::raise_challenge(&mut verdict, &c, ctx.ip);
+    intel::raise_reputation(&mut verdict, intel.as_ref());
+    intel::raise_decoy_mark(&mut verdict, decoy.mark);
     // `[sessions]`: an account a decision blocked, from any address
     let sessions = &state.learned.sessions;
     let scfg = &c.cfg.sessions;
@@ -189,37 +160,7 @@ pub async fn handle(
     }
     let waf_block = waf::raise(&mut verdict, &c, &findings);
     let (had_blocks, near_hit) = waf::raise_near_duplicate(&mut verdict, &state, &c, near, ctx.ip);
-    // `[verified_bots]`: a crawler from its published ranges isn't challenged for
-    // behaving like one; a client that only claims to be one is
-    let crawler = (c.verified_bots.as_ref()).map(|vb| {
-        let ua = header_str(&ctx.parts.headers, "user-agent");
-        (vb, vb.check(&state.runtime.crawler_ranges, ua, ctx.ip))
-    });
-    let verified_crawler = match crawler {
-        Some((_, Claim::Verified(name))) => {
-            state
-                .runtime
-                .metrics
-                .crawlers_verified
-                .fetch_add(1, Relaxed);
-            Some(name)
-        }
-        Some((vb, Claim::Fake(name))) => {
-            state.runtime.metrics.crawlers_fake.fetch_add(1, Relaxed);
-            let why = format!("crawler:{name} claimed from outside its published ranges");
-            match vb.fake_action {
-                CrawlerAction::Log => verdict.note(why),
-                CrawlerAction::Challenge => {
-                    verdict.raise(Signal::new(Action::Challenge, Layer::Crawler, why))
-                }
-                CrawlerAction::Block => {
-                    verdict.raise(Signal::new(Action::Block, Layer::Crawler, why))
-                }
-            }
-            None
-        }
-        _ => None,
-    };
+    let verified_crawler = intel::raise_crawler(&mut verdict, &state, &c, &ctx);
     behaviour::raise(&mut verdict, &c, &assessment, client_kind, verified_crawler);
     api::raise_schema(&mut verdict, &state, &c, &ctx);
     api::raise_bola(&mut verdict, bola_hit.as_ref());

@@ -2,9 +2,13 @@
 //! signals it raises on the [`Verdict`](super::Verdict). No sockets: nothing here answers
 //! or forwards. One file per group of layers: `gatekeeper.rs` (protocol, traps and decoys,
 //! rules, geo, rate limits, operations and logins), `api.rs` (identity, BOLA, the OpenAPI
-//! spec), `waf.rs` (the WAF and near-duplicates), `behaviour.rs` (the engine).
+//! spec), `waf.rs` (the WAF and near-duplicates), `behaviour.rs` (the engine),
+//! `intel.rs` (reputation, decoy marks, verified crawlers) and `lists.rs` (the deny and
+//! challenge lists).
 
 pub(super) mod api;
 pub(super) mod behaviour;
 pub(super) mod gatekeeper;
+pub(super) mod intel;
+pub(super) mod lists;
 pub(super) mod waf;
