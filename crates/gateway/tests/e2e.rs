@@ -1011,7 +1011,7 @@ per_secs = 60
 #[tokio::test]
 async fn repeat_offenders_and_trap_visitors_get_banned() {
     let gw = start_gateway(
-        "[bans]\nthreshold = 3\nwindow_secs = 60\nban_secs = 300\n[traps]\npaths = [\"/wp-login.php\"]\n",
+        "[bans]\nthreshold = 3\nwindow_secs = 60\nban_secs = 300\n[traps]\npaths = [\"/wp-login.php\"]\n[waf]\ninspect_body_bytes = 65536\n",
     )
     .await;
     // three WAF blocks → banned; then even a clean request is refused
@@ -1031,8 +1031,8 @@ async fn repeat_offenders_and_trap_visitors_get_banned() {
         send(gw.addr, "GET", "/shop", &[attacker], "").await.status,
         StatusCode::FORBIDDEN
     );
-    // bodies too large to inspect are refused each time, but that is no sign of an attack:
-    // those blocks don't ban
+    // bodies too large to inspect (past 64 KiB here: `max_body_bytes` is under the 128 KiB
+    // default) are refused each time, but that is no sign of an attack: those blocks don't ban
     let poster = ("x-forwarded-for", "203.0.113.52");
     let json = ("content-type", "application/json");
     let big = format!(r#"{{"body":"{}"}}"#, "word ".repeat(14_000));

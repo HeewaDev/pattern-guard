@@ -126,8 +126,12 @@ interval_secs = 300                    # also saved at a graceful shutdown; 0 = 
 enabled = true
 block_score = 7.0                      # 0–10
 log_score = 4.0
-inspect_body_bytes = 65536             # fields and names of a multipart body count, its
-                                       # files don't (text files get a budget of the same size)
+inspect_body_bytes = 131072            # parameters: a form, JSON or XML body, a multipart
+                                       # body's fields and names (as ModSecurity's
+                                       # SecRequestBodyNoFilesLimit); file content doesn't count
+inspect_file_bytes = 65536             # text file content (a body that is a file, a multipart
+                                       # body's text files together): the rest isn't inspected
+                                       # or flagged; binary files are searched whole for code
 # detection_paranoia = 2               # try a higher level, log only: what it would block
 paranoia = 1                           # 2: also CRS-style strict patterns ($a(1), ${x},
                                        # bare SQL function calls, command lines), at the

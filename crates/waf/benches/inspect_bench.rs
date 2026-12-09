@@ -90,10 +90,11 @@ fn bench_random(c: &mut Criterion) {
             })
         });
     }
-    // A full 64 KiB body (the gateway's default `inspect_body_bytes`) of random text, as
-    // one value (inspected in 8 KiB windows) and as eight values: both cost the same
-    // per byte, so a long value buys an attacker no extra work. (`&` is replaced, or it
-    // would split the value into hundreds of short ones.)
+    // A full 64 KiB body (the inspector's default `max_body_len`; body_size_bench has the
+    // gateway's 128 KiB default `inspect_body_bytes`, and more) of random text, as one
+    // value (inspected in 8 KiB windows) and as eight values: both cost the same per byte,
+    // so a long value buys an attacker no extra work. (`&` is replaced, or it would split
+    // the value into hundreds of short ones.)
     for (name, parts) in [("one value", 1usize), ("eight values", 8)] {
         let bodies: Vec<String> = (0..8)
             .map(|_| {

@@ -637,12 +637,20 @@ pub struct WafConfig {
     pub block_score: f64,
     #[serde(default = "d_log_score")]
     pub log_score: f64,
-    /// Body bytes inspected (the full body is still forwarded). A multipart body is
-    /// parsed whole: its fields, part names and file names count against this, its text
-    /// files against a budget of the same size, and its binary files are searched whole
-    /// for server code.
+    /// Body bytes of parameters inspected (the full body is still forwarded): a form,
+    /// JSON or XML body, or a multipart body's fields, part names and file names. 128 KiB,
+    /// as ModSecurity's `SecRequestBodyNoFilesLimit` and the 128 KB inspection limit of
+    /// Azure Application Gateway's WAF and Cloudflare Enterprise. File content doesn't
+    /// count: see `inspect_file_bytes`.
     #[serde(default = "d_inspect_body")]
     pub inspect_body_bytes: usize,
+    /// Text file content inspected per request, a budget of its own: a body that is a
+    /// file (plain text, CSV, any content that doesn't read as parameters), or a multipart
+    /// body's text files together, each as far as a value (64 KiB, or
+    /// `inspect_body_bytes` if larger). The rest isn't inspected and isn't flagged; binary
+    /// files are searched whole for server code whatever this is.
+    #[serde(default = "d_inspect_file")]
+    pub inspect_file_bytes: usize,
     /// A body of parameters or a value too long to inspect whole gets an
     /// `inspection_limit` finding (score 7, so blocked in prevent mode at the default
     /// `block_score`; such a block doesn't count towards a ban). Files (binary content,
@@ -794,6 +802,7 @@ impl WafConfig {
         default
             .with_max_value_len(default.max_value_len.max(self.inspect_body_bytes))
             .with_max_body_len(self.inspect_body_bytes)
+            .with_max_file_len(self.inspect_file_bytes)
             .with_flag_oversize(self.flag_oversize)
             .with_paranoia(self.paranoia)
     }
@@ -2029,6 +2038,9 @@ fn d_log_score() -> f64 {
     4.0
 }
 fn d_inspect_body() -> usize {
+    128 * 1024
+}
+fn d_inspect_file() -> usize {
     64 * 1024
 }
 fn d_difficulty() -> u32 {
@@ -2736,19 +2748,34 @@ mod tests {
         let c = GatewayConfig::from_toml_str("upstream = \"http://x\"\n").unwrap();
         let l = c.waf.inspect_limits();
         assert_eq!(
-            (l.max_body_len, l.max_value_len, l.flag_oversize),
-            (65536, 65536, true)
+            (
+                l.max_body_len,
+                l.max_value_len,
+                l.max_file_len,
+                l.flag_oversize
+            ),
+            (131072, 131072, 65536, true)
         );
-        // a body inspected up to 1 MiB may be one value of 1 MiB
+        // a body inspected up to 1 MiB may be one value of 1 MiB; files keep their budget
         let big = "upstream = \"http://x\"\n[waf]\ninspect_body_bytes = 1048576\n";
         let l = GatewayConfig::from_toml_str(&format!("{big}flag_oversize = false\n"))
             .unwrap()
             .waf
             .inspect_limits();
         assert_eq!(
-            (l.max_body_len, l.max_value_len, l.flag_oversize),
-            (1 << 20, 1 << 20, false)
+            (
+                l.max_body_len,
+                l.max_value_len,
+                l.max_file_len,
+                l.flag_oversize
+            ),
+            (1 << 20, 1 << 20, 65536, false)
         );
+        let l = GatewayConfig::from_toml_str(&format!("{big}inspect_file_bytes = 4096\n"))
+            .unwrap()
+            .waf
+            .inspect_limits();
+        assert_eq!((l.max_body_len, l.max_file_len), (1 << 20, 4096));
         // a tiny budget would flag nearly every body
         let tiny = "upstream = \"http://x\"\n[waf]\ninspect_body_bytes = 100\n";
         let e = GatewayConfig::from_toml_str(tiny).unwrap_err();
