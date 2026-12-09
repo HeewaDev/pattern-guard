@@ -18,6 +18,9 @@ pub(crate) const BENIGN: &[&str] = &[
     // analytics: a product list
     ";20817346.p;1;3.50;event20=3.50|event22=7.00|evar33=a lovely little bath soap trio\
      |evar41=3.5 > 7 > 3.5|evar45=not-set > y > n > not-set > n",
+    // an analytics beacon: a query string sent as the body, field names with dots
+    "v=2&tid=g-x1y2z3&en=tap&ep.menu_area=top links&ep.button_label=read more\
+     &ep.page_kind=help pages&ep.panel_area=side links&ep.signed_in=false",
     // a stack trace of minified script
     "error: loading failed at https://cdn.example.com/build/static.min.js:1:5127 at f \
      (/_/js/k=app.en_us.x2mf7tq0lkz.es5.o/am=aqa/d=1/m=module_loader,loader_js) at s \

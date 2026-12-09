@@ -154,7 +154,7 @@ impl Shell {
         let mut words = words.peekable();
         // skip `!`, variable assignments (a=b cmd) and redirections before the command
         while let Some(w) = words.peek() {
-            if *w == "!" || (w.contains('=') && !w.starts_with('=')) || w.starts_with('>') {
+            if *w == "!" || assignment(w) || w.starts_with('>') {
                 words.next();
             } else {
                 break;
@@ -273,6 +273,25 @@ impl Shell {
             system_path,
         })
     }
+}
+
+/// A variable assignment a shell carries out before a command (`a=1 cmd`, `lc_all=c`,
+/// `a[2]=x`, `a+=y`): a name of letters, digits and `_`, not starting with a digit, then
+/// `=`. `ep.site=x links` or `a-b=c` is a command word, the name of a program a shell
+/// looks for (the fields of a query string sent as a body), not an assignment.
+fn assignment(w: &str) -> bool {
+    let Some((name, _)) = w.split_once('=') else {
+        return false;
+    };
+    let name = name.strip_suffix('+').unwrap_or(name);
+    let name = match name.split_once('[') {
+        Some((n, sub)) if sub.ends_with(']') => n,
+        _ => name,
+    };
+    name.bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// A redirection a shell carries out: its operator (`>`, `>>`, `<`, `2>`, `>&`) and the
