@@ -12,7 +12,8 @@ in front of their application.
 | [waf.md](waf.md) | understand how a request is decoded, walked and scored by the WAF |
 | [tooling.md](tooling.md) | use the CLI, the evaluation tools, the tests, the benchmarks and CI |
 | [extending.md](extending.md) | add an indicator, an attack class, a policy layer, a config key, an ML feature or a feed |
-| [target.md](target.md) | see where the structure should go next, and the order in which to get there |
+| [target.md](target.md) | see the structure planned in 2026-11, which steps of it are done and what is left |
+| [layout.md](layout.md) | see the files and folders after the 2026-12-09 restructure, and the 500-line rule |
 
 ## System context
 
@@ -24,7 +25,7 @@ in front of their application.
 client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► upstream app (http://)
                                  │        │
                   admin (private) ◄┘        └─► decisions.jsonl ─► SIEM (Wazuh / Elastic)
-         /metrics /healthz /inventory(/openapi.json) /bans
+         /metrics /healthz /summary /events /inventory /bans, console at /ui
 ```
 
 - TLS ends **in front of** the gateway (Caddy, nginx, a CDN), or at the gateway itself with
@@ -59,7 +60,12 @@ client ─► [TLS terminator / CDN] ─► pattern-guard-gateway ─► upstrea
                        └───────────┘
 ```
 
-| Crate | `src/` lines (with tests, benches) | Biggest modules |
+Sizes as counted in November 2026, before the restructure of 2026-12-09; not re-counted since.
+Most files named in the last column have since become folders (`ml/model.rs` and the CLI's
+files have not), and no source file is over 500 lines now (`scripts/check_file_lines.sh`, its allowlist empty since
+2026-12-09): [layout.md](layout.md) shows where each went.
+
+| Crate | `src/` lines (with tests, benches), 2026-11 | Biggest modules, 2026-11 |
 |---|---|---|
 | `crates/waf` | 3 900 (4 222) | `sql.rs` 781 · `indicators.rs` 684 · `inspect.rs` 655 · `multipart.rs` 444 · `ssrf.rs` 441 |
 | `crates/gateway` | 5 954 (7 041) | `config.rs` 860 · `policy/operations.rs` 763 · `proxy/mod.rs` 531 |
