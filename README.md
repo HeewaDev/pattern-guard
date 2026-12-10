@@ -78,7 +78,7 @@ command that reproduces it.
 |---|---|---|
 | GoTestWAF v0.5.8 (Wallarm), 2026-12-10 | **96.60 of 100 (grade A):** 565 of 654 application attacks blocked (86.4 %), 12 of 12 API attacks, 141 of 141 legitimate requests passed. Before: 70.57 (C-) the same day, 70.15 on 2026-12-01, 66.39 (D) on the first run, 2026-11-30 | 96.60 was reached after reading its misses: the fix (JavaScript calls through `.call`, `.apply` and `.bind`) was written from them. The API half is 12 requests and gives 25 of the 26 points gained, so the application half's 86.4 % is the fairer figure. The eight sets worked on no longer count as unseen |
 | open-appsec WAF Comparison Project, the project's own client through the running gateway | 2026-12-02: **3.17 %** of 1 012 258 legitimate requests recorded on 185 real sites blocked, 83.3 % of 73 924 attacks. 2026-12-05: **0.475 %** of the legitimate hold-out half | Not re-run through the gateway since. Later figures on this data are our own replay (next section) |
-| OWASP CRS regression tests through go-ftw, 2026-12-02 | 2 188 of 2 989 passed (73.2 %) | The CRS tests are development data for this WAF. Not re-run |
+| OWASP CRS regression tests through go-ftw, 2026-12-10 | 2 277 of 2 989 passed (76.2 %; 2 188 on 2026-12-02) | The CRS tests are development data for this WAF |
 | slowhttptest 1.8.2, 2026-12-01 | Slowloris, slow body and slow read withstood: a request a second from another address got its 200 within 1 s throughout | With an open-file limit of 65 536 (the shipped systemd unit and compose file set it). At Docker's default 1 024, slow read still locks new clients out for about a minute a wave |
 
 ### Tested by us

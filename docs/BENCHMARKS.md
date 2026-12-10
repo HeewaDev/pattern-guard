@@ -283,35 +283,35 @@ tool: the figures in bold above come from the project's client through the runni
 Reproduce: `scripts/bench_openappsec.sh` (about an hour per paranoia level; needs 23 GB).
 Summaries: `tools/eval/openappsec/results/`.
 
-## OWASP CRS regression tests through go-ftw (OWASP CRS, Apache-2.0), 2026-12-02
+## OWASP CRS regression tests through go-ftw (OWASP CRS, Apache-2.0), 2026-12-10
 
 | | |
 |---|---|
-| Tool | go-ftw v2.3.0, the CRS project's runner, at the version the pinned CRS commit's own CI uses, cloud mode |
+| Tool | go-ftw v2.3.0, the CRS project's runner, at the version the pinned CRS commit's own CI uses, cloud mode; its macOS arm64 build on an M1 Max (2026-12-02: Linux x86-64) |
 | Tests | CRS `tests/regression/tests` at `2de4afca`, request rules 913–944 at paranoia level 1: 2 989 run (2 325 attacks, 644 negatives, 20 status-only) |
 | Gateway | `mode = "prevent"`, WAF at its defaults, every per-client layer off (`tools/eval/goftw/gateway.toml`) |
-| **Passed** | **2 188 of 2 989 (73.2 %)**; on commit `2799270`: 2 156 |
-| Attacks blocked (403) | 1 601 of 2 325 (68.9 %) |
-| Negatives let through | 572 of 644 (88.8 %) |
+| **Passed** | **2 277 of 2 989 (76.2 %)** at `b9c9032`; 2 188 on 2026-12-02 |
+| Attacks blocked (403) | 1 691 of 2 325 (72.7 %); 1 601 (68.9 %) on 2026-12-02 |
+| Negatives let through | 571 of 644 (88.7 %); 572 on 2026-12-02 |
 | Control, no gateway | 644 passed (the negatives only) |
 
 | Family | Attacks blocked | Negatives let through |
 |---|---|---|
 | 913 scanner detection | 9 / 9 | 3 / 3 |
-| 920 protocol enforcement | 39 / 148 | 135 / 140 |
-| 921 protocol attack | 26 / 59 | 27 / 28 |
+| 920 protocol enforcement | 41 / 148 | 135 / 140 |
+| 921 protocol attack | 28 / 59 | 27 / 28 |
 | 922 multipart | 27 / 27 | 17 / 20 |
-| 930 LFI | 41 / 57 | 13 / 15 |
-| 931 RFI | 5 / 14 | 2 / 2 |
-| 932 RCE | 245 / 452 | 163 / 189 |
-| 933 PHP | 137 / 276 | 89 / 90 |
-| 934 generic | 73 / 124 | 15 / 19 |
-| 941 XSS | 123 / 188 | 52 / 54 |
-| 942 SQLi | 232 / 324 | 47 / 51 |
+| 930 LFI | 44 / 57 | 13 / 15 |
+| 931 RFI | 6 / 14 | 2 / 2 |
+| 932 RCE | 302 / 452 | 162 / 189 |
+| 933 PHP | 145 / 276 | 89 / 90 |
+| 934 generic | 74 / 124 | 15 / 19 |
+| 941 XSS | 124 / 188 | 52 / 54 |
+| 942 SQLi | 247 / 324 | 47 / 51 |
 | 943 session fixation | 40 / 43 | 5 / 5 |
 | 944 Java | 604 / 604 | **4 / 28** |
 
-**Found by this run:** the gateway left out of WAF inspection any request header whose
+**Found by the 2026-12-02 run:** the gateway left out of WAF inspection any request header whose
 value held a byte outside visible ASCII, so one such byte hid a whole `Cookie` or
 `User-Agent` (CRS test 941110-8). Fixed; the test passes now.
 

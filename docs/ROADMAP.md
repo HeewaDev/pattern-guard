@@ -96,8 +96,8 @@ Rust binary.
 | Real-world proof | one production API in detect mode since 2026-11-29: live findings A-1 to A-7 closed, A-8 open (one would-be delay of an app user, behavioural engine); no wrong WAF decision so far. See [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
 
 Measured by tools and data we did not write ([BENCHMARKS.md](BENCHMARKS.md)): the open-appsec
-comparison set as above; GoTestWAF 96.60 of 100 (2026-12-10; 70.57 the same day before a fix written from its misses); 2 188 of 2 989 OWASP CRS tests
-passed through go-ftw (2026-12-02); slowloris and slow body withstood, slow read cut after a
+comparison set as above; GoTestWAF 96.60 of 100 (2026-12-10; 70.57 the same day before a fix written from its misses); 2 277 of 2 989 OWASP CRS tests
+passed through go-ftw (2026-12-10; 2 188 on 2026-12-02); slowloris and slow body withstood, slow read cut after a
 minute (slowhttptest, 2026-12-01).
 
 ## 3. KPIs (tracked every release)
