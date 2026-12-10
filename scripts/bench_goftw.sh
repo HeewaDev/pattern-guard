@@ -7,7 +7,8 @@
 #
 # * CRS tests: the commit pinned in scripts/fetch_eval_data.sh (run first if missing).
 # * go-ftw v2.3.0 (Apache-2.0), the version that CRS commit's own CI pins; the release
-#   archive is checked against GOFTW_SHA256 below.
+#   archive for this machine (Linux x86-64 or macOS arm64) is checked against its sha256
+#   below, from the release's ftw-checksums.txt.
 # * Cloud mode: go-ftw judges by HTTP status (403 blocked; 200/404/405 let through).
 #   tools/eval/goftw/cloud_overrides.py gives every stage without a declared status the
 #   one cloud mode expects (see there why), and selects the rules crs_eval --pl 1 scores:
@@ -25,8 +26,12 @@ DATA="$ROOT/tools/eval/data"
 HERE="$ROOT/tools/eval/goftw"
 RUN="$DATA/goftw/run"
 GOFTW_VERSION=2.3.0
-GOFTW_SHA256=f8824b8850afae31429a8eeaf3a8c1f5178c318180b254eb3cecb1084222c26b # ftw_2.3.0_linux_amd64.tar.gz
-GOFTW_DIR="$DATA/tools/go-ftw-$GOFTW_VERSION"
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) GOFTW_OS=linux_amd64 GOFTW_SHA256=f8824b8850afae31429a8eeaf3a8c1f5178c318180b254eb3cecb1084222c26b ;;
+    Darwin-arm64) GOFTW_OS=darwin_arm64 GOFTW_SHA256=9af996e076a409b35da1c139e943c28d83bff92db494b31b44da22c46f6c89cb ;;
+    *) echo "no pinned go-ftw build for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+esac
+GOFTW_DIR="$DATA/tools/go-ftw-$GOFTW_VERSION-$GOFTW_OS"
 CRS_DIR="$DATA/sources/coreruleset"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-6}
 
@@ -35,14 +40,15 @@ if [[ ! -d "$CRS_DIR/tests/regression/tests" || ! -s "$DATA/crs_tests.jsonl" ]];
 fi
 
 # --- go-ftw, pinned and verified ----------------------------------------------------------
-tarball="$DATA/sources/go-ftw/ftw_${GOFTW_VERSION}_linux_amd64.tar.gz"
+tarball="$DATA/sources/go-ftw/ftw_${GOFTW_VERSION}_${GOFTW_OS}.tar.gz"
 if [[ ! -s "$tarball" ]]; then
     mkdir -p "$(dirname "$tarball")"
     curl -fsSL --retry 3 -A "eval-client/1.0" -o "$tarball.part" \
-        "https://github.com/coreruleset/go-ftw/releases/download/v$GOFTW_VERSION/ftw_${GOFTW_VERSION}_linux_amd64.tar.gz"
+        "https://github.com/coreruleset/go-ftw/releases/download/v$GOFTW_VERSION/ftw_${GOFTW_VERSION}_${GOFTW_OS}.tar.gz"
     mv "$tarball.part" "$tarball"
 fi
-echo "$GOFTW_SHA256  $tarball" | sha256sum --quiet -c
+if command -v sha256sum >/dev/null; then sum=$(sha256sum "$tarball"); else sum=$(shasum -a 256 "$tarball"); fi
+[[ "${sum%% *}" == "$GOFTW_SHA256" ]] || { echo "go-ftw archive: sha256 mismatch" >&2; exit 1; }
 mkdir -p "$GOFTW_DIR"
 tar -xzf "$tarball" -C "$GOFTW_DIR" ftw
 FTW="$GOFTW_DIR/ftw"
