@@ -1,8 +1,13 @@
 # Target architecture and file structure
 
-> **Status: proposal (2026-11).** Steps marked ✅ in the migration plan are done; the rest is not implemented yet. It records where
-> the structure should go and in which order. Each step below is meant to be one
-> behaviour-preserving commit.
+> **Status (checked against the code on 2026-12-10): mostly done.** Written as a proposal in
+> 2026-11. Steps 1–5, 7–9 and 11 of the [migration plan](#migration-plan) are done (✅, with
+> the commit or folder); steps 6, 10 and 12 are not. Of the dashboard track, D1–D4 are done in
+> a smaller shape (an admin console on the admin port: bearer token, browser checks, read-only
+> pages plus unban); D5 (writes) is not. The findings table says which findings are closed.
+> The file structures below are the proposal as written; where the code actually went, after
+> the 2026-12-09 restructure (no file over 500 lines), is in [layout.md](layout.md). Each step
+> was meant to be one behaviour-preserving commit; the larger ones took several.
 
 ## Verdict on the current structure
 
@@ -27,19 +32,21 @@ churning what works.
 
 ## Findings
 
-| # | Finding | Why it matters |
-|---|---|---|
-| F1 | `proxy::handle` is one ~440-line function that collects evidence, fuses, enforces, forwards and logs | Adding a layer means edits in 3–5 places. The tie-break order is implicit in the order of `raise` calls. Fusion can only be tested end-to-end over TCP. `ext_authz` (M3) needs "decide without forwarding", which this shape doesn't allow |
-| F2 | Stringly-typed identities. The layer is a `&'static str` compared by literal (`layer == "rate_limit"`, `matches!(layer, "reputation" \| "trap")`). WAF locations are `String`s that the gateway parses back (`param_name`). Analyser applicability is decided by string comparison (`location != "path"`, `"header:referer"`) | Typos compile. M2 exclusions ("indicator X off for parameter Y") and per-parameter learning need structured locations |
-| F3 | `State` is a flat struct of 27 public fields. Config-derived, rebuildable data (compiled rules, limits, lists) is mixed with learned state (guard, buckets, bans, intel). `RateLimiter` and `Operations` each hold both their definitions and their caches | Hot reload has to rebuild the first kind and keep the second; persistence must snapshot only the second. Neither is possible without a split |
-| F4 | `pattern-guard` (behaviour) depends on `pattern-guard-waf` only to re-export it | Embedders who only want behaviour compile regex, aho-corasick and the CRS lists, and two independent products are coupled |
-| F5 | `config.rs` is 860 lines for every section. Validation is split between `validate()` and each module's `compile()` | It is hard to see a section's schema next to its rules |
-| F6 | `lib.rs` mixes the public API with the accept loop, the connection cap and the admin server | It will grow with graceful shutdown (M3) and an admin UI (M6) |
-| F7 | Helpers in odd places: two gateway percent-decoders (`operations::url_decode`, `verify::percent_decode_simple`); `now_secs` lives in `challenge` but is used by observability; `header_str` lives in `proxy::responses` but is used across modules | Small, but it invites a third copy. (The WAF's multi-pass decoder is intentionally different. Don't merge it with these) |
-| F8 | `IntelStore::lookup` scans every CIDR range linearly, under an `RwLock`, on every request | Cost grows with CrowdSec range lists. M3 already plans lock-free reads |
-| F9 | `tests/e2e.rs` is one 971-line file with the harness inside | Slower to navigate; the harness can't be reused by new test files |
-| F10 | No fuzz targets, no dependency or licence audit, CI on the MSRV only, evaluation data not reproducible (no pinned fetch), no `SECURITY.md` | All four are expected of a security product, and M1 and M7 require them |
-| F11 | Small drift: the gateway crate is `0.1.0` while the workspace is `0.3.0`; `tests/corpus.rs` says `--test waf_corpus` (the target is `corpus`); the doc comment on `Finding::location` says `json:user.name` (the code emits `json.user.name`) | Confusing for users and contributors |
+The findings as recorded in 2026-11, and where each stands (checked in the code on 2026-12-10):
+
+| # | Finding | Why it matters | Status (2026-12-10) |
+|---|---|---|---|
+| F1 | `proxy::handle` is one ~440-line function that collects evidence, fuses, enforces, forwards and logs | Adding a layer means edits in 3–5 places. The tie-break order is implicit in the order of `raise` calls. Fusion can only be tested end-to-end over TCP. `ext_authz` (M3) needs "decide without forwarding", which this shape doesn't allow | **Closed** (steps 4 and 5). `handle` (`proxy/mod.rs`) is glue; the layers are in `proxy/pipeline/` (`decide`), fusion in `proxy/verdict/` with unit tests, enforcement in `proxy/enforce.rs`, the after-answer work in `proxy/settle.rs`. `[authz]` (`proxy/authz.rs`) answers with the decision instead of forwarding |
+| F2 | Stringly-typed identities. The layer is a `&'static str` compared by literal (`layer == "rate_limit"`, `matches!(layer, "reputation" \| "trap")`). WAF locations are `String`s that the gateway parses back (`param_name`). Analyser applicability is decided by string comparison (`location != "path"`, `"header:referer"`) | Typos compile. M2 exclusions ("indicator X off for parameter Y") and per-parameter learning need structured locations | **Half closed.** The layer is an enum (`Layer`, `proxy/verdict/layer.rs`). WAF locations are still `String`s (`Finding::location`, `crates/waf/src/inspect/mod.rs`), the gateway still parses them back (`param_name` in `proxy/mod.rs`), and analysers still choose locations by string (`inspect/score/context.rs`, `location != "path"`): step 6 |
+| F3 | `State` is a flat struct of 27 public fields. Config-derived, rebuildable data (compiled rules, limits, lists) is mixed with learned state (guard, buckets, bans, intel). `RateLimiter` and `Operations` each hold both their definitions and their caches | Hot reload has to rebuild the first kind and keep the second; persistence must snapshot only the second. Neither is possible without a split | **Closed** (step 9): `State { compiled, learned, runtime }` (`state.rs`); `Limits` / `Buckets`, `Operations` / `OperationCaches`, `Bans` / `Offenders`. Hot reload and persistence were built on it |
+| F4 | `pattern-guard` (behaviour) depends on `pattern-guard-waf` only to re-export it | Embedders who only want behaviour compile regex, aho-corasick and the CRS lists, and two independent products are coupled | **Open** (step 10): `crates/engine/Cargo.toml` depends on the WAF unconditionally, `crates/engine/src/lib.rs` re-exports it, and the gateway imports it as `pattern_guard::waf` |
+| F5 | `config.rs` is 860 lines for every section. Validation is split between `validate()` and each module's `compile()` | It is hard to see a section's schema next to its rules | **Mostly closed** (step 8, `77c825f`): `config/` holds one file per section group with its defaults, and `config/validate/` one file of checks per group. What only compiling can check (regexes, for example) is still checked in each module's `compile` |
+| F6 | `lib.rs` mixes the public API with the accept loop, the connection cap and the admin server | It will grow with graceful shutdown (M3) and an admin UI (M6) | **Closed** (step 3): the accept loop and connection cap are in `server/`, the admin server and console in `admin/`, shutdown in `shutdown.rs`; `lib.rs` keeps `build_state`, `start_background` and `run` |
+| F7 | Helpers in odd places: two gateway percent-decoders (`operations::url_decode`, `verify::percent_decode_simple`); `now_secs` lives in `challenge` but is used by observability; `header_str` lives in `proxy::responses` but is used across modules | Small, but it invites a third copy. (The WAF's multi-pass decoder is intentionally different. Don't merge it with these) | **Closed** (step 1): `util.rs` holds `now_secs`, `header_str` and `form_decode`; the BOLA path decoder (`policy/bola/endpoint.rs`) calls `form_decode` |
+| F8 | `IntelStore::lookup` scans every CIDR range linearly, under an `RwLock`, on every request | Cost grows with CrowdSec range lists. M3 already plans lock-free reads | **Partly.** Single addresses and IPv6 `/64`s are map lookups (`intel/store/inner.rs`); every other range is still scanned linearly under the `RwLock` (`intel/store/read.rs`): step 12 |
+| F9 | `tests/e2e.rs` is one 971-line file with the harness inside | Slower to navigate; the harness can't be reused by new test files | **Closed** (step 11, `554d223`): `crates/gateway/tests/e2e/`, one file per feature and a shared `harness.rs`; `tests/limits/` the same |
+| F10 | No fuzz targets, no dependency or licence audit, CI on the MSRV only, evaluation data not reproducible (no pinned fetch), no `SECURITY.md` | All four are expected of a security product, and M1 and M7 require them | **Closed** (step 2): `deny.toml` and the `deny` job, the stable job, `fuzz/` (seven targets now), `scripts/fetch_eval_data.sh` with `tools/eval/datasets.sha256`, `SECURITY.md`. The weekly 24 h fuzz run has not yet completed without a crash: it failed on 2026-11-28 and 2026-12-05 on a fault of the `gateway_request` harness (SIGPIPE), fixed on 2026-12-08 in `ba95067` |
+| F11 | Small drift: the gateway crate is `0.1.0` while the workspace is `0.3.0`; `tests/corpus.rs` says `--test waf_corpus` (the target is `corpus`); the doc comment on `Finding::location` says `json:user.name` (the code emits `json.user.name`) | Confusing for users and contributors | **Closed** (step 1): `version.workspace = true`, `--test corpus`, `json.user.name` |
 
 ## Target crate graph
 
@@ -214,6 +221,9 @@ The structure stays. Two changes:
   Measure every option with `realworld_eval` (detection) and `check_bench` / `loadtest`
   (throughput).
 
+Neither is done (2026-12-10): the re-export has no feature (step 10), and one `Mutex<State>`
+still holds the actor and the shared tables together (`crates/engine/src/guard/mod.rs`).
+
 ## Target: repository
 
 ```
@@ -229,6 +239,13 @@ SECURITY.md                   disclosure process (M7)
 dashboard/                    React + Vite + shadcn management UI (see the dashboard section below)
 docs/architecture/            (present)
 ```
+
+Done (2026-12-10), with three differences. The fuzz targets are `waf_inspect`,
+`waf_multipart`, `waf_value`, `waf_java_stream`, `engine_log_line`, `config` and
+`gateway_request` (`fuzz/fuzz_targets/`). The datasets are described in
+[tooling.md](tooling.md) and pinned by `tools/eval/datasets.sha256`, not in a
+`tools/eval/data/README.md` (that folder is fetched, not committed). The management UI is `ui/`,
+not `dashboard/`.
 
 ## Target: management dashboard (M6)
 
@@ -256,8 +273,9 @@ browser ──► admin_listen (loopback / private network, or behind the TLS te
 
 Prerequisites, in order. **The dashboard must not become the weakest door into the gateway.**
 
-1. **Authentication on the management API.** Today the admin port has none, which is only
-   acceptable for read-only data on loopback. Needed: a token from an environment variable (`admin.token_env`)
+1. **Authentication on the management API.** When this was written the admin port had none,
+   which is only acceptable for read-only data on loopback (it has an optional bearer token
+   and browser checks since 2026-11-30: see D1 below). Needed: a token from an environment variable (`admin.token_env`)
    for API clients, and a login → session cookie for the UI (HttpOnly, SameSite=Strict, Secure
    behind TLS). Every `POST` gets CSRF protection: an `Origin` check plus a custom header. Logins are
    rate limited. **Every change goes into an audit log** (who, what, before → after, when).
@@ -266,7 +284,8 @@ Prerequisites, in order. **The dashboard must not become the weakest door into t
    from disk.
 3. **Writes need the state split (step 9).** An exclusion or rule change builds a new
    `Compiled`, validates it with the same code as `--check`, and swaps it in, while learned state
-   is kept. Until step 9 lands, the dashboard is read-only, plus unban.
+   is kept. Until step 9 lands, the dashboard is read-only, plus unban. (Step 9 landed on
+   2026-11-26; the console is still read-only plus unban, D5.)
 4. **TOML stays the source of truth.** A change made in the UI is written back to the config file atomically
    (temporary file + rename), so Git-managed configs keep working and the UI never holds
    hidden state.
@@ -301,32 +320,36 @@ before and after.
 
 | Step | Change | Size | Fixes | Unblocks |
 |---|---|---|---|---|
-| 1 | ✅ Hygiene: `version.workspace = true` for the gateway, the stale comments, `util.rs` (also fixed a panic in the verify path's decoder) | S | F7, F11 | — |
-| 2 | ✅ Repository: `deny.toml` + CI job, stable-toolchain job, `fuzz/` with five targets, pinned evaluation datasets (`scripts/fetch_eval_data.sh`, `scripts/eval_waf.sh`) | S–M | F10 | M1 |
-| 3 | ✅ `lib.rs` → `server.rs` + `admin.rs` | S | F6 | M3 shutdown |
-| 4 | ✅ `Layer`, `Signal`, `Verdict` in `proxy/verdict.rs`, replacing the `raise` closure and the status special cases, with tie-break tests | M | F1, F2 | — |
-| 5 | Move the layer evaluation out of `handle` into `pipeline/` | M | F1 | M3 `ext_authz`, M4 / M5 layers |
-| 6 | WAF `Location` + applicability; the gateway uses `location.param()` | M | F2 | M2 exclusions |
-| 7 | WAF folder restructure (pure moves, one commit) | M | — | M2 work without conflicts |
-| 8 | `config/` folder, validation next to each section | S–M | F5 | — |
-| 9 | ✅ `State { compiled, learned, runtime }`; split `RateLimiter` and `Operations` into definitions + caches | M | F3 | M3 reload and persistence |
-| 10 | Engine `waf` feature; the gateway depends on the WAF directly | S | F4 | — |
-| 11 | `tests/e2e/` with a shared harness | S | F9 | — |
-| 12 | Prefix structure for intel ranges; measure with ~50 000 ranges in `loadtest` | M | F8 | M3 throughput |
+| 1 | ✅ Hygiene: `version.workspace = true` for the gateway, the stale comments, `util.rs` (also fixed a panic in the verify path's decoder). Done: `2fb9b33` (2026-11-23) | S | F7, F11 | — |
+| 2 | ✅ Repository: `deny.toml` + CI job, stable-toolchain job, `fuzz/` with five targets (seven now), pinned evaluation datasets (`scripts/fetch_eval_data.sh`, `scripts/eval_waf.sh`). Done: `9f84562` and the commits around it (2026-11-23) | S–M | F10 | M1 |
+| 3 | ✅ `lib.rs` → `server.rs` + `admin.rs`. Done: `fe30c1c` (2026-11-23); both are folders since (`server/`, `admin/`) | S | F6 | M3 shutdown |
+| 4 | ✅ `Layer`, `Signal`, `Verdict` in `proxy/verdict.rs`, replacing the `raise` closure and the status special cases, with tie-break tests. Done: `d0ec6e2` (2026-11-23); a folder since, `proxy/verdict/` | M | F1, F2 | — |
+| 5 | ✅ Move the layer evaluation out of `handle` into `pipeline/`. Done on 2026-12-09, one commit per group of layers (`9d60682` to `cbf7e11`, then `985e659` and `e5aff19` for settling and enforcement), into `crates/gateway/src/proxy/pipeline/` (under `proxy/`, not beside it as proposed) | M | F1 | M3 `ext_authz`, M4 / M5 layers |
+| 6 | WAF `Location` + applicability; the gateway uses `location.param()`. **Not done**: `Finding::location` is still a `String`, the gateway still parses it (`proxy::param_name`), analysers still compare location strings (`inspect/score/context.rs`) | M | F2 | M2 exclusions |
+| 7 | ✅ WAF folder restructure (pure moves, one commit). Done on 2026-12-09 in one commit per module, not one in all (`39365b3` inspect/, `b2e8cb8` indicators/, `d974b32` decode/, `243688d` sql/, `04e4a64` shell/, `a0e03ff` ssrf/, `ad58f8c` markup/, `db42a31` multipart/, `bb840bf` java_serial/). The folders are the modules' own (decode/, indicators/, inspect/, sql/, shell/, ssrf/, markup/, multipart/, java_serial/; lookup/ is new code), not the `normalize/`, `signatures/`, `analyzers/`, `request/` proposed below: see [layout.md](layout.md#waf-crateswaf) | M | — | M2 work without conflicts |
+| 8 | ✅ `config/` folder, validation next to each section. Done: `77c825f` (2026-12-09): `crates/gateway/src/config/`, one file per section group, and `config/validate/`, one file of checks per group | S–M | F5 | — |
+| 9 | ✅ `State { compiled, learned, runtime }`; split `RateLimiter` and `Operations` into definitions + caches. Done: `a54d5dd` (2026-11-26) | M | F3 | M3 reload and persistence |
+| 10 | Engine `waf` feature; the gateway depends on the WAF directly. **Not done**: the engine depends on `pattern-guard-waf` unconditionally and re-exports it; the gateway uses `pattern_guard::waf` | S | F4 | — |
+| 11 | ✅ `tests/e2e/` with a shared harness. Done: `554d223` (2026-12-09): `crates/gateway/tests/e2e/` (`main.rs`, `harness.rs`, one file or folder per feature) | S | F9 | — |
+| 12 | Prefix structure for intel ranges; measure with ~50 000 ranges in `loadtest`. **Not done**: single addresses and IPv6 `/64`s are map lookups, other ranges a linear scan (`intel/store/read.rs`); not measured with many ranges | M | F8 | M3 throughput |
 
 Order: steps 1–3 are risk-free. Steps 4–7 should land **before** M2 and M3 feature work starts,
 because those milestones would otherwise write new code into the shapes being replaced. Steps
-8–12 can run in parallel with feature work.
+8–12 can run in parallel with feature work. (As it went: M2 and M3 work, paranoia levels,
+exclusions, hot reload and persistence among it, landed before steps 5, 7 and 8; step 6 is
+still open, so WAF exclusions match location strings.)
 
-Dashboard track (it can start after step 3; D5 waits for step 9):
+Dashboard track (it can start after step 3; D5 waits for step 9). What exists (2026-12-10)
+is the admin console of `5435c4f` and `c50ec75` (2026-11-30), on the admin port: it reads, and
+its one write is unban.
 
-| Step | Change | Size |
-|---|---|---|
-| D1 | Management API: authentication, CSRF, audit log, read endpoints (stats, inventory, bans, redacted config) | M |
-| D2 | Recent-decisions ring buffer + SSE stream | S–M |
-| D3 | `dashboard/` scaffold, embedded assets behind the `dashboard` feature, CI job (type check, lint, build), Docker stage | M |
-| D4 | Read-only pages + unban | M |
-| D5 | Writes: exclusions, rules, reload with validation, audited | M–L |
+| Step | Change | Size | Status (2026-12-10) |
+|---|---|---|---|
+| D1 | Management API: authentication, CSRF, audit log, read endpoints (stats, inventory, bans, redacted config) | M | ✅ in part. A bearer token (`[admin] token_env`, kept as its SHA-256, compared in constant time) for every route but `/healthz` and the console's files, and browser checks with or without it (cross-site requests and unknown host names refused: CSRF, DNS rebinding) (`admin/auth.rs`). Read endpoints: `/summary`, `/analytics`, `/events`, `/inventory`, `/inventory/openapi.json`, `/bans`, `/metrics` (`admin/mod.rs`). Not done: an audit log, a login with a session cookie, a redacted config endpoint |
+| D2 | Recent-decisions ring buffer + SSE stream | S–M | ✅ in part. The latest 500 notable decision-log lines (`observability/recent.rs`), read with `GET /events?limit=`; the console polls. No SSE stream |
+| D3 | `dashboard/` scaffold, embedded assets behind the `dashboard` feature, CI job (type check, lint, build), Docker stage | M | ✅ in another shape. The source is `ui/` (React, TypeScript, Vite, Tailwind, shadcn/ui, Recharts); its build is committed in `crates/gateway/src/admin/ui/dist/` and built in with `include_str!`, with no cargo feature, so building the gateway needs no Node and the Dockerfile no Node stage. CI (`.github/workflows/ui.yml`) rebuilds it and fails if the committed build differs, on a production dependency's licence, or on HTML written from strings |
+| D4 | Read-only pages + unban | M | ✅ Pages: overview, events, incidents, bots, bans (with unban: `POST /bans/unban`), inventory, system (`ui/src/pages/`) |
+| D5 | Writes: exclusions, rules, reload with validation, audited | M–L | Not done. Exclusions and rules are changed in the TOML file and reloaded (`SIGHUP`); the console's event drawer shows an exclusion ready to paste |
 
 ## What not to change
 
