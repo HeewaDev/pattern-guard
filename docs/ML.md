@@ -181,6 +181,12 @@ Evaluated on seeds not used for training (7, 8, 9):
 | unseen: random-order scraper, Chrome fingerprint | 92 % | 99.8 % |
 | unseen: stealth credential stuffing (Chrome fp, residential IPs, page view first, 1 try / 2–4 min / IP) | 1 % | ~45 % |
 
+The ranges above are over seeds 7, 8 and 9, as measured on 2026-11-23; they were not
+re-measured over all three seeds since. Seed 7, measured on 2026-12-09 (`a0326b6`): 0.43 % of
+legitimate requests stopped (0.03 % blocked, 0.09 % challenged), 98.6 % of attack requests
+detected, 93.3 % on average per attack type, 92.3 % blocked or challenged; the 0.2 fixed rules
+on the same traffic stop 10.54 % of legitimate requests and detect 52.6 % of attack requests.
+
 **Honest caveats**
 
 * This is synthetic traffic written by the same people who wrote the detector. It shows
