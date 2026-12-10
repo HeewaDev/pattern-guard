@@ -68,13 +68,13 @@ pub(super) fn xss() -> Vec<Indicator> {
             CrossSiteScripting,
             "js_string_breakout",
             5.0,
-            r#"['"]\s*[-+*/;,|&]\s*(alert|prompt|confirm|eval)\s*[(`]"#,
+            r#"['"]\s*[-+*/;,|&]\s*(alert|prompt|confirm|eval)\s*(\.\s*(call|apply|bind)\s*)?[(`]"#,
         ),
         i(
             CrossSiteScripting,
             "js_exec_call",
             3.0,
-            r"\b(alert|prompt|confirm|eval|settimeout|setinterval|atob)\s*(\(|`)",
+            r"\b(alert|prompt|confirm|eval|settimeout|setinterval|atob)\s*(\.\s*(call|apply|bind)\s*)?(\(|`)",
         ),
         // `xlink:href` with a value that isn't a fragment: `#icon` refers to an element of
         // the same document (an SVG sprite's `<use>`), which loads and runs nothing
@@ -136,7 +136,7 @@ pub(super) fn xss() -> Vec<Indicator> {
             CrossSiteScripting,
             "js_statement_breakout",
             4.0,
-            r"^[^\s(){};]{0,40}[;}]\s*(alert|prompt|confirm)\s*\([^()]{0,100}\)\s*;?\s*(//|<!--|\{)",
+            r"^[^\s(){};]{0,40}[;}]\s*(alert|prompt|confirm)\s*(\.\s*(call|apply)\s*)?\([^()]{0,100}\)\s*;?\s*(//|<!--|\{)",
         ),
         i(
             CrossSiteScripting,
@@ -154,7 +154,7 @@ pub(super) fn xss() -> Vec<Indicator> {
             CrossSiteScripting,
             "js_call_value",
             4.0,
-            r"^\s*(alert|prompt|confirm|eval|settimeout|setinterval|execscript)\s*[(`]",
+            r"^\s*(alert|prompt|confirm|eval|settimeout|setinterval|execscript)\s*(\.\s*(call|apply|bind)\s*)?[(`]",
         ),
         i(
             CrossSiteScripting,

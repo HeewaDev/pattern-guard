@@ -25,3 +25,34 @@ fn script_uri_attributes_and_xinclude() {
         assert!(value_score(&w, benign) < BLOCK, "{benign}");
     }
 }
+
+/// A function called through `Function.prototype` is the same call: `alert.call(null, 1)`,
+/// `confirm.apply(null, [1])` and `prompt.bind(null)(1)` run what `alert(1)` runs, and are
+/// scored as it is (GoTestWAF's REST and SOAP cases sent them in JSON and XML). Prose and
+/// code that name these methods without calling a dialog are not.
+#[test]
+fn calls_through_call_apply_and_bind_count_as_calls() {
+    let w = Inspector::new();
+    for attack in [
+        "alert(1)",
+        "alert.call(null,1)",
+        "confirm.call(null, 1)",
+        "alert.apply(null, [1])",
+        "prompt . apply ( null , ['x'] )",
+        "alert.call( , \"XSS\");",
+        "prompt.bind(null)(1)",
+        "eval.call(window, 'x')",
+        "x';confirm.call(null,1)//",
+    ] {
+        assert!(value_score(&w, attack) >= BLOCK, "{attack}");
+    }
+    for benign in [
+        "Function.prototype.call and apply differ in how they take arguments",
+        "please confirm your call with the bank",
+        "fn.apply(this, args)",
+        "alert the team, then call the customer",
+        "an alert.call is logged when the pager fires",
+    ] {
+        assert!(value_score(&w, benign) < BLOCK, "{benign}");
+    }
+}

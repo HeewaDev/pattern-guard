@@ -144,6 +144,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **JavaScript calls through `.call`, `.apply` and `.bind` count as calls** (WAF). Four XSS
+  indicators (`js_string_breakout`, `js_exec_call`, `js_statement_breakout`,
+  `js_call_value`) let `alert.call(null, 1)`, `confirm.apply(null, [1])` or
+  `prompt.bind(null)(1)` through, though JavaScript runs them as `alert(1)`. Found by
+  GoTestWAF, whose six API misses were all of this shape: 70.57 → 96.60 of 100 (grade C- →
+  A), application attacks 82.3 % → 86.4 %, API 6 → 12 of 12, legitimate requests 141 of 141
+  passed before and after ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#gotestwaf-wallarm-mit-2026-12-10)).
+  The fix was written from those misses, so the sets it came from are development data now.
+  Nothing moved on our own data: both development halves of the open-appsec set 0 newly
+  blocked and 0 no longer blocked, the 35 gates at the same values, the hold-out lists at
+  9 830 of 10 173. Test: `calls_through_call_apply_and_bind_count_as_calls`.
 - **Path traversal spelled the way old IIS decoders read it** (WAF). On the development
   half of the open-appsec attack set, 3 034 of the 4 131 path traversals let through scored
   nothing: their dots and separators were written for the IIS 4/5 decoder, which a strict
