@@ -144,6 +144,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Path traversal spelled the way old IIS decoders read it** (WAF). On the development
+  half of the open-appsec attack set, 3 034 of the 4 131 path traversals let through scored
+  nothing: their dots and separators were written for the IIS 4/5 decoder, which a strict
+  decoder does not read that way. That decoder is now modelled (`crates/waf/src/decode/iis.rs`),
+  not a list of its spellings: any letter is a hex digit worth its offset from `a` plus ten,
+  low byte kept (`%c0%qf` is an overlong `/`), and a C0 or C1 lead takes any next byte
+  (`%c1%1c` is `\`). This reading is made only where it can make a path, and only the
+  traversal indicators and the OS-file lists read it, so a `%` before letters in text
+  (`100%sure`, `%username%`) reads as before. Also: overlong UTF-8 of five and six bytes is
+  read as the ASCII it encodes; `%uF025` and `%uEFC8` count as separators only where they
+  join two parts of a path; look-alike dots and slashes are folded in every reading of a
+  path. **The attack set's hold-out half: 88.43 % to 97.96 %** (32 610 to 36 123 of
+  36 875), development half 88.32 % to 97.85 %, all 73 924 attacks 97.91 %. Legitimate
+  requests: hold-out half 1 468 (0.295 %) and development half 1 692, unchanged, none newly
+  blocked. A new test builds 4 000 climbs from that decoder's arithmetic: 53.8 % to 99.7 %
+  blocked. Text with the same bytes is never blocked (Latin-1 `À` and `ø`, Symbol-font
+  `%uF025`, `100%sure`, hex dumps). Development file inclusion 81.89 % to 83.75 %, all
+  development attacks 87.90 % (88.48 % at paranoia 2), all CRS attacks 67.61 % (gates
+  raised); the hold-out lists 9 830 of 10 173. Cost against the code before it, alternated
+  runs: a typical `GET` +0.9 %, no case over +1.3 % (`inspect_bench`). Still let through:
+  path traversals with a NUL byte in the request target, which the gateway refuses with 400
+  before the WAF (255 on the development half; the benchmark counts them as passed).
 - **Fewer false positives from the shell analyser** (WAF, behaviour change): a short command
   inside random text counts with arguments only if they name a system path; a command counts
   as a subshell's whole only when nothing else is in it; a two-letter command in the chain

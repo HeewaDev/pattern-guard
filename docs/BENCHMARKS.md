@@ -234,6 +234,27 @@ decoders read them (IIS's sloppy hex, 5- and 6-byte overlong UTF-8, `%u` forms),
 decoder does not undo yet. 230 of them carry a NUL byte in the request target, which
 the gateway refuses with 400 before the WAF and the benchmark counts as passed.
 
+**Then the decoder** (`2ccbec0` to `a0326b6`: the IIS 4/5 decoder modelled, overlong UTF-8 of
+five and six bytes, `%uF025` and `%uEFC8` as separators inside a path, look-alikes folded in
+every reading of a path), worked on the development half only, same tool and settings:
+
+| | Before (`4572015`) | After (`a0326b6`) |
+|---|---|---|
+| **Attacks blocked, hold-out half** (36 875, never read) | 32 610 (88.43 %) | **36 123 (97.96 %)** |
+| Attacks blocked, development half (37 049) | 32 722 (88.32 %) | 36 253 (97.85 %) |
+| **Hold-out half, legitimate requests blocked** | 1 468 of 497 064 (0.295 %) | **1 468 (0.295 %)** |
+| Development half, legitimate requests blocked | 1 692 (0.328 %) | 1 692 (0.328 %), none newly blocked |
+
+The gain carried over whole: the development half rose 9.5 points and the hold-out half 9.5.
+The halves are one set split request by request, so this shows the change does not depend
+on the requests it was tuned on, not that it reaches attacks written by another tool. That
+is what the hold-out lists measure: 9 830 of 10 173 (9 826 after the path traversal work;
+file inclusion 85.8 %). All 73 924 attacks: 72 376 blocked (97.91 %). Still passed on the
+hold-out half: 752 attacks, 205 of them refused with 400 for a NUL byte in the request
+target. The stage-3 attack target (above 90 %) is met on `oa_replay`; GoTestWAF (70.15,
+above 80 needed) and the run through the gateway (`scripts/bench_openappsec.sh`, Linux) are
+not rerun yet.
+
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two
 minutes; on the development half it gives the gateway's count exactly (18 748). It is our
