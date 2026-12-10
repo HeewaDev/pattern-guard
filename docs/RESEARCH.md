@@ -16,34 +16,38 @@ Paths below refer to those repositories. Items marked *unverified* were not conf
 (`scripts/extract_crs_tests.py` extracts them; 5 247 tests, of which 3 730 are attack
 requests in categories 930–944).
 
-| CRS category | Attack tests | Blocked before WAF 2.0 | Blocked now (score ≥ 7) |
+| CRS category | Attack tests | Blocked before WAF 2.0 | Blocked 2026-12-09 (score ≥ 7) |
 |---|---|---|---|
-| 930 local file inclusion | 67 | 23.9 % | 77.6 % |
-| 931 remote file inclusion | 37 | 10.8 % | 27.0 % |
-| 932 remote code execution | 793 | 9.1 % | 41.4 % |
-| 933 PHP injection | 327 | 1.8 % | 46.8 % |
-| 934 generic (SSRF, SSTI, Node, prototype pollution) | 240 | 7.5 % | 70.4 % |
-| 941 XSS | 209 | 34.9 % | 64.1 % |
-| 942 SQL injection | 871 | 20.0 % | 45.9 % |
+| 930 local file inclusion | 67 | 23.9 % | 82.1 % |
+| 931 remote file inclusion | 37 | 10.8 % | 45.9 % |
+| 932 remote code execution | 793 | 9.1 % | 60.4 % |
+| 933 PHP injection | 327 | 1.8 % | 49.2 % |
+| 934 generic (SSRF, SSTI, Node, prototype pollution) | 240 | 7.5 % | 71.2 % |
+| 941 XSS | 209 | 34.9 % | 64.6 % |
+| 942 SQL injection | 871 | 20.0 % | 52.1 % |
 | 943 session fixation | 43 | 4.7 % | 95.3 % |
-| 944 Java (deserialisation, Log4Shell, class names) | 1 143 | 6.6 % | 83.8 % |
-| **All attack categories** | **3 730** | **11.8 %** | **60.2 %** |
+| 944 Java (deserialisation, Log4Shell, class names) | 1 143 | 6.6 % | 88.3 % |
+| **All attack categories** | **3 730** | **11.8 %** | **67.6 %** |
 
-Rules at paranoia level 1, the CRS default: 72.8 % of 2 082 attack tests blocked, 80.2 % with
+Rules at paranoia level 1, the CRS default: 76.9 % of 2 082 attack tests blocked, 83.6 % with
 `[waf] paranoia = 2` (the strict indicators: what CRS flags at level 1 but real users also send;
-blocked negatives 16.8 % against 13.5 %, and 11 of 1 730 code lines from documentation blocked
-against 1).
-Multipart attacks (922): 100 % of 27; protocol enforcement (920): 22.5 %.
+of 1 730 code lines from documentation, 0.3 % are blocked at 2 against 1 line at 1).
+By category at PL1: 942 SQLi 76.9 %, 941 XSS 67.6 %, 932 RCE 66.8 %, 933 PHP 52.9 %,
+930 84.2 %, 931 42.9 %, 934 62.9 %, 943 95.3 %, 944 100 %.
+Outside 930–944: scanners (913) 100 %, multipart attacks (922) 100 % of 27, protocol
+enforcement (920) 22.5 %, protocol attacks (921) 38.2 %.
 
-"Blocked now" was last measured on 2026-11-29 with `scripts/eval_gates.sh` on the data that
-`scripts/fetch_eval_data.sh` pins (CRS commit 2de4afc). The 53.4 % in the WAF 2.0 CHANGELOG
-entry is the figure when WAF 2.0 landed; later SQL, file-inclusion and PHP rules raised it to
-54.3 %, the red-team fixes to 54.6 %, and the 2026-11-29 work (upload file-name headers,
-cookie names, AI-assistant files, commands chained at a value's start) to 59.3 %, and wrapped
-commands, PHP short echo tags and high-risk PHP calls to 60.0 %, PHP calls with arguments
-to 60.1 %, script URIs in link attributes and XInclude fetches to 60.2 %, the figure the README and
-FEATURES.md give. Blocked negatives: 9.8 % (13.5 % at PL1), one more than before
-(`<?xphp system('id')`: not a PHP tag, but a high-risk call).
+The column "Blocked 2026-12-09" was measured on 2026-12-09 at `a0326b6` with
+`scripts/eval_gates.sh` on the data that `scripts/fetch_eval_data.sh` pins (CRS commit
+2de4afc), at `[waf] paranoia = 1`, with the rules of every CRS paranoia level. Blocked
+negatives: 10.3 % of 765. The 53.4 % in the WAF 2.0 CHANGELOG entry is the figure when WAF
+2.0 landed; later SQL, file-inclusion and PHP rules raised it to 54.3 %, the red-team fixes to
+54.6 %, and the 2026-11-29 work (upload file-name headers, cookie names, AI-assistant files,
+commands chained at a value's start) to 59.3 %, and wrapped commands, PHP short echo tags and
+high-risk PHP calls to 60.0 %, PHP calls with arguments to 60.1 %, script URIs in link
+attributes and XInclude fetches to 60.2 % (2026-11-29, blocked negatives then 9.8 %); the work
+since, to 2026-12-09, to 67.6 %. The steps in between are in the commit messages and the
+CHANGELOG.
 
 **Since WAF 2.0 these tests are a development set.** The detectors added in WAF 2.0 (CRS
 word lists, base64 / UTF-7 decoding, Java, SQL tokenizer, XSS evasions, shell and URL
@@ -52,7 +56,10 @@ session fixation) were built by studying the missed
 tests, so the numbers above are no longer a blind measurement. The blind checks are the
 SecLists / fuzzdb hold-out lists (FEATURES.md §3.2c) and the 19 215-value benign corpus,
 which stayed at 0 false blocks through every step. Each WAF 2.0 commit message records
-its before/after numbers.
+its before/after numbers. (On 2026-12-09: the hold-out lists 96.6 % blocked, 9 830 of
+10 173; the benign lists, 17 719 values today, 1 blocked at paranoia 1. The open-appsec
+benchmark's hold-out halves are a blind check on recorded traffic too:
+[BENCHMARKS.md](BENCHMARKS.md).)
 
 How to read the original (11.8 %) measurement:
 
