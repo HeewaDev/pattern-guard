@@ -63,7 +63,10 @@ Find the request (by the block page reference, or by IP and time) and look at `l
 | `reputation` | Shared IP (carrier NAT, VPN) on a community blocklist | `access.allow`, or switch that source to challenge. |
 | `deny_list` / `challenge_list` | Your own lists | Edit `[access]`. |
 
-After the change: `pattern-guard-gateway --check`, then restart.
+After the change: `pattern-guard-gateway --check`, then reload (`systemctl reload
+pattern-guard-gateway`, or `SIGHUP`; see [gateway/lifecycle.md](gateway/lifecycle.md#reloading-the-config)).
+A reload keeps what was learned; only the keys in `RESTART_ONLY` (listen addresses, the
+decision-log file, the persistence path, a few caps, the upstream's CA file and HTTP/2) need a restart.
 
 ## Metrics and alerts
 
@@ -104,7 +107,7 @@ Useful dashboard panels:
 
 1. Check `/metrics` for which layer is firing (`pattern_guard_blocked_total{layer=...}`).
 2. If it's a distributed flood that is still getting through, add the source ranges to
-   `access.challenge` (or `deny`) and restart. CrowdSec will usually have the IPs within
+   `access.challenge` (or `deny`) and reload the config. CrowdSec will usually have the IPs within
    minutes if it's a known campaign.
 3. If it's credential stuffing on `/login`, lower `challenge_below` in `guard.toml` so more
    behavioural detections are challenged.
