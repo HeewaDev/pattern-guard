@@ -68,6 +68,14 @@ engine fails it (LIVE-FINDINGS A-1, A-2), and a gate would only turn CI red.
 **Data hygiene.** Hold-out lists are never used for tuning. A result measured on development
 data must say so.
 
+**The open-appsec benchmark** (`scripts/bench_openappsec.sh`, `tools/eval/openappsec/`) runs the
+WAF Comparison Project's recorded requests through a running gateway. Both of its sets are
+split into a development half and a hold-out half: the legitimate set by site (`split.py`), the
+attack set request by request (`split_attacks.py`, since 2026-12-09), each by the first byte of
+a SHA-256. `oa_replay` (`tools/redteam/src/bin/oa_replay/`) replays the requests through the
+gateway's WAF path offline, in seconds; `--diff` compares two runs. Results:
+[BENCHMARKS.md](../BENCHMARKS.md).
+
 ## Red team (`tools/redteam`, unpublished crate `pattern-guard-redteam`)
 
 `cargo run --release -p pattern-guard-redteam` runs an attacker against a deliberately
@@ -126,7 +134,7 @@ crate also depends on `pattern-guard-eval` (the simulator); both are unpublished
 | `eval.yml` | every push to `main`, pull requests touching `crates/waf`, `crates/engine`, `tools/eval` or the data scripts, by hand | fetches the pinned data (`tools/eval/data` cached, keyed on `datasets.sha256` and the fetch script), runs `scripts/eval_gates.sh`: fails below a gate; the gate table, every evaluation's output and the hold-out numbers (not gated) go to the job summary |
 | `redteam.yml` | every push to `main`, pull requests touching `crates/` or `tools/redteam`, by hand | runs the red-team harness (release build, ~3 min) and puts its tables in the job summary, JSON as an artefact. `continue-on-error`: it never fails a pull request |
 | `fuzz.yml` | nightly (300 s per target), pull requests touching parsers (60 s), by hand | `cargo fuzz` on nightly for each target in `fuzz/`, starting from the cached corpus (saved again except on pull requests); a crashing input is uploaded as an artefact |
-| `fuzz-long.yml` | weekly (Friday 19:00 UTC), by hand | the 24 h run: the five targets in parallel for 4.8 h each (job timeout 330 min, under GitHub's 6 h cap), then `cargo fuzz cmin` and the corpus is cached for the next run |
+| `fuzz-long.yml` | weekly (Friday 19:00 UTC), by hand | the long run: every target but `waf_java_stream` in parallel for 4.8 h each (job timeout 330 min, under GitHub's 6 h cap), then `cargo fuzz cmin` and the corpus is cached for the next run. It failed on 2026-11-28 and 2026-12-05 with SIGPIPE in the `gateway_request` harness, a fault of the harness fixed on 2026-12-08 (`ba95067`); the next weekly run is the first after the fix |
 
 
 ## Fuzzing (`fuzz/`)
@@ -138,6 +146,7 @@ A separate cargo workspace (cargo-fuzz needs nightly). Targets:
 | `waf_inspect` | whole-request inspection: target, header values, body under six content types |
 | `waf_multipart` | the multipart parser and upload checks |
 | `waf_value` | one value through the decoder, every variant and every analyser, at eight locations |
+| `waf_java_stream` | the Java serialized-object reader: a stream after its magic and version, encoded as base64, URL-safe base64, a form value or hex, inspected as a cookie or a body field |
 | `engine_log_line` | access-log parsing (combined and JSONL) |
 | `config` | gateway config + compiling rules, rate limits and operations; engine config; model files |
 | `gateway_request` | the whole request path: raw bytes to a gateway in the same process (most layers on, prevent mode, a stub application), hyper's parser included; fails if a request panics inside the gateway (`pattern_guard_internal_errors_total` moves) |
