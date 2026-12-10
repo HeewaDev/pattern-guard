@@ -1,8 +1,9 @@
 # WAF internals (`crates/waf`, crate `pattern-guard-waf`)
 
 The WAF decides whether *a value inside a request* is an attack payload. It is
-synchronous and stateless per request. An `Inspector` is built once (compiling ~110
-regexes and five Aho-Corasick automata) and shared across threads.
+synchronous and stateless per request. An `Inspector` is built once (compiling its regex
+indicators, 152 in `indicators/` on 2026-12-10, and its Aho-Corasick automata) and shared
+across threads.
 
 Detection results and their history are in [../FEATURES.md](../FEATURES.md) and
 [../RESEARCH.md](../RESEARCH.md). Tuning from the operator's side is in
@@ -19,13 +20,15 @@ Detection results and their history are in [../FEATURES.md](../FEATURES.md) and
 | `Inspector::inspect_excluding(&HttpRequest, InspectLimits, &[&Exclusion], Option<observer>)` | Leaves out what the `Exclusion`s (locations, indicator names, classes; `exclusion.rs`) exclude, where each indicator is added to a value's score (`Scan::excluded`), so the value keeps its other indicators; non-value findings are dropped when all their indicators are excluded. `Inspection::excluded` lists the exclusions that left something out |
 | `Inspector::inspect_value(location, raw, form) -> Option<Finding>` | Score a single value (`form = true`: `+` means space) |
 | `Inspector.min_score` (3.0) | Findings below it are dropped |
-| `Inspector.max_value_len` (64 KiB), `.max_body_len` (64 KiB), `.flag_oversize` (true); `Inspector::limits()` | The caps `inspect` uses (see [Input caps](#performance)). Past one, the request gets an `inspection_limit` finding unless `flag_oversize` is off |
-| `InspectLimits` (`#[non_exhaustive]`) | The same caps as a value: `InspectLimits::default().with_max_body_len(n)` (also `with_max_value_len`, `with_flag_oversize`); fields can be read and assigned |
+| `Inspector.max_value_len` (64 KiB), `.max_body_len` (64 KiB), `.max_file_len` (64 KiB), `.flag_oversize` (true); `Inspector::limits()` | The caps `inspect` uses (see [Input caps](#performance)). Past one, the request gets an `inspection_limit` finding unless `flag_oversize` is off |
+| `InspectLimits` (`#[non_exhaustive]`) | The same caps as a value, and the paranoia level: `InspectLimits::default().with_max_body_len(n)` (also `with_max_value_len`, `with_max_file_len`, `with_flag_oversize`, `with_paranoia`); fields can be read and assigned. The gateway passes `inspect_body_bytes` (128 KiB by default) as `max_body_len` |
 | `HttpRequest { path_and_query, headers, content_type, body }` | What the inspector needs. Borrowed; pass the whole body, the inspector keeps to `max_body_len` itself |
 | `Finding { class, score, location, indicators, sample }` | `score` is 0–10; `sample` is the decoded value, truncated to 160 bytes |
 | `Inspection::{max_score, top}` | Helpers |
 | `AttackClass` + `as_str()` | 21 classes. The names are logged and used as metric labels |
+| `Exclusion`, `glob` | What `inspect_excluding` leaves out (`exclusion.rs`) |
 | `decode(raw, form)` | The normaliser on its own |
+| `body_text(body, content_type)`, `form_fields(body, content_type)` | A body as text, the way the application reads it; its form fields (URL-encoded or multipart), decoded once |
 
 Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaults, `waf.log_score` and `waf.block_score`.
 
@@ -33,15 +36,20 @@ Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaul
 
 | Path | Responsibility |
 |---|---|
-| `inspect/` | `Inspector`: request walking, the per-value pipeline, scoring, multipart, session fixation, JSON walking |
-| `decode/` | Server-like decoding (`%XX` ×≤4 with overlong UTF-8 folded to ASCII, `%uXXXX`, HTML entities, `\uXXXX` / `\xHH`), base64 variants, UTF-7, look-alike bracket folding, look-alike dot / slash and `0x2e` folding |
+| `inspect/` | `Inspector` (`mod.rs`). `request.rs` walks a request's parts, `body/` reads a body by its shape (form, JSON, XML, multipart, files), `value.rs` cuts a value into windows, `score/` scores one window (`variants.rs`: the decodings and the readings of a path; `matches.rs`: the indicators; `analysers.rs`: the word lists and analysers; `context.rs`: what a location changes), `inert/` clears look-alikes, `session.rs` finds session fixation, `limits.rs` and `scan.rs` hold one request's budget and state |
+| `decode/` | Server-like decoding. `escapes.rs`: `%XX` ×≤4 with overlong UTF-8 of two to six bytes folded to ASCII, `%uXXXX`, HTML entities, `\uXXXX` / `\xHH`. `iis.rs`: URL escapes as the IIS 4/5 decoder read them, for the readings of a path only (see [the per-value pipeline](#the-per-value-pipeline-inspect_value_filtered)). `encodings.rs`: base64 variants, UTF-7. `lookalikes.rs`: look-alike brackets folded to HTML, look-alike dots, slashes and `0x2e` folded to a path. `path.rs`: a value as a file API opens it (`\` as `/`, `..;/`, repeated slashes; `%uF025` and `%uEFC8` as separators where they join two parts), and the climb a filter that strips `../` leaves |
 | `body.rs` | A body as text: byte-order marks, the declared charset, UTF-16 / UTF-32 transcoding (also undeclared, by RFC 4627 null-byte detection), `body_charset` for charsets that hide content (EBCDIC, UTF-7, unknown) |
-| `indicators/` | `AttackClass` and ~110 weighted regex indicators (`Indicator { class, name, weight, pattern }`) |
+| `indicators/` | `AttackClass` and the weighted regex indicators (`Indicator { class, name, weight, pattern, paranoia }`), one file per family (`sql.rs`, `xss.rs`, `traversal.rs`, `shell.rs`, `php.rs`, `java.rs`, …; `strict.rs` holds the paranoia-2 ones); 152 on 2026-12-10 |
 | `lexicon.rs` | OWASP CRS phrase lists with Aho-Corasick, each with a scope (`Values`, `Path`, `Call`) |
 | `sql/` | SQL tokenizer and structural scoring: breakouts, whole-value expressions, function calls |
 | `shell/` | Shell-command analyser: undoes evasions, splits commands, scores command words by position (Unix and Windows), resolves wildcard command and file paths |
 | `ssrf/` | URL analyser: host normalisation, internal / metadata / obfuscated targets, remote file inclusion |
 | `multipart/` | RFC 7578 parser with limits and anomaly detection; upload file-name and content checks |
+| `lookup/` | Log4j lookups resolved as Log4j 2 resolves them (nested to any depth, `:-` defaults, `lower` / `upper` / `date`, the `$${` escape), each JNDI lookup kept as `${jndi:<name>}` for the JNDI indicators; bounded in depth, count and characters read |
+| `java_serial/` | Java serialized objects (`rO0AB…`, `aced0005…`) decoded and parsed by the grammar of the serialization protocol: a gadget-chain class or a dynamic proxy scores `java_serialized_gadget` (9), an application's own objects pass, an unreadable stream keeps the signature's weight |
+| `markup/` | A value read the way a browser's HTML tokenizer reads it (tags, attributes, text): SVG animations that write handlers, breakouts from an attribute or a tag |
+| `crlf.rs`, `ldap.rs`, `xml.rs`, `scanner.rs` | Line breaks that start protocol lines (HTTP response splitting, SMTP / IMAP / POP3 commands); LDAP filter injection by the RFC 4515 grammar; an XML document's attribute values and text; security scanners that name themselves in `User-Agent` (CRS 913100) |
+| `exclusion.rs` | `Exclusion`: indicator names or classes left out at some locations, applied where each indicator is added to a value's score |
 | `data/crs/*.data` | CRS lists, vendored unchanged (Apache-2.0, pinned commit in `data/crs/README.md`), compiled in with `include_str!` |
 
 ## Walking a request (`Inspector::inspect`)
@@ -64,27 +72,48 @@ Suggested thresholds: log at ≥ 4, block at ≥ 7. These are the gateway defaul
 ## The per-value pipeline (`inspect_value_filtered`)
 
 ```
-raw ─► cut at max_value_len (64 KiB as received; longer → inspection_limit) ─► 8 KiB windows sharing ≥ 1 KiB, each:
-     ─► decode: URL ×≤4 · %uXXXX · HTML entities · JS escapes · lowercase · collapse whitespace
+raw ─► cut at max_value_len (64 KiB as received; longer → inspection_limit)
+    ─► Java serialized streams in it decoded and parsed once, whole (java_serial/)
+    ─► 8 KiB windows sharing ≥ 1 KiB, each (inspect/score/):
+     ─► decode: URL ×≤4 (overlong UTF-8 folded) · %uXXXX · HTML entities · JS escapes · lowercase · collapse whitespace
      │
-     ├─ variants:  [comments removed] [comments → space] [Log4j lookups resolved ×≤3] [decoded]
+     ├─ variants:  [comments removed] [comments → space] [Log4j lookups resolved (lookup/)] [decoded]
      │             + UTF-7 decoding (if it decodes) + look-alike brackets folded (＜ « ‹ ¼ → <)
      │             + look-alike dots / slashes and hex folded (．．∕ 0x2e0x2e0x2f → ../)
-     │             + base64 decodings (whole value and fragments, 4 alignments)
+     │             + base64 decodings (whole value and fragments, 4 alignments) + data: URI documents
      │             + check: javascript:/vbscript: split by tabs or newlines → js_uri_split (7)
+     ├─ readings of a path (for the traversal indicators and the OS-file lists only):
+     │             decoded with look-alike dots / slashes folded · as the IIS 4/5 decoder read it
+     │             (decode/iis.rs) · that reading folded; each, and the decoded value, also as a
+     │             file API opens it and as a `../`-stripping filter leaves it (decode/path.rs)
      │
      ├─ RegexSet      over every variant           (header values: JNDI / Java only)
+     ├─ markup        tags and attributes as a browser's tokenizer reads them (markup/)
      ├─ Lexicons      over decoded, comment-free and base64 variants
-     ├─ SQL           over decoded                  (not for headers limited to JNDI)
+     ├─ SQL           over decoded                  (it and every analyser below: not for headers limited to JNDI)
      ├─ Shell         over lowercased, newlines kept (not in the path)
-     ├─ URL/SSRF      over decoded, with the parameter name (not in the path or Referer)
+     ├─ CRLF / mail   over the value with case kept and the base64 decodings
+     ├─ LDAP          over decoded and base64 decodings (not in headers)
+     ├─ URL/SSRF      over decoded, with the parameter name (not in the path, Referer, Origin, client-address headers)
+     ├─ scanner       User-Agent naming a security scanner (7)
      ├─ extras        NUL byte (7, not for raw bodies) · disguised traversal (5: `../` only after decoding
-     │                the dots, which no client encodes) or encoded traversal (3) · /*! (4) · /* */ (2)
-     │                · command substitution in a header (+4)
+     │                the dots, which no client encodes) or encoded traversal (3) · stripped traversal (5)
+     │                · /*! (4) · /* */ (2) · command substitution in a header (+4)
      │
      ▼
 per class: Σ weights of DISTINCT indicator names ─► strongest class ─► cap at 10 ─► ≥ min_score → Finding
 ```
+
+**The IIS 4/5 reading** (`decode/iis.rs`, 2026-12-09). The classic Unicode and
+double-decode traversals (`..%c0%af..`, `%c0%qf`) were built for the IIS 4/5 decoder, and
+permissive decoders since have copied it: it read any letter as a hex digit (`g` is 16,
+`%1u` is `.`), took a two-byte lead (C0, C1) before any byte as one character (`%c1%1c` is
+`\`), and IIS 5 decoded a second time. A value is read that way only where it could differ from
+the strict decoding (an escape only that decoder reads, or an escaped overlong lead), and
+the reading is kept only when it makes more dots and separators than the strict one, in no
+more than a path's length (4 096 bytes). In text a percent sign before letters
+(`100%sure`, `%username%`) would read as another byte, so this reading goes to the
+traversal indicators and the OS-file lists only, never to the other analysers.
 
 Scoring rules:
 
@@ -99,12 +128,19 @@ Scoring rules:
 
 | Analyser | Class(es) | What it recognises | Indicator names |
 |---|---|---|---|
-| Regex indicators | all | Signatures per class: tags and event handlers, traversal sequences, template syntax, JNDI lookups, XXE entities, Mongo operators, PHP tags and wrappers, Java serialisation, Node / Perl / EL code, prototype pollution | ~110, e.g. `script_tag`, `jndi_lookup` (see `indicators/`) |
+| Regex indicators | all | Signatures per class: tags and event handlers, traversal sequences, template syntax, JNDI lookups, XXE entities, Mongo operators, PHP tags and wrappers, Java serialisation, Node / Perl / EL code, prototype pollution | 152 (2026-12-10), e.g. `script_tag`, `jndi_lookup` (see `indicators/`) |
 | Lexicons (CRS) | PathTraversal, CommandInjection, PhpInjection, JavaInjection | OS files (3, values; +4 `lfi_path_value` when the whole value is that path), restricted files (7, path only), Unix shell words (4), PHP functions followed by `(` (5), Java classes (7) | `lfi_os_file`, `restricted_file`, `unix_shell`, `php_function_call`, `java_class` |
 | SQL tokenizer | SqlInjection | A quote breaking out of a string into SQL (7); numeric-context continuation (`1) or (1=1`), also into a comparison on a column (`1 or username='admin'`, `0 or id in (`, `1 or name is not null`: 7); the whole value is a SQL expression (3–4); database functions (3, dangerous ones 5). Values with three plain words in a row are prose | `sql_string_breakout`, `sql_numeric_breakout`, `sql_column_breakout`, `sql_expression`, `sql_known_function`, `sql_dangerous_function` |
 | Shell | CommandInjection | Undoes quotes, `${IFS}`, `{a,b}`, `[x]` and empty expansions, splits on `; \n \| & ( ) { }`, scores command words by position and arguments; Windows `FOR` and `IF`. **Wildcard paths** in command position (start of the value, after a separator, inside backticks or `$(`) are resolved: `/u?r/b?n/i?` against the commands of the standard `bin` / `sbin` directories, `/e*c/pa*wd` against a short list of sensitive files. Only wildcards that stand for letters inside a name count (`u?r`, `??t`, `pa*wd`, `[a-z]`), not ones that extend or replace a whole name (`*.log`, `py*`, `/**/`), and not a lone trailing `?` after a command's path (a question) | `shell_chained_command` (5), `shell_command_word`, `shell_command_args`, `shell_glob_command` (4), `shell_glob_file` (4), `windows_for_loop` (7), … |
 | URL / SSRF | Ssrf, RemoteFileInclusion | Decimal, hex and octal IPv4, IPv4-mapped IPv6, Unicode look-alikes; internal ranges and names; cloud metadata; parser confusion (several `@`, or a space, `&` or `#` right before the `@`; backslashes in the authority); remote scripts on RFI-typical parameters | `ssrf_cloud_metadata`, `ssrf_internal_address`, `ssrf_obfuscated_ip`, `url_parser_confusion`, `rfi_remote_script`, `rfi_known_parameter`, … |
 | Session fixation | SessionFixation | A framework session-id parameter name (`jsessionid`, `phpsessid`, …) without a same-site Referer: 8 | `session_id_parameter_without_referer`, `…_foreign_referer` |
+| Readings of a path (`decode/path.rs`, `decode/iis.rs`) | PathTraversal | The traversal indicators and the OS-file lists run again on the path a file API opens for each reading of the value (decoded, with look-alike dots and slashes folded, as the IIS 4/5 decoder read it, and that folded), and on the climb a filter that strips `../` once leaves (`....//`); a climb that only appears after decoding the dots is disguised | `disguised_traversal` (5), `stripped_traversal` (5), `lfi_path_value` (4), and the traversal indicators |
+| Log4j lookups (`lookup/`) | JavaInjection | A JNDI lookup spelled out by other lookups (`${${lower:j}${::-n}di:…}`), resolved as Log4j 2 does; the JNDI indicators then read `${jndi:…}` | the JNDI indicators |
+| Java serialization (`java_serial/`) | JavaInjection | A serialized object parsed by the protocol's grammar: gadget-chain classes or a dynamic proxy block, an application's own objects pass; at paranoia 2 any object counts | `java_serialized_gadget` (9), `java_serialized_object` |
+| Markup (`markup/`) | CrossSiteScripting | Tags and attributes as a browser's tokenizer reads them: an SVG animation that writes an event handler, a handler glued to a quoted value, a breakout from an attribute or a tag outside rich text | `svg_animated_handler`, `tag_event_handler`, … |
+| CRLF (`crlf.rs`) | CrlfInjection, MailInjection | CR / LF followed by a header or status line of the attacker's (response splitting), or by SMTP / IMAP / POP3 commands or mail headers | `crlf_header_injection`, `mail_command_injection`, `mail_header_injection`, … |
+| LDAP (`ldap.rs`) | LdapInjection | RFC 4515 filter grammar: a value that closes its item and adds components, glues a filter on, or probes the password attribute (not in headers) | `ldap_filter_breakout`, `ldap_glued_filter`, `ldap_password_attribute`, … |
+| Scanners (`scanner.rs`) | Scanner | A security tool named in `User-Agent` (CRS 913100 list, whole words); HTTP client libraries are not scanners | `scanner_user_agent` (7) |
 
 ## Multipart
 
@@ -148,7 +184,10 @@ A body that fails to parse as multipart falls back to whole-body inspection.
 
 ## Performance
 
-- Typical cost: ~15–20 µs per request (`benches/inspect_bench.rs`).
+- Typical cost: ~15–20 µs per request (`benches/inspect_bench.rs`; measured in November
+  2026, not re-measured as an absolute figure since). The IIS 4/5 reading of 2026-12-09 was
+  measured against the code before it, in alternated runs: at most +1.3 % in any benchmark
+  case, +0.9 % for a typical GET.
 - **Adaptive indicator matching.** The combined `RegexSet` is fastest on ordinary text, but on
   random-looking input (many distinct characters, little repetition) its lazy DFA keeps building
   new states and falls back to a slow engine: ~8 ms for 8 KiB of random punctuation, ~1 ms even
