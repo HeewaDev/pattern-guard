@@ -38,7 +38,7 @@ cat932_blocked_pct = { min = 60.0 }       # 60.40 % of 793, remote code executio
 cat933_blocked_pct = { min = 48.7 }       # 49.24 % of 327, PHP injection
 cat934_blocked_pct = { min = 70.7 }       # 71.25 % of 240, generic (SSRF / SSTI / Node)
 cat941_blocked_pct = { min = 64.0 }       # 64.59 % of 209, XSS
-cat942_blocked_pct = { min = 51.9 }       # 52.01 % of 871, SQL injection
+cat942_blocked_pct = { min = 51.9 }       # 52.12 % of 871, SQL injection
 cat943_blocked_pct = { min = 93.0 }       # 95.35 % of 43, session fixation
 cat944_blocked_pct = { min = 87.7 }       # 88.28 % of 1 143, Java
 

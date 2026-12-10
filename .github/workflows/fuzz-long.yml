@@ -1,7 +1,7 @@
 name: Fuzz (24 h)
 
 # The long run: every target fuzzed in parallel for ~4.8 h (GitHub stops a job after 6 h),
-# 5 targets × 4.8 h = 24 fuzzing hours a week. It shares the corpus with the nightly run
+# 7 targets × 4.8 h ≈ 34 fuzzing hours a week. It shares the corpus with the nightly run
 # (fuzz.yml), so coverage builds up, and minimises the corpus afterwards.
 
 on:
@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [waf_inspect, waf_multipart, waf_value, engine_log_line, config, gateway_request]
+        target: [waf_inspect, waf_multipart, waf_value, waf_java_stream, engine_log_line, config, gateway_request]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

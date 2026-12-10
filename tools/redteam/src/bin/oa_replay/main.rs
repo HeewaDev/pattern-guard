@@ -9,7 +9,9 @@
 //!     [--diff earlier.json] [--show <class|indicator|location> [--limit 10]]
 //! ```
 //!
-//! Development half only: the hold-out half is measured through the real benchmark.
+//! Tune on the development halves only. The hold-out halves are run through it too, but only
+//! for their totals, once per change and never to look at what they block; the figures that
+//! count as outside evidence also come through the running gateway (`scripts/bench_openappsec.sh`).
 
 mod client;
 mod gateway;
