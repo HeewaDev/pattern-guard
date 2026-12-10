@@ -206,3 +206,10 @@ Needs: 4, 5, 6 and 7. Done when: 1.0 is tagged.
   shared helper before it is copied.
 - **C.** Every agent brief and every review asks for the simplest design that holds, and
   for the cost of the change.
+- **D.** Speed is never bought with behaviour. A speed change does the same work more
+  cheaply: every decision, WAF finding and score, decision-log line (masking included),
+  metric, config key and feature stays the same, shown by byte-identical outputs on the
+  development halves, the 35 gates, GoTestWAF and go-ftw, and unchanged hold-out totals. A
+  shortcut must be exact (an analyser skipped only where it provably cannot score), never a
+  guess. A change that cannot be proven so is not merged; one that changes behaviour or adds
+  a dependency is the owner's decision.
