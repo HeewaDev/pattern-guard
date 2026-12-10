@@ -44,6 +44,7 @@ on a link that leads nowhere. `docs/SUMMARY.md` is the site's table of contents.
 | [architecture/extending.md](architecture/extending.md) | You add something: a WAF indicator, an attack class, a gateway layer, a config key, a feature, a feed, a metric, an admin endpoint |
 | [architecture/target.md](architecture/target.md) | You restructure code: the target structure planned in 2026-11, its migration steps, which are done and which are left |
 | [architecture/standards.md](architecture/standards.md) | You plan or review structural work: the engineering bar the code is held to, where it stands, and the plan in phases with their order |
+| [architecture/structure.md](architecture/structure.md) | You plan a structural change: the map of the code, its problems ranked with evidence, the proposed product areas and the migration steps (proposed 2026-12-10, not yet approved) |
 | [architecture/layout.md](architecture/layout.md) | You add or split a file: the 500-line rule, the folders, and how a move is shown to change nothing |
 
 ## Evidence and plans

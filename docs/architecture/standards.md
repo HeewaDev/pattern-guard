@@ -15,17 +15,18 @@ into files of at most 500 lines was done ([layout.md](layout.md)).
 |---|---|---|
 | **Every claim measured.** Data held back for testing is never tuned on; outside results are published whatever they say | **Met.** 35 gates in CI (`tools/eval/gates.toml`), development and hold-out halves, [BENCHMARKS.md](../BENCHMARKS.md) | Keep it |
 | **Files a reader can hold in mind** | **Met.** No file over 500 lines, checked in CI (`scripts/check_file_lines.sh`) | Keep it |
-| **Each product area owns its code behind one interface; one way to add a feature** | **Not met.** The gateway crate is about 44 000 lines of code. `crates/gateway/src/policy/` alone is 13 500: bans, BOLA, logins, money-path operations, deception, rate limits, sessions, API-schema checks, near-duplicate detection, verified bots. One feature is spread over config, the proxy pipeline, policy, observability, the admin console and the docs | 2, 3.4, 3.5 |
-| **Typed data across module boundaries** | **Not met.** A WAF finding's location is a string that other code pattern-matches (`location.starts_with("json")`; [target.md](target.md) step 6) | 3.2 |
-| **Dependencies point one way, and only where needed** | **Partly.** The behavioural engine depends on the WAF crate even when it doesn't use it ([target.md](target.md) step 10). `oa_replay`, an evaluation tool, lives in `tools/redteam` | 3.1, 3.3 |
+| **Each product area owns its code behind one interface; one way to add a feature** | **Not met.** The gateway crate is about 44 000 lines of code. `crates/gateway/src/policy/` alone is 13 500: bans, BOLA, logins, money-path operations, deception, rate limits, sessions, API-schema checks, near-duplicate detection, verified bots. One feature is spread over config, the proxy pipeline, policy, observability, the admin console and the docs Proposed design: [structure.md](structure.md) | 2, 3.3–3.5 |
+| **Typed data across module boundaries** | **Not met.** A WAF finding's location is a string that other code pattern-matches (`location.starts_with("json")`; [target.md](target.md) step 6) | 3.6 |
+| **Dependencies point one way, and only where needed** | **Partly.** The behavioural engine depends on the WAF crate even when it doesn't use it ([target.md](target.md) step 10). `oa_replay`, an evaluation tool, lives in `tools/redteam` | 3.1, 3.2 |
 | **Speed is a contract:** a time budget per request, and a change that breaks it fails CI | **Not met.** Each change measures its own cost (`crates/waf/benches/`), but nothing enforces a budget. Throughput (about 28 000 requests/s) was last measured before the 2026-11 fixes. Known costs: one lock around the behavioural engine, IP ranges matched one by one ([target.md](target.md) step 12) | 1, 4 |
-| **Nothing on the request path can crash the process; every failure has a defined behaviour** (let the request through, or block it) | **Not audited.** Fuzzing covers seven targets (`fuzz/`); the weekly 24-hour run has not yet finished clean (M1) | 5 |
+| **Nothing on the request path can crash the process; every failure has a defined behaviour** (let the request through, or block it) | **Partly.** A panic inside a request is caught, answered with 503 and counted (`crates/gateway/src/server/request.rs`); there is no `panic!` outside tests and no `unsafe` in product code. But the gateway's code outside tests has 44 `unwrap` and 32 `expect` (on literals and invariants, [structure.md](structure.md) §6), no lint stops a new one on untrusted input, and no failure is written down as pass or block. The weekly 24-hour fuzz run has not yet finished clean (M1) | 5 |
 | **Detection rules managed as content:** each rule has a stable ID, its own test cases, per-rule metrics, and can be switched off or tuned per rule without a code change | **Partly.** Indicators have names that the decision log records, and `[waf]` exclusions exist (`crates/gateway/src/policy/waf_exclusions.rs`); rules are compiled into the code, with no per-rule metrics or per-rule tests | 6 |
 | **Special cases kept in one place** | **At risk.** Each false-positive fix adds a rule. The shared "random text" measure (`crates/waf/src/noise.rs`), used by every analyser, is the pattern to follow | 3.6, standing rule B |
 | **Dependencies under policy** | **Met.** `deny.toml`, checked by cargo-deny in CI (`.github/workflows/rust.yml`) | Keep it; SBOM in 8.3 |
-| **Config validated and versioned** | **Partly.** `--check` validates the config, and a reload applies nothing until all of it is valid (`crates/gateway/src/config/validate/`, `reload/`); there is no config version or migration for breaking changes | 8.1 |
-| **Releases:** semantic versions, signed artifacts, a minimum Rust version | **Partly.** CHANGELOG, MSRV 1.85 checked in CI; no signed binaries or images, crates not published | 8.3 |
+| **Config validated and versioned** | **Partly.** `--check` validates the config, and a reload applies nothing until all of it is valid (`crates/gateway/src/config/validate/`, `reload/`); there is no config version or migration for breaking changes, and no test parses the 8 configs we ship, the Docker image's default among them | 5.5, 8.1 |
+| **Releases:** semantic versions, signed artifacts, a minimum Rust version | **Partly.** CHANGELOG, MSRV 1.85 checked in CI; no signed binaries or images, crates not published; CHANGELOG has two unreleased sections | 8.3, 8.4 |
 | **Decisions recorded with their reasons** | **Partly.** The roadmap records what we decided not to build, and commit messages carry the numbers; big design decisions have no record of their own | Standing rule A |
+| **Mistakes caught by tools, not by memory** | **Partly.** fmt, clippy with warnings as errors, the 500-line check and cargo-deny run on every push. No lint forbids `unsafe` or a new `unwrap`; no test ties the 30 metric names the alerts and the dashboard use to `/metrics` (all exist today); no pull-request checklist | 5.4, 5.6, 8.4 |
 | **Few features, each with evidence** | **Not met.** About 110 features, most tested by us only | 7 |
 
 ## How every step is done
@@ -85,6 +86,7 @@ machine.
 ### Phase 2: Design
 
 Needs: 0. Done when: the owner has approved the design, and [target.md](target.md) holds it.
+**Status:** 2.1 to 2.4 drafted on 2026-12-10, in [structure.md](structure.md); 2.5 is next.
 
 - 2.1 Map: lines and files per crate and module, which module uses which, and any cycles.
 - 2.2 Problems ranked by what they cost a maintainer, each with evidence (file and line).
@@ -98,23 +100,29 @@ Needs: 0. Done when: the owner has approved the design, and [target.md](target.m
 
 ### Phase 3: Structure
 
-Needs: 2.5. One crate at a time; the steps that touch `crates/waf` run when no
-detection work is open. Done when: every step is merged with its proof, and
-[layout.md](layout.md) and [target.md](target.md) describe the result.
+Needs: 2.5. One crate at a time, one commit per step; never while other work changes that
+crate. Done when: every step is merged with its proof, and [layout.md](layout.md) and
+[target.md](target.md) describe the result. The steps are [structure.md](structure.md) §4's:
 
-- 3.1 `oa_replay` moves to `tools/eval`, a small step to run the flow once.
-- 3.2 Typed WAF locations ([target.md](target.md) step 6).
-- 3.3 The behavioural engine's WAF dependency becomes optional (step 10).
-- 3.4 The gateway's `policy/` split into the product areas of 2.3, one area per step.
-- 3.5 One way to add a layer: every layer behind the interface of 2.3.
-- 3.6 The WAF's special cases collected into shared helpers.
+- 3.1 `oa_replay` moves to `tools/eval` (M1), a small step to run the flow once.
+- 3.2 The behavioural engine's WAF dependency becomes optional ([target.md](target.md)
+  step 10; M2).
+- 3.3 A shared kernel, `common/`, under every area (M3); it breaks three module cycles.
+- 3.4 The gateway's `policy/` split into the product areas, one area per step: deception,
+  API security, access rules, bots, accounts, the WAF glue (M4 to M9).
+- 3.5 One way to add a layer (structure.md §3.5); the old paths removed, `config/` grouped
+  by area, metrics rendered per area, one shared test harness (M10 to M13).
+- 3.6 Last, in `crates/waf`: the special cases as one table (W1), typed locations
+  ([target.md](target.md) step 6; W2), headers borrowed instead of copied (W3).
 
 ### Phase 4: Speed
 
 Needs: 1; the fixes after 3. Done when: throughput is re-measured and published, and
 the budgets are checked in CI.
 
-- 4.1 Budgets from the Phase 1 numbers; CI fails a change that exceeds them beyond noise.
+- 4.1 Budgets from the Phase 1 numbers. First a deterministic one, allocations per request
+  through the WAF (shared CI machines are too noisy for time); CI fails a change that
+  exceeds it.
 - 4.2 IP ranges by prefix lookup instead of one by one ([target.md](target.md) step 12).
 - 4.3 The behavioural engine sharded by actor, with lock-free reputation reads (M3).
 - 4.4 Allocations per request on the hot path removed where the profile shows them.
@@ -127,10 +135,14 @@ request path is unaudited, and the weekly 24-hour fuzz run finishes clean.
 - 5.1 List every place on the request path that can panic.
 - 5.2 Decide, for each failure, whether the request passes or is blocked, and write it down.
 - 5.3 A test for each failure; fix what the fuzzers find.
+- 5.4 Lints: `unsafe_code = "forbid"` and `clippy::unwrap_used` denied outside tests, so a
+  new case needs a written reason.
+- 5.5 A test that loads and validates every config we ship.
+- 5.6 A test that every metric name the alerts and the dashboard use is in `/metrics`.
 
 ### Phase 6: Rules as content
 
-Needs: 3.2. Done when: every WAF rule has an ID, a test and a counter, and can be tuned in
+Needs: 3.6. Done when: every WAF rule has an ID, a test and a counter, and can be tuned in
 config.
 
 - 6.1 A stable ID per rule, used in the decision log and in exclusions.
@@ -144,7 +156,8 @@ Needs: 3. Done when: every core feature has outside or live evidence, and the
 experimental ones are off by default.
 
 - 7.1 A table of every feature: its product area and its evidence (live, outside, ours).
-- 7.2 Core and experimental; experimental ones behind cargo features or off by default.
+- 7.2 Core and experimental; experimental ones off by default in config, labelled in the
+  docs (cargo features would cost more than they buy: [structure.md](structure.md) §3.6).
 - 7.3 Removal candidates, for the owner to decide.
 
 ### Phase 8: Release (M7)
@@ -154,6 +167,9 @@ Needs: 4, 5, 6 and 7. Done when: 1.0 is tagged.
 - 8.1 A config version key, and a migration note for every breaking change.
 - 8.2 The 1.0 KPIs in [ROADMAP.md](../ROADMAP.md) met and published.
 - 8.3 Signed binaries and image, an SBOM, crates published, the docs site published.
+- 8.4 One unreleased section in CHANGELOG; a pull-request checklist with the proof of
+  "How every step is done" and "does it add a panic, an allocation or a lock on the
+  request path?".
 
 ## Standing rules, from now on
 
