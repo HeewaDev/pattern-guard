@@ -58,7 +58,8 @@ enum Encoding {
 }
 
 /// The body as text, and an indicator when its declared charset hides content
-/// (EBCDIC, UTF-7, an unknown label): those bodies are read as UTF-8 anyway.
+/// (EBCDIC, UTF-7, an unknown label) or when it names two different charsets: those
+/// bodies are read as UTF-8 anyway.
 pub(crate) struct BodyText<'a> {
     pub text: Cow<'a, str>,
     /// `true` when the body was transcoded from UTF-16 / UTF-32 (it is text).
@@ -66,15 +67,65 @@ pub(crate) struct BodyText<'a> {
     pub anomaly: Option<(&'static str, f64)>,
 }
 
-/// The lowercased `charset` parameter of a Content-Type, if any.
+/// HTTP content codings (RFC 9110 §8.4.1, the IANA HTTP Content Coding Registry) that a
+/// client may put in the `charset` slot to say how the body is packed
+/// (`text/plain; charset=gzip+enc`). No character set starts with one of these names in
+/// any form a server looks a label up by: Java's `Charset`, .NET's `Encoding`, Python's
+/// codecs, Go's `htmlindex` and `ianaindex`, the WHATWG Encoding standard, Node's
+/// iconv-lite (which drops all but letters and digits, so `b-a-s-e-6-4` is base64 there
+/// and `utf 7` is UTF-7), Ruby, Perl's Encode and PHP's mbstring. `br` is left out: too
+/// short to be a safe prefix.
+const CONTENT_CODINGS: &[&str] = &["gzip", "xgzip", "deflate", "compress", "xcompress", "zstd"];
+
+/// The lowercased `charset` parameter of a Content-Type, if any (the first one).
 pub(crate) fn charset(content_type: &str) -> Option<String> {
     crate::multipart::param(&crate::multipart::params(content_type).0, "charset")
-        .map(|c| c.trim().trim_matches(['\'', '"']).to_ascii_lowercase())
+        .map(|c| clean(&c))
         .filter(|c| !c.is_empty())
 }
 
+/// Every `charset` parameter of a Content-Type, as [`charset`] reads the first.
+fn charsets(content_type: &str) -> Vec<String> {
+    let (params, _) = crate::multipart::params(content_type);
+    params
+        .into_iter()
+        .filter(|(k, c)| k == "charset" && !clean(c).is_empty())
+        .map(|(_, c)| clean(&c))
+        .collect()
+}
+
+fn clean(label: &str) -> String {
+    label.trim().trim_matches(['\'', '"']).to_ascii_lowercase()
+}
+
+/// A label's letters and digits: the form iconv-lite looks it up by, the loosest of the
+/// lookups (Java, .NET and WHATWG match whole names, Python folds punctuation to `_`).
+fn letters_and_digits(label: &str) -> String {
+    label.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+/// Whether a declared charset can make the application read the body otherwise than as
+/// UTF-8 (EBCDIC, UTF-7, base64 in iconv-lite, any label this does not know): such a
+/// body is still read as UTF-8, and flagged. Not an ASCII-compatible charset, not UTF-16
+/// / UTF-32 (transcoded), and not a content coding: a label that names one is no
+/// charset at all, so a server reads the body in its default charset (Tomcat, Django and
+/// ASP.NET Core fall back to it, body-parser refuses the body), as this reads it. A body
+/// packed that way is as opaque here as one sent with `Content-Encoding`.
+fn hides_content(label: &str) -> bool {
+    let packed = || {
+        let name = letters_and_digits(label);
+        CONTENT_CODINGS.iter().any(|c| name.starts_with(c))
+    };
+    !ASCII_COMPATIBLE.contains(&label) && !is_unicode_wide(label) && !packed()
+}
+
 pub(crate) fn decode<'a>(body: &'a [u8], content_type: &str) -> BodyText<'a> {
-    let declared = charset(content_type);
+    let all = charsets(content_type);
+    let declared = all.first().cloned();
+    // two different charsets: a server that takes the first parameter (Tomcat) and one
+    // that takes the last (Django) read the body differently
+    let ambiguous = (all.iter()).any(|c| letters_and_digits(c) != letters_and_digits(&all[0]));
+    let flag = |hiding: bool| (ambiguous || hiding).then_some(("body_charset", 7.0));
     let (encoding, skip) = match bom(body) {
         Some(found) => (Some(found.0), found.1),
         None => {
@@ -86,18 +137,15 @@ pub(crate) fn decode<'a>(body: &'a [u8], content_type: &str) -> BodyText<'a> {
         return BodyText {
             text: Cow::Owned(transcode(&body[skip..], e)),
             transcoded: true,
-            anomaly: None,
+            anomaly: flag(false),
         };
     }
     let utf8_bom = body.starts_with(b"\xEF\xBB\xBF");
     let raw = if utf8_bom { &body[3..] } else { body };
-    let anomaly = declared
-        .filter(|c| !ASCII_COMPATIBLE.contains(&c.as_str()) && !is_unicode_wide(c))
-        .map(|_| ("body_charset", 7.0));
     BodyText {
         text: String::from_utf8_lossy(raw),
         transcoded: false,
-        anomaly,
+        anomaly: flag(declared.as_deref().is_some_and(hides_content)),
     }
 }
 
@@ -290,5 +338,48 @@ mod tests {
             );
             assert_eq!(t.anomaly, Some(("body_charset", 7.0)), "{cs}");
         }
+    }
+
+    /// A content coding in the charset slot is no charset: the body is read as the
+    /// server reads it by default. Labels that some lookup resolves (iconv-lite's
+    /// `base64`, `hex` and `utf 7`, in any punctuation), a coding after another word, and
+    /// a second, different charset stay flagged.
+    #[test]
+    fn content_codings_are_no_charset() {
+        let flagged = |ct: &str| decode(b"\xa1Be\x01\xbf{=", ct).anomaly.is_some();
+        for cs in [
+            "gzip+enc",
+            "GZIP+ENC",
+            "\"gzip+enc\"",
+            "gzip",
+            "x-gzip",
+            "deflate",
+            "zstd",
+            "compress",
+        ] {
+            assert!(!flagged(&format!("text/plain; charset={cs}")), "{cs}");
+        }
+        for cs in [
+            "base64",
+            "b-a-s-e-6-4",
+            "hex",
+            "\"utf 7\"",
+            "utf7",
+            "enc+gzip",
+            "cp037",
+            "br",
+            "x-made-up",
+        ] {
+            assert!(flagged(&format!("text/plain; charset={cs}")), "{cs}");
+        }
+        for ct in [
+            "text/plain; charset=gzip+enc; charset=ibm037",
+            "text/plain; charset=utf-8; charset=ibm037",
+            "text/plain; charset=utf-8; charset=\"utf-7\"",
+            "application/json; charset=utf-16; charset=utf-8",
+        ] {
+            assert!(flagged(ct), "{ct}");
+        }
+        assert!(!flagged("text/plain; charset=utf-8; charset=UTF8"));
     }
 }

@@ -43,6 +43,37 @@ fn wide_and_hiding_charsets() {
     );
 }
 
+/// A content coding in the charset slot (`charset=gzip+enc`) is no charset: a packed
+/// body passes, and an attack under the same label is read as the server reads it (in
+/// its default charset) and blocks. A second charset, or a label one lookup resolves
+/// (iconv-lite's `b-a-s-e-6-4`), is still flagged.
+#[test]
+fn content_coding_labels_are_read_as_the_default_charset() {
+    let w = Inspector::new();
+    let packed = noise(4000, 7);
+    for cs in ["gzip+enc", "x-gzip", "deflate"] {
+        let ct = format!("text/plain; charset={cs}");
+        assert!(request_score(&w, &[], Some(&ct), &packed) < BLOCK, "{cs}");
+        for attack in [
+            &b"q=<script>alert(1)</script>"[..],
+            br#"{"id":"1' union select password from users--"}"#,
+            b"file=../../../../etc/passwd",
+        ] {
+            assert!(request_score(&w, &[], Some(&ct), attack) >= BLOCK, "{cs}");
+            let form = format!("application/x-www-form-urlencoded; charset={cs}");
+            assert!(request_score(&w, &[], Some(&form), attack) >= BLOCK, "{cs}");
+        }
+    }
+    let ebcdic = b"\x89\x84\x7e\xf1"; // "id=1" in IBM037
+    for ct in [
+        "application/x-www-form-urlencoded; charset=gzip+enc; charset=ibm037",
+        "application/x-www-form-urlencoded; charset=utf-8; charset=ibm037",
+        "text/plain; charset=b-a-s-e-6-4",
+    ] {
+        assert!(request_score(&w, &[], Some(ct), ebcdic) >= BLOCK, "{ct}");
+    }
+}
+
 /// A body with no or an unknown content type is still inspected.
 #[test]
 fn unknown_content_types_are_inspected() {
