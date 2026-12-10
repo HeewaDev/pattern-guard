@@ -115,13 +115,21 @@ impl Inspector {
             let param = (location.split_once(':').map(|(_, n)| n))
                 .or_else(|| location.strip_prefix("json."))
                 .map(|n| n.rsplit('.').next().unwrap_or(n));
+            // A browser's CSP violation report names the internal address a page was
+            // stopped from reaching (`"blocked-uri": "wss://127.0.0.1:5900/"`, a script
+            // probing local ports) or the local page it was on: the server fetches none of
+            // them. Logged, not blocked, at paranoia 1 (`internal_url` doesn't count
+            // there); a metadata address, an obfuscated one (a browser writes the address
+            // it parsed) and parser confusion still count.
+            let report = scan.in_csp_report(location);
             for (name, w) in self.ssrf.scan(decoded, param, strict) {
                 let class = if name.starts_with("rfi_") {
                     RemoteFileInclusion
                 } else {
                     Ssrf
                 };
-                add(class, name, w);
+                let local = matches!(name, "ssrf_internal_address" | "ssrf_internal_name");
+                add(class, name, if report && local { w.min(4.0) } else { w });
             }
         }
         // Binary upload bodies and files legitimately contain NUL bytes; parameters

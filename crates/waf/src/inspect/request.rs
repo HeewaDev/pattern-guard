@@ -3,6 +3,7 @@
 
 use super::body::{decode_name, form_pairs};
 use super::limits::{BodyLimit, MAX_JSON_DEPTH, MAX_VALUES, SAMPLE_BYTES};
+use super::reports::is_csp_report;
 use super::scan::Scan;
 use super::text::truncate;
 use super::{Finding, HttpRequest, Inspection, Inspector};
@@ -89,6 +90,10 @@ impl Inspector {
             }
         }
         if !req.body.is_empty() {
+            if req.body.len() <= limits.max_body_len {
+                scan.csp_report
+                    .set(is_csp_report(req.content_type, req.body));
+            }
             let ct = req.content_type.unwrap_or("").to_ascii_lowercase();
             let multipart = ct
                 .starts_with("multipart/")

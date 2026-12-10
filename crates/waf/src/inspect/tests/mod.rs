@@ -7,6 +7,7 @@ mod exclusions;
 mod graphql;
 mod locations;
 mod protocols;
+mod reports;
 mod scanners;
 mod sessions;
 mod windows;

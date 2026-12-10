@@ -41,6 +41,10 @@ pub(super) struct Scan<'o> {
     pub(super) expansion: Cell<usize>,
     /// Inspecting a text file upload's content: files may hold NUL bytes, fields can't.
     pub(super) in_file: Cell<bool>,
+    /// The body is a browser's CSP violation report and nothing else (`reports.rs`): the
+    /// addresses in it are where the browser was stopped from going, not where the server
+    /// is asked to go.
+    pub(super) csp_report: Cell<bool>,
     /// Bytes of text file uploads inspected so far. They share a budget of
     /// `max_file_len`, so a body of many large text files costs no more than one file.
     pub(super) file_bytes: Cell<usize>,
@@ -74,6 +78,12 @@ impl Scan<'_> {
         }
         used[i] = true;
         true
+    }
+
+    /// Whether `location` is a field of a browser's CSP violation report, at paranoia 1,
+    /// where an internal address is logged rather than blocked (see `score/analysers.rs`).
+    pub(super) fn in_csp_report(&self, location: &str) -> bool {
+        self.csp_report.get() && self.limits.paranoia < 2 && location.starts_with("json")
     }
 
     pub(super) fn body_limit(&self, why: BodyLimit) {

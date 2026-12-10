@@ -82,6 +82,11 @@ impl Inspector {
                 {
                     continue;
                 }
+                // the local address a browser reports it was stopped from reaching: the
+                // URL analyser scores it (`analysers.rs`)
+                if name == "internal_url" && scan.in_csp_report(location) {
+                    continue;
+                }
                 // a Markdown table row (`| id | name |`): cells between pipes, not a
                 // pipeline into `id`
                 if name == "shell_chain" && is_table_row(v) {

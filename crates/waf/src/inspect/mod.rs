@@ -27,6 +27,7 @@ use scan::Scan;
 mod body;
 mod inert;
 mod limits;
+mod reports;
 mod request;
 mod scan;
 mod score;
