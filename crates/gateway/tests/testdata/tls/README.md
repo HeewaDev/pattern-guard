@@ -1,4 +1,5 @@
-Test-only TLS material for `crates/gateway/tests/e2e.rs` (`[tls]`): a test CA
+Test-only TLS material for the end-to-end tests in `crates/gateway/tests/e2e/` (loaded by
+`e2e/harness.rs`; `[tls]`): a test CA
 (`ca.pem`, its key discarded) and a server certificate for `localhost` / `127.0.0.1`
 signed by it (`cert.pem`, `key.pem`; P-256, valid 100 years). Never use them anywhere
 else. Regenerate with:

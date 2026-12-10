@@ -114,7 +114,7 @@ needs an explicit decision.
 | **Event** | One request as the engine sees it: actor, action (method), target (path), time, optional UA / IP / fingerprint |
 | **Assessment** | The engine's output: `Decision`, risk 0–1, bot score 1–99, reasons, feature vector |
 | **Indicator** | One named WAF signal with a weight (a regex, a word-list hit, an analyser result) |
-| **Attack class** | A WAF category (`sqli`, `xss`, …). A value's score is the sum of its distinct indicator weights in one class, capped at 10 |
+| **Attack class** | A WAF category (`sql_injection`, `xss`, …, as the decision log names it). A value's score is the sum of its distinct indicator weights in one class, capped at 10 |
 | **Finding** | The strongest attack class for one inspected value: class, score, location, indicators, sample |
 | **Location** | Where a value came from: `path`, `query:id`, `body:comment`, `json.user.name`, `cookie:sid`, `header:user-agent`, `filename:file` |
 | **Layer** | A gateway component that can raise an action (`waf`, `behaviour`, `rate_limit`, …). It is logged as `pattern_guard.layer` |

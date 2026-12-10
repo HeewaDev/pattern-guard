@@ -1506,7 +1506,7 @@ went from 11.9% to ~0.3%, attack requests stopped from 52% to ~98.5%. See docs/M
   events, 5.6 ms after 20 000. Now O(1) amortised and memory per actor is bounded.
 - Unbounded memory growth by default.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-05-18
 
 ### Breaking
 
