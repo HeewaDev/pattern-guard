@@ -25,46 +25,51 @@ client ─► [TLS / CDN] ─► pattern-guard-gateway ─► your application
 
 ## Where it stands
 
-Version 0.3. Three levels of evidence, kept apart on purpose:
+Version 0.3, unreleased (the last tag is v0.2.0). Three levels of evidence, kept apart on purpose:
 
 | Level | What it means | What is at this level |
 |---|---|---|
-| **Live** | Running in front of a production API, in detect mode (it logs what each layer would do and enforces none of it) | The gateway itself, the WAF, the behavioural engine, session scoring |
+| **Live** | Running in front of a production API, in detect mode (it logs what each layer would do and enforces none of it) | The gateway itself, the WAF, the behavioural engine, session scoring, client kinds per route (`[clients]`) |
 | **Tested by us** | Unit tests, end-to-end tests over real TCP, our own simulator and red-team harness. No real traffic, no outside grader | Everything else in [docs/FEATURES.md](docs/FEATURES.md) |
-| **Independently verified** | Graded by someone else's tool or review | The WAF, by one public benchmark: **GoTestWAF 70.2 of 100 (grade C-)**, 80 % of its attacks blocked, none of its 141 legitimate requests (66.4 before five of its test sets were worked on; those five no longer count as unseen). On a million recorded legitimate requests from 185 sites (open-appsec's comparison set) it blocks **3.2 %**, which is too many to enforce on a busy site, and 83 % of that set's attacks. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
+| **Independently verified** | Graded by someone else's tool or review | The WAF. **GoTestWAF 70.15 of 100 (grade C-)** on 2026-12-01: 80 % of its attacks blocked, none of its 141 legitimate requests (66.39 before five of its test sets were worked on; those five no longer count as unseen). open-appsec's comparison set (recorded legitimate requests from 185 sites, and 73 924 attacks), through the running gateway with the project's own client: **3.17 %** of the legitimate requests blocked and 83.3 % of the attacks on 2026-12-02, 0.475 % of the legitimate hold-out half on 2026-12-05. Since then the same data has been measured only by our own offline replay (`oa_replay`), so not independently: 0.295 % of the legitimate hold-out half and 97.96 % of the attacks' hold-out half blocked (2026-12-09); the target for 1.0 is 0.1 % or less. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) |
 
 ### Live results so far
 
-One production API (a mobile app, supplier webhooks, staff portals), first 22 hours:
+One production API (a mobile app, supplier webhooks, staff portals), in detect mode since
+2026-11-29:
 
 | | |
 |---|---|
-| Requests | 14 357 |
-| Would have been stopped | 112 |
-| Correct | 107: one address requesting about 100 secret and credential files, a crawler probing agent files, the deployment's self-test |
-| **Wrong** | **5: a supplier's webhook and a mobile-app user** |
-| Mean decision time | 0.40 ms |
-| Upstream errors caused | 0 |
+| First 22 hours | 14 357 requests; 112 would have been stopped, 107 of them correctly: one address requesting about 100 secret and credential files, a crawler probing agent files, the deployment's self-test |
+| **Wrong in the first 22 hours** | **5: a supplier's webhook and a mobile-app user** |
+| Eight days on the fixes (2026-11-30 22:09 to 2026-12-08 22:49 UTC) | 72 234 requests, no wrong decision |
+| Days 9 and 10 (to 2026-12-10 15:59 UTC) | 16 309 requests, 19 would have been stopped; **1 wrong:** a mobile-app user who would have been delayed after an expired token (A-8, open, not reproduced) |
+| WAF findings in days 9 and 10 | none: no payload attack came, so these days say nothing yet about the WAF in prevent mode |
+| Mean decision time | 0.40 ms (first 22 hours) |
+| Upstream errors caused | 0 (first 22 hours) |
 
-The five wrong decisions all came from the behavioural engine, on clients that are not
-browsers. They are reproduced in tests and open. Until they are closed, the behavioural
-engine should not be enforced in front of an API that serves apps or webhooks. Every fault
-found on real traffic is listed, with its cause and status, in
-[docs/LIVE-FINDINGS.md](docs/LIVE-FINDINGS.md).
+The first day's five wrong decisions came from the behavioural engine, on clients that are
+not browsers. They were reproduced in tests and fixed in the engine and with `[clients]`
+(routes declared as called by apps or servers); the findings of the first reviews, A-1 to
+A-7, were closed between 2026-12-05 and 2026-12-08. Nothing has been enforced on this
+deployment yet: the next step, the WAF in prevent mode for 30 days with the behavioural
+engine still watching, is the owner's deploy. Every fault found on real traffic is listed,
+with its cause and status, in [docs/LIVE-FINDINGS.md](docs/LIVE-FINDINGS.md).
 
 ### Our own measurements
 
-Evidence that the mechanisms work, not accuracy guarantees. All of it is graded by us.
+Evidence that the mechanisms work, not accuracy guarantees. All of it is graded by us. The
+WAF and simulator figures are from commit `a0326b6` (2026-12-09).
 
 | Test | Result |
 |---|---|
-| WAF, PayloadsAllTheThings lists (4 437 payloads) vs 17 719 benign values | 82.4 % blocked (traversal 99.9 %, SQLi 95 %, SSTI 94 %, file inclusion 66 %, XSS 58 %, NoSQL 58 %, command injection 55 %); 1 benign value blocked |
-| WAF, hold-out lists never tuned on (SecLists / fuzzdb, 10 173 payloads) | 96.2 % blocked (command injection 99 %, XSS 89 %, file inclusion 84 %, SQLi 75 %) |
-| WAF, OWASP CRS regression tests (3 730 attack requests) | 60.2 % blocked; rules at paranoia level 1: 72.8 %, and 80.2 % with `[waf] paranoia = 2`. Used for development, so not a hold-out |
-| Behavioural engine, 1 h of simulated mixed traffic | 0.44–0.54 % of legitimate requests stopped, 98.4–98.7 % of attack requests stopped. **The live results above show the simulator is too kind:** it has no sparse traffic and no non-browser clients |
-| Red team: an agent that reads pages and solves proof-of-work, against a deliberately vulnerable shop (11 seeds) | From one address: banned before any vulnerability in 11 of 11 runs. From 256 rotating addresses: 2.8 of 6 vulnerabilities still found on average |
+| WAF, PayloadsAllTheThings lists (4 437 payloads) vs 17 719 benign values | 87.9 % blocked (traversal 99.9 %, SQLi 95.0 %, SSTI 93.5 %, NoSQL 84.6 %, file inclusion 83.8 %, command injection 76.9 %, XSS 59.5 %); 1 benign value blocked |
+| WAF, hold-out lists never tuned on (SecLists / fuzzdb, 10 173 payloads) | 96.6 % blocked (command injection 99.3 %, XSS 90.2 %, file inclusion 85.8 %, SQLi 77.7 %) |
+| WAF, OWASP CRS regression tests (3 730 attack requests) | 67.6 % blocked; rules at paranoia level 1: 76.9 %, and 83.6 % with `[waf] paranoia = 2`. Used for development, so not a hold-out |
+| Behavioural engine, 1 h of simulated mixed traffic (seed 7) | 0.43 % of legitimate requests stopped (0.03 % blocked), 98.6 % of attack requests detected. **The live results above show the simulator is too kind:** its traffic is dense and its clients mostly browsers |
+| Red team: an agent that reads pages and solves proof-of-work, against a deliberately vulnerable shop (11 seeds, 2026-11-29) | From one address: banned before any vulnerability in 11 of 11 runs. From 256 rotating addresses: 2.8 of 6 vulnerabilities still found on average |
 | Proof-of-work challenge in real Chromium | solved in 142 ms; curl without JavaScript stays blocked |
-| Throughput, full inspection | about 28 000 requests/s, p99 ≈ 3.4 ms (4 vCPU shared with client and upstream) |
+| Throughput, full inspection | about 28 000 requests/s, p99 ≈ 3.4 ms (4 vCPU shared with client and upstream), measured before the 2026-11 fixes and not re-measured since |
 
 The WAF figures are reproducible: `scripts/fetch_eval_data.sh` downloads the datasets at
 pinned commits and `scripts/eval_waf.sh` runs every evaluation.
@@ -75,7 +80,7 @@ Built and tested by us; the first two rows are also running live.
 
 | Threat | How |
 |---|---|
-| Web attacks: SQL injection, XSS, path traversal, file inclusion, command and code injection, SSRF, Log4Shell, XXE, SSTI, NoSQL, prototype pollution, malicious uploads | **WAF.** Every value is decoded the way servers and browsers decode it, then scored per attack class. One weak signal ("O'Brien") stays low; attack-only combinations score high |
+| Web attacks: SQL injection, XSS, path traversal, file inclusion, command and code injection, SSRF, Log4Shell, Java deserialization, XXE, SSTI, NoSQL, CRLF, LDAP and mail injection, prototype pollution, malicious uploads | **WAF.** Every value is decoded the way servers and browsers decode it, then scored per attack class. One weak signal ("O'Brien") stays low; attack-only combinations score high |
 | Bots, scraping, scanners, L7 floods | **Behavioural engine.** Streaming features per client, network, fingerprint and route; an explainable model you can retrain on your own logs; bot score 1–99 |
 | Account takeover: brute force, credential stuffing | `[[logins]]`: failures per account from any address, failing accounts per address |
 | Abuse of money paths: checkout, transfers, payment callbacks | `[[operations]]`: budgets per account across addresses, allowed sources, replay and race protection |
