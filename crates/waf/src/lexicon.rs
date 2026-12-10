@@ -205,20 +205,51 @@ impl Lexicons {
 /// `.sql.zip`. Phrases that start with `/` or `.` (`/.git/`, `.htaccess` also in
 /// `old.htaccess`) match anywhere, as before. Every occurrence is tried, also ones that
 /// overlap a rejected one. The names of data files that pages fetch themselves
-/// ([`served_data_name`]) count only at the web root or behind a climb.
+/// ([`served_data_name`]) count only at the web root or behind a climb; the bare `/sys/`
+/// only behind a climb (the sysfs directories under it are phrases of their own:
+/// `sys/class`, `sys/kernel` …), as a site's own `/sys/` directory is not sysfs; a
+/// dot-name inside a longer name ([`dot_name_in_longer_name`]) is that longer name.
 fn restricted_in_path(ac: &AhoCorasick, path: &str) -> bool {
     let b = path.as_bytes();
     let glued = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
     let mut from = 0;
     while let Some(m) = ac.find(Input::new(path).range(from..)) {
-        let start = m.start();
+        let (start, phrase) = (m.start(), &path[m.start()..m.end()]);
         let whole = !b[start].is_ascii_alphanumeric() || start == 0 || !glued(b[start - 1]);
-        if whole && (!served_data_name(&path[start..m.end()]) || at_root_or_climbed(path, start)) {
+        let counts = if served_data_name(phrase) {
+            at_root_or_climbed(path, start)
+        } else if phrase == "/sys/" {
+            placed(path, start).1
+        } else {
+            !dot_name_in_longer_name(b, start, m.end())
+        };
+        if whole && counts {
             return true;
         }
         from = start + 1;
     }
     false
+}
+
+/// Whether the phrase at `start..end` is a dot-name (`.profile`, `.idea`: a dot, then
+/// letters, digits, `-` or `_`, ending in a letter or digit) inside a name and continued
+/// by more of it: after other characters of the name (as `.htaccess` is in
+/// `old.htaccess`), and followed by a letter, digit, `_` or a closing bracket
+/// (`new_grid.profile_default.png`, `microsoft.ideas.runtime.js`, `[[...profile]]`). That
+/// names another file: no server drops letters or brackets from a name (it drops spaces,
+/// dots, `:` streams and `;` parameters, which still count). A dot-name that starts a
+/// name (`/.profile_x`) and the prefixes of the list (`.bash_`, `.oh-my-`, `.sql.z`) count
+/// as before.
+fn dot_name_in_longer_name(b: &[u8], start: usize, end: usize) -> bool {
+    let name = &b[start..end];
+    let one_name = name.len() > 1
+        && name[0] == b'.'
+        && (name[1..].iter()).all(|&c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        && name[end - start - 1].is_ascii_alphanumeric();
+    let inside = start > 0 && !matches!(b[start - 1], b'/' | b'\\');
+    let continued = (b.get(end))
+        .is_some_and(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b']' | b')' | b'}'));
+    one_name && inside && continued
 }
 
 /// Whether `phrase` (of the restricted-files list) names a JSON file that pages fetch
@@ -239,9 +270,16 @@ fn served_data_name(phrase: &str) -> bool {
 /// starts a file system path, not a site's directory, so a name after one counts too. A
 /// name glued to more of the same name (`/analytics.config.json`) is another file.
 fn at_root_or_climbed(path: &str, start: usize) -> bool {
+    let (root, climbed) = placed(path, start);
+    root || climbed
+}
+
+/// [`at_root_or_climbed`], told apart: whether the name is at the web root, and whether
+/// it is behind a climb or a drive letter.
+fn placed(path: &str, start: usize) -> (bool, bool) {
     let start = start + usize::from(path[start..].starts_with('/'));
     let Some(dir) = path[..start].strip_suffix(['/', '\\']) else {
-        return start == 0;
+        return (start == 0, false);
     };
     let mut root = true;
     for seg in dir.split(['/', '\\']) {
@@ -250,11 +288,11 @@ fn at_root_or_climbed(path: &str, start: usize) -> bool {
         let climb = seg.len() >= 2 && seg.bytes().all(|c| c == b'.');
         let drive = matches!(seg.as_bytes(), [l, b':'] if l.is_ascii_alphabetic());
         if climb || drive {
-            return true;
+            return (false, true);
         }
         root &= seg.is_empty() || seg == ".";
     }
-    root
+    (root, false)
 }
 
 /// `s` after leading whitespace and `/*…*/` comments.
@@ -339,8 +377,33 @@ mod tests {
             "/proc/12345/environ",
             "/get/sys/class",
             "/backup.sql.zip",
+            "/x.bash_history",
+            "/home/u/.profile",
+            "/old.profile",
+            "/old.profile.bak",
+            "/x.profile~",
+            "/x.profile-2020",
+            "/x.htaccess;a=1",
+            "/x.htaccess::$data",
+            "/x.htaccess ",
+            "/.profile_default",
+            "/.ideas/x",
+            "/app/.idea/workspace.xml",
+            "/sys/kernel/debug",
+            "/static/../sys/portrait",
+            "/x/..;/sys/",
         ] {
             assert!(names(&l, "path", p).contains(&"restricted_file"), "{p}");
+        }
+        // a dot-name continued inside a longer name, a site's own `/sys/` directory
+        for p in [
+            "/img/new_grid.profile_default.png",
+            "/js/microsoft.ideas.runtime.js",
+            "/pages/[[...profile]]-ab12.js",
+            "/x.password.js",
+            "/sys/portrait/item/a.jpg",
+        ] {
+            assert!(!names(&l, "path", p).contains(&"restricted_file"), "{p}");
         }
         for p in [
             "/chat/rest/embeddedservice/embeddedserviceconfig.jsonp",

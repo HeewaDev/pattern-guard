@@ -121,3 +121,45 @@ fn served_data_files_in_the_path() {
         assert!(score(attack) >= BLOCK, "{attack}");
     }
 }
+
+/// A dot-name continued inside a longer file name, and a site's own `/sys/` directory,
+/// pass; the dotfiles themselves, their copies, and sysfs behind a climb or by its own
+/// directories block.
+#[test]
+fn dot_names_in_longer_names_and_a_sites_sys_directory() {
+    let w = Inspector::new();
+    let score = |target: &str| {
+        w.inspect(&HttpRequest {
+            path_and_query: target,
+            headers: &[],
+            content_type: None,
+            body: b"",
+        })
+        .max_score()
+    };
+    for benign in [
+        "/-2-assets.grid.profile_default.png-31-0a1b2c3d.png",
+        "/scripts/123_App/vendor.ideas.runtime.js",
+        "/_next/static/chunks/pages/me/%5B%5B...profile%5D%5D-0a1b2c3d.js?dpl=x",
+        "/sys/avatar/item/0a1b2c3d4e5f.jpg",
+    ] {
+        assert!(score(benign) < BLOCK, "{benign}");
+    }
+    for attack in [
+        "/.profile",
+        "/~anna/.profile",
+        "/old.htaccess",
+        "/old.htaccess%20",
+        "/old.htaccess::$DATA",
+        "/.idea/workspace.xml",
+        "/x/.idea/dataSources.xml",
+        "/backup.sql.zip",
+        "/sys/class/net/eth0/address",
+        "/static/..%2f..%2fsys/power/state",
+        "/static/../../sys/portrait",
+        "/x/..;/sys/",
+        "/download?file=../../../sys/class/net/eth0/address",
+    ] {
+        assert!(score(attack) >= BLOCK, "{attack}");
+    }
+}
