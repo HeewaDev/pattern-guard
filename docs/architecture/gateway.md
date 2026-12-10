@@ -37,7 +37,7 @@ learning layers.
 | `proxy/decision_log.rs` | Decision-log JSON line and the rate-limited console line, with sensitive values masked (`log.mask`) |
 | `policy/path.rs` | `PathView`: raw and canonical path; protections match either, exemptions need both |
 | `state.rs::upstream_client`, `tls::client_config` | The upstream's client: `hyper-rustls` over the system's CAs and `upstream_ca_file`, HTTP/1.1 (HTTP/2 offered with `upstream_http2`); plain `http://` through the same connector |
-| `identity/jwks.rs`, `identity/fetch.rs` | `[identity] jwks_url`: the refresh task and the keys it holds (`RemoteKeys`, in the runtime so reloads keep them; `Identity::with_remote`); a small HTTPS GET with the system's CAs |
+| `identity/jwks.rs` | `[identity] jwks_url`: the refresh task and the keys it holds (`RemoteKeys`, in the runtime so reloads keep them; `Identity::with_remote`); fetched with `fetch.rs` |
 | `policy/api_schema.rs` | `[api] enforce`: a request against the spec's operation (`ApiSpec::find`, `Operation::declares`) and the request's parameters (`discovery::request_params`); raised in `proxy/pipeline/api.rs` as layer `api` (400) or noted |
 | `policy/verified_bots.rs` | `[verified_bots]`: providers (built-in and custom), the published ranges (`Ranges`, in the runtime) and their refresh task, `check` (verified / fake / unknown) used in `proxy/pipeline/intel.rs` before the behavioural signal |
 | `fetch.rs` | The small HTTP(S) GET (system CAs, no redirects, size cap, deadline) for `jwks_url` and the crawler lists |
@@ -53,8 +53,8 @@ learning layers.
 | `policy/browser.rs` | `made_for_a_page`: whether a browser made a request for a page, or a link previewer for a posted link (Fetch Metadata, `Origin`, `Accept`, a foreign `Referer`, old Safari, previewer user agents); such decoy touches are only logged |
 | `policy/near_duplicate/` | `[waf.near_duplicate]`: MinHash fingerprints of the values the WAF blocked, per client (`NearDuplicates`); a `Matcher` fed every inspected value; `apply` blocks suspicious near-duplicates and bans after `ban_after` other ones |
 | `policy/protocol.rs` | `[protocol]`: methods, sizes, NUL bytes, `Host`, restricted extensions |
-| `policy/bola/` | `[bola]`: `Bola` (endpoints, thresholds, `check` → hit + **ticket**, `Ticket::refused` for a refused request, `Ticket::settle` with the upstream's answer, the `classification_label` hook), `names.rs` (resource namespaces: which resource an endpoint and an id in an answer name), `learn.rs` (ids and owner fields read from 2xx JSON answers as they stream out: `Tee`, under a global byte budget), `store.rs` (`BolaState`: per-user owned-object Bloom filters keyed by namespace, windows, sharers, endpoint baselines; one lock), `persist.rs` (the `.bola` state file, streamed both ways) |
-| `identity/` | `[identity]`: `Identity` (token source, keys, verification cache, `User` = 64-bit hash of issuer and user claim, plus the issuer-bound `Claim` for `[bola]` when tokens come from one issuer), `jwt.rs` (strict compact-JWS verification: the key decides the algorithm, claims before signatures), `keys.rs` (PEM and JWKS loading, a minimal DER reader) |
+| `policy/bola/` | `[bola]`: `Bola` (endpoints, thresholds, `check` → hit + **ticket**, `Ticket::refused` for a refused request, `Ticket::settle` with the upstream's answer, the `classification_label` hook), `names.rs` (resource namespaces: which resource an endpoint and an id in an answer name), `learn/` (ids and owner fields read from 2xx JSON answers as they stream out: `Tee`, under a global byte budget), `store/` (`BolaState`: per-user owned-object Bloom filters keyed by namespace, windows, sharers, endpoint baselines; one lock), `persist/` (the `.bola` state file, streamed both ways) |
+| `identity/` | `[identity]`: `Identity` (token source, keys, verification cache, `User` = 64-bit hash of issuer and user claim, plus the issuer-bound `Claim` for `[bola]` when tokens come from one issuer), `jwt/` (strict compact-JWS verification: the key decides the algorithm, claims before signatures), `keys.rs` (PEM and JWKS loading, a minimal DER reader) |
 | `geo.rs` | IP-to-country CSV (`GeoDb`, binary search over ranges) and `[geo]` country policy |
 | `challenge/` | `Challenger`: issues and verifies proof-of-work, signs and checks clearance cookies, renders `page.html` |
 | `intel/store/` | `IntelStore`: ban / challenge entries per IP or CIDR from any source |
@@ -93,7 +93,7 @@ main ─► GatewayConfig::load ─► validate
             │    ├─ feeds::run ×N       every 1 s: read new lines of each alert file (≤ 8 MiB per read)
             │    ├─ intel sweeper       every 30 s: drop expired entries
             │    └─ zombie check        every 60 s: documented operations unused for api.zombie_after_days
-            ├► serve_admin            /metrics /healthz /inventory(/openapi.json) /bans /bans/unban
+            ├► serve_admin            /metrics /healthz /summary /analytics /events /inventory(/openapi.json) /bans /bans/unban, the console (/ui)
             ├► EventLog writer        (spawned by build_state when log.decisions is set)
             ├► watch_sighup           (Unix) SIGHUP → spawn_blocking(reload_from_path)
             └► serve_until (accept loop) ──► one task per connection ──► hyper http1 ──► proxy::handle
@@ -177,7 +177,7 @@ The stages below are in code order.
 | 6 | Rules | Country lookup (if a GeoDb is loaded), then `rules.evaluate`. The first terminal rule wins, `log` rules accumulate, `skip_waf` sets a flag. A terminal `allow` → forward immediately |
 | 7 | Gatekeeper checks | `identity.user` (a verified JWT names the user; anything else, nobody), `rate_limits.check`, `operations.check` (returns a hit and a **ticket**), `bola.check` (a verified user on a `[bola]` endpoint: hit and ticket), `protocol.check`, `bans.trap`. A trap hit calls `bans.ban_now` straight away, unless `made_for_a_page` says a browser made it for a page or a previewer fetched it (then it is only logged). `deception::check` looks up the marks of earlier decoy touches (subnet, fingerprint, account) and whether this request touches a decoy (the key in headers always; in the target and body, and the honeypot field, only where payloads are inspected: not on `exclude_paths` or `skip_waf`). A touch a browser made for a page or a previewer fetched (`policy::browser::made_for_a_page`: Fetch Metadata, `Origin`, a subresource `Accept`, a foreign `Referer`, an old Safari, a previewer's user agent) is only logged; any other calls `bans.ban_now` and marks the subnet, fingerprint and accounts (header tokens; cookie and Basic sessions only when the key came in a request header) |
 | 8 | Behavioural ML | `guard.assess(event)` with actor `ip:<addr>` (`user:<hash>` with `identity.engine_actor`), method, path + query, server time, IP, UA and fingerprint header. **This runs on every request from here on**, including ones blocked below |
-| 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect_with(.., cfg.waf.inspect_limits())` over path, query, headers, cookies and the whole body. The inspector keeps to `inspect_body_bytes` (64 KiB) of parameters (multipart fields and names count, file content doesn't; text files have a budget of the same size) and flags the rest as `inspection_limit` (7) unless `flag_oversize = false`; a file body (binary, plain text, CSV) past it is not flagged. The limits come from the current config, so they change on a reload. Findings below `log_score` (4) or on an `exclude_params` name are dropped. With `[waf.near_duplicate]` (default on) it is `inspect_observed`: every value (with its score, even below `min_score`) goes to a `Matcher` holding the client's remembered fingerprints; the usual client has none, so a clean value costs one branch |
+| 9 | WAF | Unless `waf.enabled = false`, a `skip_waf` rule, or an `exclude_paths` prefix: `waf.inspect_excluding(.., cfg.waf.inspect_limits(), exclusions, ..)` (`proxy/payload.rs`) over path, query, headers, cookies and the whole body. The inspector keeps to `inspect_body_bytes` (128 KiB by default since 2026-12-09) of parameters (multipart fields and names count, file content doesn't; text files have their own budget, `inspect_file_bytes`, 64 KiB) and flags the rest as `inspection_limit` (7) unless `flag_oversize = false`; a file body (binary, plain text, CSV) past it is not flagged. The limits come from the current config, so they change on a reload. Findings below `log_score` (4) or on an `exclude_params` name are dropped. With `[waf.near_duplicate]` (default on) it passes an observer: every value (with its score, even below `min_score`) goes to a `Matcher` holding the client's remembered fingerprints; the usual client has none, so a clean value costs one branch |
 | 10 | Reputation | `intel.lookup(ip)` (the strongest live entry) and `access.deny` |
 | 11 | Fuse | See [Fusion](#fusion) |
 | 12 | Adjust | Challenge with `challenge.enabled = false` → Block. The engine's own Challenge never gets here: `Verdict::raise_behaviour` already raised it as what the route's clients can answer (see [Fusion](#fusion)). A valid clearance cookie turns Challenge or Delay (never Block) into Allow |
@@ -411,8 +411,10 @@ A request that reaches the fuse takes these locks:
 
 Runtime: tokio multi-threaded, hyper 1 server (HTTP/1.1; HTTP/2 too with `[tls]`) and
 pooled client (HTTP/1.1; HTTP/2 offered to an `https://` upstream with `upstream_http2`). WAF inspection
-costs ~17–20 µs per typical request. The whole gateway was measured at ~28 000 requests per second, p99 ≈ 3.4 ms,
-on 4 vCPUs shared with the client and the upstream (`examples/loadtest.rs`).
+cost ~17–20 µs per typical request when measured in November 2026 (not re-measured as an absolute
+figure since; the IIS 4/5 reading of 2026-12-09 added 0.9 % to a typical GET). The whole gateway was
+measured at ~28 000 requests per second, p99 ≈ 3.4 ms, on 4 vCPUs shared with the client and the
+upstream (`examples/loadtest.rs`), before the 2026-11 fixes; it has not been re-measured since.
 
 ## Observability
 
@@ -459,9 +461,12 @@ confirmed routes the application served.
 
 ## Admin server
 
-`admin_listen` (default `127.0.0.1:9901`) serves `/metrics`, `/healthz`, `/inventory`,
-`/inventory/openapi.json`, `/bans` and `POST /bans/unban?ip=`. It has **no authentication**, so bind it to loopback or a private
-network.
+`admin_listen` (default `127.0.0.1:9901`) serves `/metrics`, `/healthz`, `/summary`,
+`/analytics`, `/events`, `/inventory`, `/inventory/openapi.json`, `/bans`, `POST /bans/unban?ip=`
+and the console at `/ui` (`/` redirects there). Authentication is optional: `[admin] token_env`
+sets a bearer token for all of it but `/healthz` and the console's files (`admin/auth.rs`);
+without one the port has **no authentication**. Cross-site browser requests and unknown host
+names are refused either way. Bind it to loopback or a private network.
 
 ## Failure modes
 
