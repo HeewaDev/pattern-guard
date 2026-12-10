@@ -51,6 +51,7 @@ about false negatives. The WAF saw no payload attack, only path probes.
 | A-5 | 2 | The scanner made about 100 requests that would each have been blocked, and no ban was recorded: `/bans` is empty. In detect mode the repeat-offender ban is neither applied nor noted, so the ban logic can't be judged before enforcing, and a would-be ban of a real user would not be seen either | bans | `proxy/mod.rs`: `record_block` runs only when enforcing. The deployment's own config comment says detect mode records "would ban" entries; it does not | fixed in the gateway: the block that reaches `bans.threshold` is logged with `would ban for <n>s`, and nothing is banned. Deployed 2026-12-02 00:06 UTC. **Closed 2026-12-05:** a live scan (240 requests in 4 s) logged `would ban for 600s` and nothing was banned (see days 3 and 4 below) |
 | A-6 | 1 | A supplier's webhook carries its secret as a path segment (that supplier does not sign its deliveries), and the decision log wrote it in clear: 3 lines in the first day. Turning on `log.include_allowed` would have written it on every delivery | log masking | `mask_url` masked a token only in the segment right after a credential word (`/webhooks/<token>`); here a provider name sits between (`/webhooks/<provider>/<token>`) | fixed (`b3c537c`): past `/webhooks/` or `/hooks/` a token is masked wherever it sits. Deployed 2026-11-30 22:09 UTC; a made-up secret sent afterwards was logged masked. The old lines were rewritten with the segment removed on 2026-12-01. **Closed 2026-12-08:** no webhook secret and no other credential in eight days of the log (see the closing review below). The secret itself was not rotated: the owner's decision, an accepted risk |
 | A-7 | 2 | The gateway's container runs with an open-file limit of 1 024 (15 in use when read, 2026-12-01). A proxied request takes two descriptors, so about 500 requests or held connections at once exhaust it; in the slowhttptest runs a gateway at that limit refused new clients for about a minute a wave under slow read | deployment (container defaults) | Docker's default soft limit; the compose file we shipped did not set `ulimits: nofile`, and the gateway said nothing at start. On this deployment a reverse proxy sits in front and holds the client connections, so the gateway sees only its pooled ones: low exposure today | fixed: the shipped compose file sets 65 536 and the gateway warns at start below 4 096. Deployed 2026-12-02 00:06 UTC with the same line in the deployment's compose file: the running container reads 65 536 and starts without the warning. Closed by that reading (a setting, not a decision on traffic) |
+| A-8 | 2 | A mobile-app user would have been delayed (risk 0.627) on reopening the app after 49 idle minutes (answered 304) | behaviour: `actor_fail_ratio`, `low actor_burst`, `actor_fail_count` | The access token had expired: the app's first parallel requests got two 401s, then it refreshed the token and every later request scored under 0.01. The same user's resume 49 minutes earlier, also with two 401s, scored 0.106 at most. **Not reproduced:** a fresh engine fed the same history, with or without eight hours of other app users on those routes, gives the same reasons at 0.02. The live score rests on what the engine has learned on this deployment in eight days, which a test does not rebuild | open. Watched since the closing review (the app's highest score was then 0.597). Not a block, and the behavioural engine stays in detect mode in stage 2. Next: replay these requests against a copy of the live engine state (the owner's data: ask first) |
 
 ### What the reproduction shows
 
@@ -179,3 +180,19 @@ No wrong decision in the eight days. A-1, A-2, A-3 and A-6 meet the closing rule
 regression test that reproduces them, and seven clean days of the same traffic) and are
 closed, and so is A-4. One thing to watch: the app's highest score, 0.597, sits just under
 the delay threshold. The behavioural engine stays in detect mode on this deployment.
+
+### Days 9 and 10 (2026-12-08 22:49 to 2026-12-10 15:59 UTC)
+
+Same method: the decision log's lines, by scripts that print counts and shapes only, and the
+gateway's counters.
+
+| | |
+|---|---|
+| Lines (every request) | 16 309 from 65 addresses, all in detect mode, none enforced |
+| Would have been mitigated | 19 (17 blocks, 2 delays), all by the behavioural engine. 18 were one scanner's probes (`wp-login.php` under seven folders, and the root), all answered 404, with one `would ban for 600s`. The other is A-8 |
+| Mobile app | 1 355 requests; 1 delayed (A-8), 2 in the warning band (0.3 to 0.6), the rest under 0.3 |
+| Supplier webhooks | all allowed, the highest risk 0.056. Two deliveries were answered 502 on 2026-12-10 at 13:14 UTC, 10 s apart, between deliveries answered 200, and the next, 11 s later, got 200. They came from the application: the gateway counts 0 upstream errors, 0 internal errors and 0 refusals since its start |
+| WAF | no finding on any request: no payload attack in these two days |
+
+One wrong decision, a delay (A-8). The WAF had nothing to judge, so these days say nothing
+yet about prevent mode for it.
