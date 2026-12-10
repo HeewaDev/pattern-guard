@@ -248,6 +248,15 @@ UI can resolve a false positive without editing TOML by hand.
 
 **Done when:** all 1.0 KPIs above are met and published.
 
+### M8 — Engineering standards, before 1.0 · L
+Planned 2026-12-10: the code held to the engineering of a mature security product. The bar,
+where the code stands against it, and the plan in nine phases (finish open work, measure,
+design, structure, speed, request-path safety, rules as content, fewer features, release),
+each step with what it needs and when it is done:
+[architecture/standards.md](architecture/standards.md).
+
+**Done when:** every phase of that page is ticked.
+
 ## 5. Order and dependencies
 
 The order is [the path to 1.0](#the-path-to-10-agreed-2026-12-02): stop blocking real

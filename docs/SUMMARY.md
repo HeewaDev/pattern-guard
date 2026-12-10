@@ -34,6 +34,7 @@
   - [Extending](architecture/extending.md)
   - [Target structure](architecture/target.md)
   - [File layout, 500 lines a file](architecture/layout.md)
+  - [Engineering standards and the plan](architecture/standards.md)
 
 # Project
 
