@@ -88,7 +88,7 @@ all 35 evaluation gates pass (`scripts/eval_gates.sh`); other rows carry their o
 
 | Test | Result |
 |---|---|
-| open-appsec set (above), replayed offline through the gateway's WAF path (`oa_replay`), at `b95fe9b` (2026-12-10) | Legitimate: 1 055 of 497 064 of the hold-out half blocked (0.212 %), 991 of 515 194 of the development half (0.192 %). Attacks: 36 123 of 36 875 of the hold-out half (97.96 %), 72 376 of all 73 924 (97.91 %). The target for 1.0 is 0.1 % or less |
+| open-appsec set (above), replayed offline through the gateway's WAF path (`oa_replay`), at `9ca332b` (2026-12-10) | Legitimate: 706 of 497 064 of the hold-out half blocked (0.142 %; 1 468 that morning), 734 of 515 194 of the development half (0.142 %). Attacks: 36 123 of 36 875 of the hold-out half (97.96 %), 72 376 of all 73 924 (97.91 %). The target for 1.0 is 0.1 % or less |
 | WAF, PayloadsAllTheThings lists (4 437 payloads) vs 17 719 benign values | 87.9 % blocked (traversal 99.9 %, SQLi 95.0 %, SSTI 93.5 %, NoSQL 84.6 %, file inclusion 83.8 %, command injection 76.9 %, XSS 59.5 %); 1 benign value blocked |
 | WAF, hold-out lists never tuned on (SecLists / fuzzdb, 10 173 payloads) | 96.6 % blocked (command injection 99.3 %, XSS 90.2 %, file inclusion 85.8 %, SQLi 77.7 %) |
 | WAF, OWASP CRS regression tests (3 730 attack requests, `crs_eval`) | 67.6 % blocked; rules at CRS paranoia level 1: 76.9 %, and 83.6 % with `[waf] paranoia = 2`. Used for development, so not a hold-out |
@@ -191,9 +191,8 @@ What is not done yet:
 
 - **No layer has been enforced on live traffic.** The WAF in prevent mode for 30 days is
   the next step, at the site owner's pace; A-8 is open.
-- **False positives:** 0.212 % of the open-appsec legitimate hold-out half (our replay,
-  2026-12-10). 1.0 needs 0.1 % or less; the current milestone, halving 0.295 % (745 or
-  fewer), is not met yet.
+- **False positives:** 0.142 % of the open-appsec legitimate hold-out half (our replay,
+  2026-12-10; halved that day from 0.295 %). 1.0 needs 0.1 % or less.
 - **Not re-run:** the open-appsec set through the running gateway since 2026-12-05
   (`scripts/bench_openappsec.sh`), go-ftw since 2026-12-02, throughput since before the
   2026-11 fixes.

@@ -144,6 +144,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **False positives on recorded real traffic halved, second round** (WAF): the hold-out half
+  1 055 → 706 of 497 064 legitimate requests blocked (0.212 % → 0.142 %; 1 468, 0.295 %,
+  before the first round), development half 991 → 734, none newly blocked; attacks
+  unchanged (hold-out 36 123 of 36 875, 97.96 %), the 35 gates at the same values.
+  - **Random text read as shell, PHP, Perl or event handlers** (`noise.rs`, shared by
+    every analyser now; `inspect/score/noise.rs`, `markup/events.rs`): in random text,
+    `$(`, backticks, `;`-chains, `<?`, `@{[` and `on…=` count only beside a word of their
+    language: a command an injection runs (a system path, a probe such as `id`, a
+    dangerous command, a downloader), a PHP keyword, function or superglobal, a Perl call,
+    an event handler browsers run. A payload padded with noise keeps its words and still
+    blocks. `quote_tautology`'s word form needs an operand after `or`. Development half
+    −175.
+  - **A content coding in the charset slot** (`text/plain; charset=gzip+enc`) is no
+    charset: the body is read as servers read it by default. Two different charsets in one
+    Content-Type are now flagged (servers that take the first and the last disagree).
+    **Restricted and OS-file names**: a dot-name continued inside a longer name
+    (`x.ideas.js`) and a site's own `/sys/` directory are not restricted files; an OS-file
+    name glued to the end of a longer name (`/img/browserconfig.xml`, in a value without
+    `..`) or in the path of an `http(s)` URL without a climb, query or `%` is not that file.
+    Development half −82.
 - **False positives on recorded real traffic down by 28 % on the hold-out half** (WAF):
   1 468 → 1 055 of 497 064 legitimate requests blocked (0.295 % → 0.212 %); development half
   1 692 → 991 (0.328 % → 0.192 %), none newly blocked. Attacks blocked unchanged on both

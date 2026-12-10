@@ -255,24 +255,25 @@ target. The stage-3 attack target (above 90 %) is met on `oa_replay`; GoTestWAF 
 above 80 needed) and the run through the gateway (`scripts/bench_openappsec.sh`, Linux) are
 not rerun yet (GoTestWAF was, on 2026-12-10: [below](#gotestwaf-wallarm-mit-2026-12-10)).
 
-**Then false positives, first round** (`af677a5` to `b95fe9b`, 2026-12-10), worked on the
-development half only, same tool and settings:
+**Then false positives, halved** (2026-12-10, two rounds), worked on the development half
+only, same tool and settings:
 
-| | Before (`a0326b6`) | After (`b95fe9b`) |
-|---|---|---|
-| **Hold-out half, legitimate requests blocked** | 1 468 of 497 064 (0.295 %) | **1 055 (0.212 %)** |
-| Development half, legitimate requests blocked | 1 692 of 515 194 (0.328 %) | 991 (0.192 %), none newly blocked |
-| **Attacks blocked, hold-out half** (36 875, never read) | 36 123 (97.96 %) | **36 123 (97.96 %)** |
-| Attacks blocked, development half (37 049) | 36 253 (97.85 %) | 36 253, none newly passed |
+| | Before (`a0326b6`) | Round 1 (`b95fe9b`) | Round 2 (`9ca332b`) |
+|---|---|---|---|
+| **Hold-out half, legitimate requests blocked** | 1 468 of 497 064 (0.295 %) | 1 055 (0.212 %) | **706 (0.142 %)** |
+| Development half, legitimate requests blocked | 1 692 of 515 194 (0.328 %) | 991 (0.192 %) | 734 (0.142 %), none newly blocked |
+| **Attacks blocked, hold-out half** (36 875, never read) | 36 123 (97.96 %) | 36 123 | **36 123 (97.96 %)** |
+| Attacks blocked, development half (37 049) | 36 253 (97.85 %) | 36 253 | 36 253, none newly passed |
 
-Three changes sharing no request (CHANGELOG): random text read as SQL (−364 on the
+Round 1, three changes sharing no request (CHANGELOG): random text read as SQL (−364 on the
 development half), session ids and CSP reports (−197), `config.json` / `package.json` in a
-path (−140); "after" also holds the `.call` fix, which moved neither development half. The
-hold-out half fell 28 %, the development half 41 %: part of it is particular to the
-development sites. Halving the 0.295 % (745 or fewer) is not reached yet. Dropped: reading a
-non-text body by its runs of text (−167, but 2 newly blocked and payloads under 16
-characters between binary bytes unseen), and short server tags in uploads (the version a
-crafted file could not fool cleared none of its 30 uploads).
+path (−140); it also holds the `.call` fix, which moved neither development half. Round 2:
+random text read as shell, PHP, Perl or event handlers (−175); a content coding in the
+charset slot, and restricted and OS-file names inside longer names or web URLs (−82). In
+all the hold-out half fell 52 %, the development half 57 %: the milestone set that day,
+half of 0.295 % (745 or fewer), is met. Dropped: reading a non-text body by its runs of
+text (−167, but 2 newly blocked and payloads under 16 characters between binary bytes
+unseen), and short server tags in uploads (no gain without an opening a crafted file uses).
 
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two

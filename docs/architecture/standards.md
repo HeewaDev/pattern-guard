@@ -67,7 +67,8 @@ is done.
 
 Needs: nothing. Done when: no branch or agent is changing the code.
 
-- 0.1 False-positive round 2 merged, its hold-out total measured and published.
+- 0.1 False-positive round 2 merged, its hold-out total measured and published. **Done
+  2026-12-10** (`9ca332b`): 706 of 497 064 (0.142 %).
 
 ### Phase 1: Measure
 
