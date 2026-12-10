@@ -96,7 +96,7 @@ all 35 evaluation gates pass (`scripts/eval_gates.sh`); other rows carry their o
 | Red team: an agent that reads pages and solves proof-of-work, against a deliberately vulnerable shop (11 seeds, 2026-11-29) | From one address: banned before any vulnerability in 11 of 11 runs. From 256 rotating addresses: 2.8 of 6 vulnerabilities still found on average |
 | Proof-of-work challenge in real headless Chromium (2026-11-19) | Solved in 142 ms; curl without JavaScript stays blocked |
 | Throughput, full inspection | About 28 000 requests/s, p99 ≈ 3.4 ms (4 vCPU shared with client and upstream), measured before the 2026-11 fixes and not re-measured since |
-| Cost of inspection (`inspect_bench`, `body_size_bench`, 2026-12-09) | The IIS decoder adds at most 1.3 % in any case (a typical GET 0.9 %). Worst body at the 128 KiB default (random text in one JSON string): about 62 ms |
+| Cost of inspection (`inspect_bench`, `body_size_bench`, 2026-12-09) | The IIS decoder adds at most 1.3 % in any case (a typical GET 0.9 %). The worst body (random text in one JSON string) costs about 31 ms per 64 KiB, so about 62 ms at the 128 KiB default |
 
 The evaluation data is fetched at pinned commits by `scripts/fetch_eval_data.sh`, and
 `scripts/eval_waf.sh` runs every WAF evaluation.
