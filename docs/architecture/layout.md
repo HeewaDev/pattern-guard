@@ -115,9 +115,11 @@ src/
                             scan_json_string), xml.rs, multipart.rs, files.rs (file names,
                             text files, binary content)
     value.rs                one value: scan_value, the filtered path, windows
+    text.rs                 truncate
     score/                  one window of a value (was score_window): variants.rs (the
-                            decodings tried), matches.rs (indicators and analysers run on
-                            them), context.rs (what a location or class changes)
+                            decodings tried, the readings of a path), matches.rs (the
+                            indicators run on them), analysers.rs (word lists and analysers),
+                            context.rs (what a location or class changes)
     inert/                  look-alikes that are cleared: script_uris.rs, svg.rs, graphql.rs,
                             tables.rs (is_table_row), paths.rs (path_value, NUL rules)
     session.rs              session_fixation
@@ -125,8 +127,9 @@ src/
                             protocols (crlf, mail, ldap, nosql), scanners, windows
   indicators/               the signatures (was indicators.rs, data only): mod.rs (Indicator,
                             AttackClass, indicators() joining the families), one file per
-                            family: sql.rs, xss.rs, shell.rs, files.rs (traversal, inclusion),
-                            php.rs, java.rs, ssrf.rs, protocol.rs, …
+                            family: sql.rs, nosql.rs, xss.rs, traversal.rs, shell.rs, ssrf.rs,
+                            php.rs, java.rs, code.rs, templates.rs, xxe.rs, sessions.rs,
+                            scanners.rs, strict.rs (paranoia 2)
   shell/                    (was shell.rs, 1 950): mod.rs (Shell, Found), words.rs (command and
                             file tables), normalize.rs (normalize, strip, substitute,
                             obfuscation), command.rs (Command, command words, fork bombs),
@@ -140,7 +143,13 @@ src/
                             names.rs (name search, over-long UTF-8), tests/
   multipart/                (was multipart.rs, 832): mod.rs (Part, Parts), parser.rs
                             (delimiters, the iterator), head.rs (part headers, charsets), tests.rs
-  markup/, decode/, ssrf/   mod.rs + tests.rs (each under 500 without its tests)
+  decode/                   (was decode.rs): mod.rs (decode, decode_iis), escapes.rs (URL, %u,
+                            entities, JS escapes, overlong UTF-8), iis.rs (the IIS 4/5 reading,
+                            added 2026-12-09), encodings.rs (base64, UTF-7), lookalikes.rs,
+                            path.rs (a value as a file API opens it), tests.rs
+  lookup/                   Log4j lookups (new on 2026-12-09): mod.rs + tests.rs
+  markup/, ssrf/            mod.rs + tests.rs (each under 500 without its tests)
+  body.rs, crlf.rs, exclusion.rs, ldap.rs, lexicon.rs, scanner.rs, xml.rs: one file each
 tests/bypass_regressions/   main.rs + one file per attack class (was one file, 1 353)
 ```
 
