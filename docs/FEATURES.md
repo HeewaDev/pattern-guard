@@ -85,7 +85,7 @@ re-verified line by line.
 |---|---|---|---|
 | 2b.1 | libinjection SQLi/XSS detection | 🧪 replaced by our own SQL tokenizer (2b.20) and XSS evasion handling (2b.21); adding the `barbacane-libinjection` crate is still open (needs a decision on the dependency) | CRS 942100 / 941100 (`libinjectionrs`, BSD-3) |
 | 2b.2 | Evasion re-scan loop (decode only on trigger, keep if new indicators) | ⬜ | open-appsec `WaapAssetState::apply` |
-| 2b.3 | Large attack word lists (OS files, shell, Windows, SQL/PHP functions, Java classes, SSRF) | 🧪 OS files, restricted files, Unix shell + builtins, PHP functions, Java classes (`crates/waf/src/lexicon.rs`, `shell/`) · ⬜ Windows, SQL functions | CRS `rules/*.data` (Apache-2.0) |
+| 2b.3 | Large attack word lists (OS files, shell, Windows, SQL/PHP functions, Java classes, SSRF) | 🧪 OS files, restricted files, Unix shell + builtins, PHP functions, Java classes (`crates/waf/src/lexicon/`, `shell/`) · ⬜ Windows, SQL functions | CRS `rules/*.data` (Apache-2.0) |
 | 2b.4 | One anomaly score per request, per-class sub-scores | ⬜ | CRS 901/949 |
 | 2b.5 | Paranoia levels 1–4, separate detection/blocking level | 🧪 `[waf] paranoia` (1–4; 2 adds the strict indicators, 3 and 4 act as 2 for now) and `detection_paranoia` (a higher level, logged only: what it alone would block); e2e-tested, CRS regression tests at both levels in 3.2d · ⬜ indicators of their own for levels 3 and 4 | CRS |
 | 2b.6 | Keyword-pair scores + saturating combiner | ⬜ | open-appsec `WaapScores.cc` |

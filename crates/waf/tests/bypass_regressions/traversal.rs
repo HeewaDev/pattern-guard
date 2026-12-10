@@ -163,3 +163,57 @@ fn dot_names_in_longer_names_and_a_sites_sys_directory() {
         assert!(score(attack) >= BLOCK, "{attack}");
     }
 }
+
+/// An OS file's name inside a longer name, or in the path of an http(s) URL, is no file
+/// read: a monitoring beacon that lists resource URLs (with its own `host/../id`
+/// shorthand) and a JSON value naming `browserconfig.xml` pass. A climb out of a URL, a
+/// file parameter in its query and plain file paths block.
+#[test]
+fn os_file_names_in_longer_names_and_web_urls() {
+    let w = Inspector::new();
+    let beacon = "$tvn=/cart$rt=4-1700000000000;https://cdn.example/api/config.json|b1e0m2|\
+        https://tags.example/vendor/ab12cd-config.json|b2e0m4|\
+        collect.example.com%2F..%2F0a1b2c3d4e5f%3Fcb%3D1|b3e0m5|\
+        collect.example.com%2F..%2F0a1b2c3d4e5f%3Fcb%3D2|b4e0m6";
+    let found = w.inspect(&HttpRequest {
+        path_and_query: "/api",
+        headers: &[],
+        content_type: Some("text/plain"),
+        body: beacon.as_bytes(),
+    });
+    assert!(found.max_score() < BLOCK, "{found:?}");
+    let meta = br#"{"tags":[{"meta:msapplication-config":"/static/img/browserconfig.xml"}]}"#;
+    assert!(request_score(&w, &[], Some("application/json"), meta) < BLOCK);
+    for attack in [
+        "file=https://x/../../../../etc/passwd",
+        "file=http://x/..%2f..%2f..%2fetc/passwd",
+        "file=https://x/a/..\\..\\..\\windows\\win.ini",
+        "u=https://x/view?file=../../../etc/passwd",
+        "file=/etc/passwd",
+        "file=../../config.json",
+        "file=file:///etc/passwd",
+        "p=..%c1%afboot.ini",
+        "p=..../%c1%af..../%c1%afboot.ini",
+        "p=.?%c1%afboot.ini",
+        "p=0x2e0x2e%c1%afboot.ini",
+        "p=%uff0e%uff0e%c1%afboot.ini",
+        "p=../usr/sbin/pure-config.pl",
+    ] {
+        assert!(
+            request_score(
+                &w,
+                &[],
+                Some("application/x-www-form-urlencoded"),
+                attack.as_bytes()
+            ) >= BLOCK,
+            "{attack}"
+        );
+    }
+    for attack in [
+        &br#"{"path":"/etc/passwd"}"#[..],
+        br#"{"path":"../../../../etc/shadow"}"#,
+        br#"{"img":"https://x/../../../../etc/passwd"}"#,
+    ] {
+        assert!(request_score(&w, &[], Some("application/json"), attack) >= BLOCK);
+    }
+}

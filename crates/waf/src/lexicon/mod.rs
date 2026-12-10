@@ -50,42 +50,42 @@ impl Lexicons {
                 AttackClass::PathTraversal,
                 3.0,
                 Scope::Any,
-                include_str!("../data/crs/lfi-os-files.data"),
+                include_str!("../../data/crs/lfi-os-files.data"),
             ),
             (
                 "restricted_file",
                 AttackClass::PathTraversal,
                 7.0,
                 Scope::Path,
-                include_str!("../data/crs/restricted-files.data"),
+                include_str!("../../data/crs/restricted-files.data"),
             ),
             (
                 "ai_assistant_file",
                 AttackClass::PathTraversal,
                 7.0,
                 Scope::Path,
-                include_str!("../data/ai-assistant-files.data"),
+                include_str!("../../data/ai-assistant-files.data"),
             ),
             (
                 "unix_shell",
                 AttackClass::CommandInjection,
                 4.0,
                 Scope::Values,
-                include_str!("../data/crs/unix-shell.data"),
+                include_str!("../../data/crs/unix-shell.data"),
             ),
             (
                 "php_function_call",
                 AttackClass::PhpInjection,
                 5.0,
                 Scope::Call,
-                include_str!("../data/crs/php-function-names-933150.data"),
+                include_str!("../../data/crs/php-function-names-933150.data"),
             ),
             (
                 "java_class",
                 AttackClass::JavaInjection,
                 7.0,
                 Scope::Values,
-                include_str!("../data/crs/java-classes.data"),
+                include_str!("../../data/crs/java-classes.data"),
             ),
         ]
         .into_iter()
@@ -155,8 +155,12 @@ impl Lexicons {
             if !applies || only.is_some_and(|c| c != l.class) {
                 continue;
             }
-            if l.name == "restricted_file" {
-                if restricted_in_path(&l.ac, value) {
+            if l.name == "restricted_file" || l.name == "lfi_os_file" {
+                let named = match l.name {
+                    "restricted_file" => restricted_in_path(&l.ac, value),
+                    _ => os_file_named(&l.ac, value, is_path),
+                };
+                if named {
                     out.push((l.class, l.name, l.weight));
                 }
                 continue;
@@ -211,11 +215,10 @@ impl Lexicons {
 /// dot-name inside a longer name ([`dot_name_in_longer_name`]) is that longer name.
 fn restricted_in_path(ac: &AhoCorasick, path: &str) -> bool {
     let b = path.as_bytes();
-    let glued = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
     let mut from = 0;
     while let Some(m) = ac.find(Input::new(path).range(from..)) {
         let (start, phrase) = (m.start(), &path[m.start()..m.end()]);
-        let whole = !b[start].is_ascii_alphanumeric() || start == 0 || !glued(b[start - 1]);
+        let whole = starts_a_name(b, start);
         let counts = if served_data_name(phrase) {
             at_root_or_climbed(path, start)
         } else if phrase == "/sys/" {
@@ -229,6 +232,92 @@ fn restricted_in_path(ac: &AhoCorasick, path: &str) -> bool {
         from = start + 1;
     }
     false
+}
+
+/// Whether a phrase at `start` starts a name: it starts with a `/`, `.` or other
+/// separator, or it follows one, not the letters, digits, `-` or `_` of a longer name.
+fn starts_a_name(b: &[u8], start: usize) -> bool {
+    let glued = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    !b[start].is_ascii_alphanumeric() || start == 0 || !glued(b[start - 1])
+}
+
+/// Whether `value` (decoded, lower-cased) names a file of the OS-files list. A phrase
+/// glued to the end of a longer name that starts a path segment names that longer file
+/// (`/images/browserconfig.xml`, `/js/app-config.json`), in a value with no `..`
+/// anywhere: where a value climbs, a decoder's quirk may stand for the separator
+/// (`..%c1%afboot.ini`), and a glued name counts, as it does when the longer name does
+/// not start a segment (`.?oboot.ini`). Outside the URL path, a phrase in the path of an
+/// `http://` or `https://` URL ([`in_web_url`]) is a resource of that web server, not a
+/// file the application opens. Every occurrence is tried, also ones that overlap a
+/// rejected one.
+fn os_file_named(ac: &AhoCorasick, value: &str, is_path: bool) -> bool {
+    let b = value.as_bytes();
+    let climbs = value.contains("..");
+    let mut from = 0;
+    while let Some(m) = ac.find(Input::new(value).range(from..)) {
+        let start = m.start();
+        let longer = !climbs && in_longer_segment_name(b, start);
+        if !longer && (is_path || !in_web_url(value, start)) {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+/// Whether the phrase at `start` (starting with a letter or digit) is glued to letters,
+/// digits, `-` or `_` before it, and that run starts right after a `/` or `\`.
+fn in_longer_segment_name(b: &[u8], start: usize) -> bool {
+    let glued = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    if starts_a_name(b, start) {
+        return false;
+    }
+    let run = b[..start].iter().rposition(|&c| !glued(c));
+    run.is_some_and(|i| matches!(b[i], b'/' | b'\\'))
+}
+
+/// Whether the phrase at `start` lies in the path of an `http://` or `https://` URL: the
+/// word it is in (from the last space, quote, bracket, `|`, `,`, `;`, `=` or `&`) starts
+/// with the scheme, slashes and a host, and before the phrase there is no query,
+/// fragment, `\`, `%` or `..`. A file API given such a URL opens no local file (PHP's
+/// wrappers fetch it over HTTP, which the URL checks read); joined to a directory it
+/// names `<dir>/https:/<host>/…` (the path reading, with `//` read as `/`), unless a climb
+/// leads out of it, which is why a URL with one does not qualify
+/// (`https://x/../../../etc/passwd`).
+fn in_web_url(value: &str, start: usize) -> bool {
+    let before = &value[..start];
+    let word = before
+        .rfind(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '|' | '"'
+                        | '\''
+                        | '`'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | ','
+                        | ';'
+                        | '='
+                        | '&'
+                        | '^'
+                )
+        })
+        .map_or(0, |i| i + 1);
+    let url = &before[word..];
+    let Some(rest) = (url.strip_prefix("https:/")).or_else(|| url.strip_prefix("http:/")) else {
+        return false;
+    };
+    let rest = rest.trim_start_matches('/');
+    let host = rest.split('/').next().unwrap_or("");
+    let in_path = rest.len() > host.len() || value[start..].starts_with('/');
+    !host.is_empty() && in_path && !rest.contains(['?', '#', '\\', '%']) && !rest.contains("..")
 }
 
 /// Whether the phrase at `start..end` is a dot-name (`.profile`, `.idea`: a dot, then
@@ -310,169 +399,4 @@ fn skip_space_and_comments(mut s: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn names(l: &Lexicons, loc: &str, v: &str) -> Vec<&'static str> {
-        l.scan(loc, v).into_iter().map(|(_, n, _)| n).collect()
-    }
-
-    #[test]
-    fn lists_load_and_match() {
-        let l = Lexicons::new();
-        assert!(
-            (l.lists.iter()).all(|x| x.ac.patterns_len()
-                > if x.name == "ai_assistant_file" {
-                    20
-                } else {
-                    50
-                }),
-            "every list loaded"
-        );
-        assert!(names(&l, "query:f", "../../etc/passwd").contains(&"lfi_os_file"));
-        assert!(names(&l, "path", "/.git/config").contains(&"restricted_file"));
-        // OS files in the URL path too (a climb's target)
-        assert!(names(&l, "path", "/static/../../etc/nginx/nginx.conf").contains(&"lfi_os_file"));
-        for p in [
-            "/.cursor/mcp.json",
-            "/app/.claude/settings.local.json",
-            "/.aider.chat.history.md",
-        ] {
-            assert!(names(&l, "path", p).contains(&"ai_assistant_file"), "{p}");
-        }
-        for p in [
-            "/api/continue/session",
-            "/blog/claude-tips",
-            "/css/cursor.css",
-        ] {
-            assert!(!names(&l, "path", p).contains(&"ai_assistant_file"), "{p}");
-        }
-        assert!(
-            !names(&l, "query:f", ".git/config").contains(&"restricted_file"),
-            "path-only list"
-        );
-        assert!(names(&l, "body:cmd", "; /bin/bash -c id").contains(&"unix_shell"));
-        assert!(names(&l, "body:x", "java.lang.Runtime").contains(&"java_class"));
-    }
-
-    /// A restricted file named in a path, also with a backup suffix or path parameters;
-    /// not a longer name that ends like one (served files of the recorded shapes: SDK and
-    /// widget configs, a JSONP endpoint).
-    #[test]
-    fn restricted_files_are_whole_names_in_a_path() {
-        let l = Lexicons::new();
-        for p in [
-            "/.git/config",
-            "/config.json",
-            "/config.json.bak",
-            "/config.json~",
-            "/config.json;jsessionid=x",
-            "/x/..;/config.json",
-            "/c:\\inetpub\\config.json",
-            "/wp-config.php",
-            "/blog/wp-config.php.save",
-            "/wp-config-sample.php",
-            "/package.json",
-            "/old.htaccess",
-            "/proc/12345/environ",
-            "/get/sys/class",
-            "/backup.sql.zip",
-            "/x.bash_history",
-            "/home/u/.profile",
-            "/old.profile",
-            "/old.profile.bak",
-            "/x.profile~",
-            "/x.profile-2020",
-            "/x.htaccess;a=1",
-            "/x.htaccess::$data",
-            "/x.htaccess ",
-            "/.profile_default",
-            "/.ideas/x",
-            "/app/.idea/workspace.xml",
-            "/sys/kernel/debug",
-            "/static/../sys/portrait",
-            "/x/..;/sys/",
-        ] {
-            assert!(names(&l, "path", p).contains(&"restricted_file"), "{p}");
-        }
-        // a dot-name continued inside a longer name, a site's own `/sys/` directory
-        for p in [
-            "/img/new_grid.profile_default.png",
-            "/js/microsoft.ideas.runtime.js",
-            "/pages/[[...profile]]-ab12.js",
-            "/x.password.js",
-            "/sys/portrait/item/a.jpg",
-        ] {
-            assert!(!names(&l, "path", p).contains(&"restricted_file"), "{p}");
-        }
-        for p in [
-            "/chat/rest/embeddedservice/embeddedserviceconfig.jsonp",
-            "/lt-address/shipping/queryformconfig.jsonp",
-            "/web-sdk/config/runtime-config.json",
-            "/content/dam/login/auth-config.json",
-            "/config/playerconfig.json",
-            "/scripts/onetagdefaultconfig.json",
-            "/static/old_config.php",
-        ] {
-            assert!(!names(&l, "path", p).contains(&"restricted_file"), "{p}");
-        }
-    }
-
-    /// `config.json` and `package.json`, data files that pages fetch, count at the web
-    /// root, behind a climb and after a drive letter, not in a site's own directories; the other names of the
-    /// list count in any directory.
-    #[test]
-    fn served_data_files_count_at_the_root_or_behind_a_climb() {
-        let l = Lexicons::new();
-        for p in [
-            "/config.json",
-            "//config.json",
-            "/./config.json.old",
-            "/config.prod.json",
-            "/package.json;x=1",
-            "\\config.json",
-            "/static/../config.json",
-            "/a/b/../../../package.json",
-            "/x\\..\\config.json",
-            "/x/..;/package.json",
-            "/js/.../config.json",
-            "/C:/inetpub/wwwroot/package.json",
-            "/files/d:\\app\\config.json",
-            // other names of the list stay restricted in any directory
-            "/app/config/config.php",
-            "/app/.env",
-            "/shop/composer.json",
-            "/node/package-lock.json",
-            "/js/credentials.json",
-        ] {
-            assert!(names(&l, "path", p).contains(&"restricted_file"), "{p}");
-        }
-        for p in [
-            "/api/config.json",
-            "/js/widget/config.json",
-            "/cache/app/shop.example/config.json",
-            "/assets/config.prod.json",
-            "/static/components/button/package.json",
-            "/analytics.config.json",
-            "/x/..config.json",
-        ] {
-            assert!(!names(&l, "path", p).contains(&"restricted_file"), "{p}");
-        }
-    }
-
-    #[test]
-    fn php_functions_need_a_call() {
-        let l = Lexicons::new();
-        assert!(
-            names(&l, "query:x", "file_get_contents('/etc/passwd')").contains(&"php_function_call")
-        );
-        assert!(names(&l, "query:x", "file_get_contents ( $f )").contains(&"php_function_call"));
-        assert!(
-            !names(&l, "query:x", "please file_get_contents later").contains(&"php_function_call")
-        );
-        assert!(
-            !names(&l, "query:x", "my_file_get_contents(1)").contains(&"php_function_call"),
-            "word boundary"
-        );
-    }
-}
+mod tests;

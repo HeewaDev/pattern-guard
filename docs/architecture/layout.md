@@ -148,8 +148,8 @@ src/
                             added 2026-12-09), encodings.rs (base64, UTF-7), lookalikes.rs,
                             path.rs (a value as a file API opens it), tests.rs
   lookup/                   Log4j lookups (new on 2026-12-09): mod.rs + tests.rs
-  markup/, ssrf/            mod.rs + tests.rs (each under 500 without its tests)
-  body.rs, crlf.rs, exclusion.rs, ldap.rs, lexicon.rs, scanner.rs, xml.rs: one file each
+  markup/, ssrf/, lexicon/  mod.rs + tests.rs (each under 500 without its tests)
+  body.rs, crlf.rs, exclusion.rs, ldap.rs, scanner.rs, xml.rs: one file each
 tests/bypass_regressions/   main.rs + one file per attack class (was one file, 1 353)
 ```
 
