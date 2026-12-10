@@ -14,8 +14,8 @@ mode on a real site for 30 days without a wrong block on a money path.
 | Stage | Work | Done when | Now |
 |---|---|---|---|
 | **1. Stop blocking real users** | Reduce the WAF's false positives on recorded real traffic, working on the development half of the sites only ([BENCHMARKS.md](BENCHMARKS.md), open-appsec set) | The hold-out half shows **under 0.5 % of legitimate requests blocked**, with the attacks blocked on that set no lower than 83 % | **Met 2026-12-05:** 0.475 % blocked on the hold-out half, attacks 83.37 % ([BENCHMARKS.md](BENCHMARKS.md#after-fb3b294-2026-12-05)) |
-| **2. Prove it on a real deployment** | Deploy the current build; close live findings A-1 to A-7 ([LIVE-FINDINGS.md](LIVE-FINDINGS.md)), each with its seven clean days; then prevent mode for the WAF with the behavioural engine watching (`detect_layers = ["behaviour"]`) | **30 days in that mode with no wrong block** in the weekly reviews | detect mode since 2026-11-29; A-1 to A-7 closed 2026-12-08 ([LIVE-FINDINGS.md](LIVE-FINDINGS.md)); next: the WAF in prevent mode (the owner's deploy) |
-| **3. Catch more, without undoing stage 1** | The known misses, largest first: path traversal, then cross-site scripting and command injection | The outside attack set **above 90 %** and GoTestWAF **above 80**, with stage 1's number still holding on the hold-out half | Attack set **met on `oa_replay`: 97.96 %** of its hold-out half (2026-12-09, `a0326b6`; all 73 924: 97.91 %), with the legitimate hold-out half at **0.295 %** ([BENCHMARKS.md](BENCHMARKS.md#after-the-path-traversal-work-of-2026-12-09)); left: GoTestWAF 70.15 (not rerun) and the run through the gateway, both on Linux |
+| **2. Prove it on a real deployment** | Deploy the current build; close live findings A-1 to A-7 ([LIVE-FINDINGS.md](LIVE-FINDINGS.md)), each with its seven clean days; then prevent mode for the WAF with the behavioural engine watching (`detect_layers = ["behaviour"]`) | **30 days in that mode with no wrong block** in the weekly reviews | detect mode since 2026-11-29; A-1 to A-7 closed 2026-12-08; A-8 open (the behavioural engine, which stays watched in this mode, so it does not hold the step up) ([LIVE-FINDINGS.md](LIVE-FINDINGS.md)); next: the WAF in prevent mode (the owner's deploy) |
+| **3. Catch more, without undoing stage 1** | The known misses, largest first: path traversal, then cross-site scripting and command injection | The outside attack set **above 90 %** and GoTestWAF **above 80**, with stage 1's number still holding on the hold-out half | Attack set **met on `oa_replay`: 97.96 %** of its hold-out half (2026-12-09, `a0326b6`; all 73 924: 97.91 %), with the legitimate hold-out half at **0.295 %** ([BENCHMARKS.md](BENCHMARKS.md#after-the-path-traversal-work-of-2026-12-09)); **GoTestWAF 96.60** (2026-12-10; 70.57 before a fix written from its misses, [BENCHMARKS.md](BENCHMARKS.md#gotestwaf-wallarm-mit-2026-12-10)); left: the open-appsec set through the running gateway (`scripts/bench_openappsec.sh`) |
 | **4. Cut it down and ship** | Split the features into core (proven in stages 1 to 3) and experimental (off by default, labelled); final docs; release | Every core feature has outside or live evidence, and 1.0 is tagged | about 110 features, most tested by us only |
 
 Milestones reached, each with its measurement:
@@ -38,6 +38,11 @@ Milestones reached, each with its measurement:
   set's hold-out half blocked (88.43 % before), the legitimate hold-out half unchanged at
   0.295 %, by modelling the IIS 4/5 decoder. GoTestWAF and the run through the gateway
   remain.
+- 2026-12-10, **GoTestWAF above 80:** 96.60 (grade A), from 70.57 the same day, by reading
+  JavaScript calls through `.call`, `.apply` and `.bind` as calls; nothing moved on our own
+  data. Its API half is 12 requests and gives 25 of the 26 points, and the three sets the
+  fix came from are development data now. Left of stage 3: the open-appsec set through the
+  running gateway.
 
 Stage 1 is the gate for everything else. Stage 2 runs at the deployment owner's pace (the
 deploys and the switch to prevent mode are theirs) and stage 3 may overlap with it. Until
@@ -72,35 +77,34 @@ What sets it apart: per-request behavioural ML with learned, poisoning-resistant
 baselines; reasons on every decision; models you can retrain on your own logs; a single
 Rust binary.
 
-## 2. Where we are (0.3, measured)
+## 2. Where we are (0.3.0, unreleased; measured 2026-12-10 on `a0326b6`)
 
 | Area | State |
 |---|---|
-| Behavioural ML | ~0.3 % legit stopped / ~98.5 % attacks stopped on synthetic traffic incl. unseen attacks |
-| WAF | 82.4 % on the pinned PayloadsAllTheThings lists (traversal 99.9 %, SQLi 95 %, LFI 66 %), 1 / 17 719 benign blocked; hold-out 96.2 %: command injection 99 %, XSS 89 %, LFI 84 %, SQLi 75 %; **OWASP CRS regression tests: 60.2 % blocked** (11.8 % before WAF 2.0). Datasets: `scripts/fetch_eval_data.sh` |
-| Gateway | proxy, detect/prevent, PoW challenge (real browser verified), CrowdSec, Suricata/Wazuh feeds, metrics, decision log, API inventory |
-| Performance | ~28k req/s, p99 ≈ 3.4 ms (4 vCPU shared) |
-| Real-world proof | one production API in detect mode since 2026-11-29: 14 357 requests in the first 22 hours, 112 would-be mitigations, 5 of them wrong (all behavioural, on non-browser clients). See [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
+| WAF on recorded real traffic (open-appsec set, `oa_replay`, paranoia 1) | **0.295 %** of the legitimate hold-out half blocked (1 468 of 497 064); **97.96 %** of the attack hold-out half (36 123 of 36 875). On 2026-12-02, through the gateway: 3.17 % and 83.3 % |
+| WAF on our own sets | development lists 87.9 % (traversal 99.9 %, SQLi 95.0 %, SSTI 93.5 %, file inclusion 83.8 %, command injection 76.9 %, XSS 59.5 %), 1 of 17 719 benign blocked; hold-out lists 96.6 % (command injection 99.3 %, XSS 90.2 %, file inclusion 85.8 %, SQLi 77.7 %); OWASP CRS regression tests 67.6 % (76.9 % of the paranoia-level-1 rules). Datasets: `scripts/fetch_eval_data.sh` |
+| Behavioural engine | 0.43 % of legitimate requests stopped, 98.6 % of attack requests detected (93.3 % per attack type) on one simulated hour incl. unseen attacks (`realworld_eval`) |
+| Gateway | proxy, detect/prevent and per-layer detect (`detect_layers`), PoW challenge (real browser verified), CrowdSec, Suricata/Wazuh feeds, metrics, decision log, API inventory, console |
+| Performance | ~28k req/s, p99 ≈ 3.4 ms (4 vCPU shared), measured before the 2026-11 fixes; not re-measured since |
+| Real-world proof | one production API in detect mode since 2026-11-29: live findings A-1 to A-7 closed, A-8 open (one would-be delay of an app user, behavioural engine); no wrong WAF decision so far. See [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
 
-Measured by tools and data we did not write (2026-12-02, [BENCHMARKS.md](BENCHMARKS.md)):
-3.17 % of 1 012 258 recorded legitimate requests blocked and 83.3 % of 73 924 attacks
-blocked (open-appsec's comparison set); GoTestWAF 70.15 of 100; 2 188 of 2 989 OWASP CRS
-tests passed through go-ftw; slowloris and slow body withstood, slow read cut after a
-minute (slowhttptest). Since then (2026-12-05): 0.475 % of the hold-out half blocked, attacks
-unchanged.
+Measured by tools and data we did not write ([BENCHMARKS.md](BENCHMARKS.md)): the open-appsec
+comparison set as above; GoTestWAF 96.60 of 100 (2026-12-10; 70.57 the same day before a fix written from its misses); 2 188 of 2 989 OWASP CRS tests
+passed through go-ftw (2026-12-02); slowloris and slow body withstood, slow read cut after a
+minute (slowhttptest, 2026-12-01).
 
 ## 3. KPIs (tracked every release)
 
 | KPI | Now | Target for 1.0 |
 |---|---|---|
 | Legit requests **blocked**, recorded traffic of real sites (open-appsec set, hold-out half) | 0.295 % (hold-out half, 2026-12-09, `oa_replay`; 0.475 % through the gateway on 2026-12-05) | ≤ 0.5 % to leave stage 1; ≤ 0.1 % for 1.0 |
-| Legit requests **blocked**, real shadow traffic | 0 wrong WAF blocks in the first reviews (one small API) | ≤ 0.05 % |
+| Legit requests **blocked**, real shadow traffic | 0 wrong WAF decisions in the reviews to 2026-12-10 (one small API, detect mode) | ≤ 0.05 % |
 | Legit requests challenged, real shadow traffic | unknown | ≤ 0.5 % |
 | WAF hold-out detection (SecLists/fuzzdb, never tuned on), per class | 77.7–99.3 % (SQL injection the lowest, file inclusion 85.8 %) | ≥ 85 % every class |
 | WAF on OWASP CRS PL1 attack tests (930–944) | 76.9 % (83.6 % at `[waf] paranoia = 2`) | ≥ 80 % |
 | WAF benign false blocks (pinned 17.7k benign corpus + real logs) | 0.006 % (corpus) | ≤ 0.01 % |
-| Behaviour ML detection on unseen simulated attacks (avg per type) | ~93 % | ≥ 95 % |
-| Throughput per 8 vCPU, full inspection | ~28k (4 vCPU shared) | ≥ 100k req/s, p99 ≤ 5 ms |
+| Behaviour ML detection on unseen simulated attacks (avg per type) | 93.3 % | ≥ 95 % |
+| Throughput per 8 vCPU, full inspection | ~28k (4 vCPU shared, before the 2026-11 fixes; not re-measured) | ≥ 100k req/s, p99 ≤ 5 ms |
 | Time from `git clone` to protected app | one `docker compose up` (build ~5 min) | ≤ 10 min (Docker) |
 
 ## 4. Milestones (the backlog; the order is the path above)
@@ -109,7 +113,7 @@ Effort: S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks, for one experienced de
 
 ### M1 — Prove it on real traffic · *highest priority* · L
 **Goal:** replace synthetic evidence with real evidence.
-- [ ] Shadow deployment on at least one real site for 2+ weeks (`mode = "detect"`); weekly false-positive review. Started 2026-11-29; reviews and open faults in [LIVE-FINDINGS.md](LIVE-FINDINGS.md).
+- [ ] Shadow deployment on at least one real site for 2+ weeks (`mode = "detect"`); weekly false-positive review. Started 2026-11-29 (eleven days on 2026-12-10); reviews and open faults in [LIVE-FINDINGS.md](LIVE-FINDINGS.md).
 - [ ] Labelled real dataset: CSIC-2010-style HTTP dataset for the WAF; public nginx logs (e.g. Zaker 2019, check licence) for behaviour.
 - [x] `pattern-guard replay` report includes a per-layer breakdown (legitimate records first) and an exportable list of what it would stop (`--export`, with exclusion entries).
 - [x] CI gates (`eval.yml`, `tools/eval/gates.toml`): `waf_eval` development sets and benign corpus,
@@ -119,7 +123,9 @@ Effort: S ≈ days, M ≈ 1–2 weeks, L ≈ 3–5 weeks, for one experienced de
 - [x] `cargo-fuzz` targets: log parsing, WAF decoding (values, whole requests, multipart), configs (`fuzz/`, nightly CI). [x] Gateway request path (`gateway_request`).
 
 **Done when:** real-traffic KPIs above are measured and published in FEATURES.md §3, CI
-gates are live, and fuzzers have run 24 h without crashes.
+gates are live, and fuzzers have run 24 h without crashes. (The weekly 24 h run failed on
+2026-11-28 and 2026-12-05 on a fault of the `gateway_request` harness, SIGPIPE, fixed on
+2026-12-08; the next weekly run is the first after the fix.)
 
 ### M2 — WAF accuracy 2.0 and zero-day RCE protection · L
 **Goal:** close the CRS benchmark gap without raising false positives, and block
@@ -151,7 +157,7 @@ open-appsec's engine (Apache-2.0) and OWASP CRS. The full list, with source path
   - [ ] Protocol anomalies.
 - [ ] **Scoring.** One anomaly score per request, with per-class sub-scores.
       Keyword-pair scores with a saturating combiner, learned from labelled data.
-      [x] Paranoia levels (`[waf] paranoia`: 2 adds the strict indicators; CRS PL1 80.2 %).
+      [x] Paranoia levels (`[waf] paranoia`: 2 adds the strict indicators; CRS PL1 83.6 % at `a0326b6`).
       [x] Separate detection and blocking levels (`detection_paranoia`: log what a higher level would block).
 - [ ] **Context, the zero-day part.**
   - Per-parameter learned value types (open-appsec "unsupervised model"): code or URLs in

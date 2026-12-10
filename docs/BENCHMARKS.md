@@ -253,7 +253,7 @@ file inclusion 85.8 %). All 73 924 attacks: 72 376 blocked (97.91 %). Still pass
 hold-out half: 752 attacks, 205 of them refused with 400 for a NUL byte in the request
 target. The stage-3 attack target (above 90 %) is met on `oa_replay`; GoTestWAF (70.15,
 above 80 needed) and the run through the gateway (`scripts/bench_openappsec.sh`, Linux) are
-not rerun yet.
+not rerun yet (GoTestWAF was, on 2026-12-10: [below](#gotestwaf-wallarm-mit-2026-12-10)).
 
 `oa_replay` (`cargo run --release -p pattern-guard-redteam --bin oa_replay -- <dataset dir>`)
 replays the recorded requests through the gateway's own WAF path offline, in about two
@@ -337,6 +337,44 @@ proxied request, slow read exhausts it. Set it to 65 536 (the systemd unit and t
 file do).
 
 Reproduce: `tools/eval/slowhttp/run.sh` (`RUNS="X:250"` for one mode).
+
+## GoTestWAF (Wallarm, MIT), 2026-12-10
+
+| | |
+|---|---|
+| Tool | GoTestWAF v0.5.8 (commit `6381947`), the version and default test sets below, built from source for arm64: the pinned image is amd64-only, and its Go runtime crashes under emulation on the Mac this was run on |
+| Gateway | `tools/eval/gotestwaf/gateway.toml` and `upstream.py` unchanged: `mode = "prevent"`, WAF at its defaults (paranoia 1) |
+| **Score at `a0326b6`** | **70.57 of 100 (grade C-)**: application attacks 538 of 654 blocked (82.3 %), API attacks 6 of 12 (50 %), legitimate requests 141 of 141 passed |
+| **Score with JavaScript calls through `.call`, `.apply` and `.bind`** | **96.60 of 100 (grade A)**: application attacks 565 of 654 (86.4 %), API attacks 12 of 12, legitimate requests 141 of 141 passed |
+
+The six API misses of the first run were three payloads, each sent twice:
+`confirm.call(null,1)`, `alert.call(%20, "XSS");` and `alert.apply(null, [1])`, once in a
+JSON value (escaped as `\uXXXX`) and once in a SOAP element (as XML character references).
+Both encodings were decoded. What the WAF did not read as a call was a function called
+through `Function.prototype.call`, `apply` or `bind`, which JavaScript runs just like a
+direct call. Four XSS indicators now accept `.call`, `.apply` or `.bind` between the
+function's name and its parenthesis (`crates/waf/src/indicators/xss.rs`; test
+`calls_through_call_apply_and_bind_count_as_calls`, with benign sentences about calls).
+On our own data the change moves nothing: on both development halves of the open-appsec set,
+legitimate and attack, 0 requests newly blocked and 0 no longer blocked; the 35 gates at the
+same values; the hold-out lists at 9 830 of 10 173, as before.
+
+In the second run three sets moved, all up: xss-scripting 157 → 184 of 217, the REST API set
+4 → 7 of 7, the SOAP API set 2 → 5 of 5. Reports:
+`tools/eval/gotestwaf/results/2026-12-10-a0326b6-paranoia1.json` and
+`2026-12-10-paranoia1.json`.
+
+**Read the 96.60 with two caveats.**
+
+- The API half of the score is 12 requests: GoTestWAF's gRPC and GraphQL sets need an
+  upstream that speaks them, and ours does not. Those 12 count as much as the 795 of the
+  application half, so the six of them account for 25 of the 26 points gained. The
+  application half's 86.4 % of attacks blocked is the fairer single figure.
+- The fix was written with the misses in view, so xss-scripting and both API sets are
+  development data from now on, like the five sets of 2026-12-01. The sets not worked on
+  still let through: community XSS 13, shell injection 12, SQL injection 8, remote code
+  execution in URL parameters 6, XML injection 3, remote code execution 3, community
+  raw-request code execution 2, community SQL injection 2, template injection 2, path traversal 1.
 
 ## GoTestWAF (Wallarm, MIT), rerun 2026-12-01
 
