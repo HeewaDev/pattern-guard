@@ -54,9 +54,13 @@ impl Xyz {
 
 1. New module in `crates/waf/src/`, `mod xyz;` in `lib.rs`.
 2. A field on `Inspector`, built in `Inspector::new()`.
-3. Call it in `inspect_value_filtered`, inside `if !jndi_only`. Choose the input (`decoded`, or
-   `kept_case` when case or newlines matter) and the locations where it applies (see how SSRF
-   skips `path` and `header:referer`). Feed the results to `add(class, name, weight)`.
+3. Call it in `Inspector::analyse` (`inspect/score/analysers.rs`), which `score_window` runs
+   for every window of a value unless the value is in a header limited to JNDI (`jndi_only`).
+   Choose the input (`decoded`, `kept_case` when case or newlines matter, or the base64
+   decodings `variants[n_plain..]`) and the locations where it applies (see how SSRF skips
+   the locations in `NO_URL_ANALYSIS`, `inspect/score/context.rs`). Feed the results to
+   `add(class, name, weight)`. Path syntax is read in `found.path_readings` (the IIS 4/5
+   reading among them), for the traversal indicators only.
 4. Tests in the module: `*_score_high` and `*_stay_low` pairs. Run the benchmark and the evaluations.
 
 ## 4. Add a gateway policy layer
@@ -91,16 +95,17 @@ Take `policy/rate_limit.rs` or `policy/protocol.rs` as the template.
 6. Tests: unit tests in the module and one end-to-end test in the feature's file under `tests/e2e/` (block, the status
    code, and detect mode). Add the example config.
 
-[target.md](target.md) proposes a `Signal` / `Verdict` refactor that reduces steps 4 and 5 to
-returning a value.
+This is the shape of [target.md](target.md)'s "pipeline as data" (its steps 4 and 5, both
+done): a layer is a function and a `Layer` variant, and its status travels in its `Signal`.
 
 ## 5. Add a config key
 
-| | Gateway (`crates/gateway/src/config.rs`) | Engine (`crates/engine/src/config/`) |
+| | Gateway (`crates/gateway/src/config/`, the section group's file) | Engine (`crates/engine/src/config/`) |
 |---|---|---|
 | Field | `#[serde(default = "d_name")]` on the section struct | `#[serde(default = "default_name")]` on `GuardConfig` / `AdaptiveConfig` |
 | Per actor? | — | also add it to `ActorOverride` and `EffectiveConfig` / `for_actor` |
-| Validate | `GatewayConfig::validate`, or the module's `compile` | `EffectiveConfig::validate` / `Config::validate` |
+| Validate | `GatewayConfig::validate` (`config/validate/`, the group's file), or the module's `compile` | `EffectiveConfig::validate` / `Config::validate` |
+| Reload | a key that can't change while running goes in `RESTART_ONLY` (`reload/mod.rs`) | a key that shapes learned state is kept at its running value in `Guard::reload` (`guard/mod.rs`) |
 | Document | `docs/gateway/`, `config/gateway.toml.example` | `docs/CONFIG.md`, `config/guard.toml.example` |
 
 Gateway sections use `deny_unknown_fields`. Older binaries therefore reject configs that use a new
