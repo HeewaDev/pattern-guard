@@ -204,19 +204,57 @@ impl Lexicons {
 /// other files). The end is left as the list has it: `.sql.z` is meant to cover
 /// `.sql.zip`. Phrases that start with `/` or `.` (`/.git/`, `.htaccess` also in
 /// `old.htaccess`) match anywhere, as before. Every occurrence is tried, also ones that
-/// overlap a rejected one.
+/// overlap a rejected one. The names of data files that pages fetch themselves
+/// ([`served_data_name`]) count only at the web root or behind a climb.
 fn restricted_in_path(ac: &AhoCorasick, path: &str) -> bool {
     let b = path.as_bytes();
     let glued = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
     let mut from = 0;
     while let Some(m) = ac.find(Input::new(path).range(from..)) {
         let start = m.start();
-        if !b[start].is_ascii_alphanumeric() || start == 0 || !glued(b[start - 1]) {
+        let whole = !b[start].is_ascii_alphanumeric() || start == 0 || !glued(b[start - 1]);
+        if whole && (!served_data_name(&path[start..m.end()]) || at_root_or_climbed(path, start)) {
             return true;
         }
         from = start + 1;
     }
     false
+}
+
+/// Whether `phrase` (of the restricted-files list) names a JSON file that pages fetch
+/// as data: `config.json` and its permutations (`config.prod.json`), which single-page
+/// apps, widgets and SDKs load at run time, and `package.json`, which browser module
+/// loaders and package CDNs read to resolve a package. In a site's own directory these
+/// are served on purpose; what the list guards against is a project root exposed as the
+/// web root, where the server's own `config.json` and `package.json` sit at `/`.
+fn served_data_name(phrase: &str) -> bool {
+    let name = phrase.strip_prefix('/').unwrap_or(phrase);
+    name.ends_with(".json") && (name.starts_with("config") || name == "package.json")
+}
+
+/// Whether the name that starts at `start` (at the phrase, or after the phrase's own
+/// leading `/`) is a whole name at the web root (`/config.json`, also after `//` or
+/// `/./`) or behind a climb (`/static/../config.json`, `\..\`, `/..;/`): where an exposed
+/// project root puts the file, or where a climb looks for it. A drive letter (`/c:\`)
+/// starts a file system path, not a site's directory, so a name after one counts too. A
+/// name glued to more of the same name (`/analytics.config.json`) is another file.
+fn at_root_or_climbed(path: &str, start: usize) -> bool {
+    let start = start + usize::from(path[start..].starts_with('/'));
+    let Some(dir) = path[..start].strip_suffix(['/', '\\']) else {
+        return start == 0;
+    };
+    let mut root = true;
+    for seg in dir.split(['/', '\\']) {
+        // Tomcat and Jetty drop a segment's `;` parameters (`..;`)
+        let seg = seg.split(';').next().unwrap_or(seg);
+        let climb = seg.len() >= 2 && seg.bytes().all(|c| c == b'.');
+        let drive = matches!(seg.as_bytes(), [l, b':'] if l.is_ascii_alphabetic());
+        if climb || drive {
+            return true;
+        }
+        root &= seg.is_empty() || seg == ".";
+    }
+    root
 }
 
 /// `s` after leading whitespace and `/*…*/` comments.
@@ -288,7 +326,6 @@ mod tests {
         for p in [
             "/.git/config",
             "/config.json",
-            "/app/config/config.json",
             "/config.json.bak",
             "/config.json~",
             "/config.json;jsessionid=x",
@@ -298,7 +335,6 @@ mod tests {
             "/blog/wp-config.php.save",
             "/wp-config-sample.php",
             "/package.json",
-            "/static/package.json",
             "/old.htaccess",
             "/proc/12345/environ",
             "/get/sys/class",
@@ -314,6 +350,48 @@ mod tests {
             "/config/playerconfig.json",
             "/scripts/onetagdefaultconfig.json",
             "/static/old_config.php",
+        ] {
+            assert!(!names(&l, "path", p).contains(&"restricted_file"), "{p}");
+        }
+    }
+
+    /// `config.json` and `package.json`, data files that pages fetch, count at the web
+    /// root, behind a climb and after a drive letter, not in a site's own directories; the other names of the
+    /// list count in any directory.
+    #[test]
+    fn served_data_files_count_at_the_root_or_behind_a_climb() {
+        let l = Lexicons::new();
+        for p in [
+            "/config.json",
+            "//config.json",
+            "/./config.json.old",
+            "/config.prod.json",
+            "/package.json;x=1",
+            "\\config.json",
+            "/static/../config.json",
+            "/a/b/../../../package.json",
+            "/x\\..\\config.json",
+            "/x/..;/package.json",
+            "/js/.../config.json",
+            "/C:/inetpub/wwwroot/package.json",
+            "/files/d:\\app\\config.json",
+            // other names of the list stay restricted in any directory
+            "/app/config/config.php",
+            "/app/.env",
+            "/shop/composer.json",
+            "/node/package-lock.json",
+            "/js/credentials.json",
+        ] {
+            assert!(names(&l, "path", p).contains(&"restricted_file"), "{p}");
+        }
+        for p in [
+            "/api/config.json",
+            "/js/widget/config.json",
+            "/cache/app/shop.example/config.json",
+            "/assets/config.prod.json",
+            "/static/components/button/package.json",
+            "/analytics.config.json",
+            "/x/..config.json",
         ] {
             assert!(!names(&l, "path", p).contains(&"restricted_file"), "{p}");
         }
