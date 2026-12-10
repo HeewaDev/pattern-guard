@@ -92,7 +92,7 @@ Rust binary.
 | WAF on our own sets | development lists 87.9 % (traversal 99.9 %, SQLi 95.0 %, SSTI 93.5 %, file inclusion 83.8 %, command injection 76.9 %, XSS 59.5 %), 1 of 17 719 benign blocked; hold-out lists 96.6 % (command injection 99.3 %, XSS 90.2 %, file inclusion 85.8 %, SQLi 77.7 %); OWASP CRS regression tests 67.6 % (76.9 % of the paranoia-level-1 rules). Datasets: `scripts/fetch_eval_data.sh` |
 | Behavioural engine | 0.43 % of legitimate requests stopped, 98.6 % of attack requests detected (93.3 % per attack type) on one simulated hour incl. unseen attacks (`realworld_eval`) |
 | Gateway | proxy, detect/prevent and per-layer detect (`detect_layers`), PoW challenge (real browser verified), CrowdSec, Suricata/Wazuh feeds, metrics, decision log, API inventory, console |
-| Performance | ~28k req/s, p99 ≈ 3.4 ms (4 vCPU shared), measured before the 2026-11 fixes; not re-measured since |
+| Performance | 28.4k–29.2k req/s, p99 3.3–4.0 ms (4 CPUs shared, 2026-12-10) |
 | Real-world proof | one production API in detect mode since 2026-11-29: live findings A-1 to A-7 closed, A-8 open (one would-be delay of an app user, behavioural engine); no wrong WAF decision so far. See [LIVE-FINDINGS.md](LIVE-FINDINGS.md) |
 
 Measured by tools and data we did not write ([BENCHMARKS.md](BENCHMARKS.md)): the open-appsec
@@ -111,7 +111,7 @@ minute (slowhttptest, 2026-12-01).
 | WAF on OWASP CRS PL1 attack tests (930–944) | 76.9 % (83.6 % at `[waf] paranoia = 2`) | ≥ 80 % |
 | WAF benign false blocks (pinned 17.7k benign corpus + real logs) | 0.006 % (corpus) | ≤ 0.01 % |
 | Behaviour ML detection on unseen simulated attacks (avg per type) | 93.3 % | ≥ 95 % |
-| Throughput per 8 vCPU, full inspection | ~28k (4 vCPU shared, before the 2026-11 fixes; not re-measured) | ≥ 100k req/s, p99 ≤ 5 ms |
+| Throughput per 8 vCPU, full inspection | 28.4k–29.2k (4 CPUs shared, 2026-12-10) | ≥ 100k req/s, p99 ≤ 5 ms |
 | Time from `git clone` to protected app | one `docker compose up` (build ~5 min) | ≤ 10 min (Docker) |
 
 ## 4. Milestones (the backlog; the order is the path above)

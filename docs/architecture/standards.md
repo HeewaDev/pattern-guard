@@ -18,7 +18,7 @@ into files of at most 500 lines was done ([layout.md](layout.md)).
 | **Each product area owns its code behind one interface; one way to add a feature** | **Not met.** The gateway crate is about 44 000 lines of code. `crates/gateway/src/policy/` alone is 13 500: bans, BOLA, logins, money-path operations, deception, rate limits, sessions, API-schema checks, near-duplicate detection, verified bots. One feature is spread over config, the proxy pipeline, policy, observability, the admin console and the docs Proposed design: [structure.md](structure.md) | 2, 3.3–3.5 |
 | **Typed data across module boundaries** | **Not met.** A WAF finding's location is a string that other code pattern-matches (`location.starts_with("json")`; [target.md](target.md) step 6) | 3.6 |
 | **Dependencies point one way, and only where needed** | **Partly.** The behavioural engine depends on the WAF crate even when it doesn't use it ([target.md](target.md) step 10). `oa_replay`, an evaluation tool, lives in `tools/redteam` | 3.1, 3.2 |
-| **Speed is a contract:** a time budget per request, and a change that breaks it fails CI | **Not met.** Each change measures its own cost (`crates/waf/benches/`), but nothing enforces a budget. Throughput (about 28 000 requests/s) was last measured before the 2026-11 fixes. Known costs: one lock around the behavioural engine, IP ranges matched one by one ([target.md](target.md) step 12) | 1, 4 |
+| **Speed is a contract:** a time budget per request, and a change that breaks it fails CI | **Not met.** Each change measures its own cost (`crates/waf/benches/`), but nothing enforces a budget. Throughput was re-measured on 2026-12-10 (28 400–29 200 requests/s on 4 CPUs); WAF cost, memory and a profile are not yet. Known costs: one lock around the behavioural engine, IP ranges matched one by one ([target.md](target.md) step 12) | 1, 4 |
 | **Nothing on the request path can crash the process; every failure has a defined behaviour** (let the request through, or block it) | **Partly.** A panic inside a request is caught, answered with 503 and counted (`crates/gateway/src/server/request.rs`); there is no `panic!` outside tests and no `unsafe` in product code. But the gateway's code outside tests has 44 `unwrap` and 32 `expect` (on literals and invariants, [structure.md](structure.md) §6), no lint stops a new one on untrusted input, and no failure is written down as pass or block. The weekly 24-hour fuzz run has not yet finished clean (M1) | 5 |
 | **Detection rules managed as content:** each rule has a stable ID, its own test cases, per-rule metrics, and can be switched off or tuned per rule without a code change | **Partly.** Indicators have names that the decision log records, and `[waf]` exclusions exist (`crates/gateway/src/policy/waf_exclusions.rs`); rules are compiled into the code, with no per-rule metrics or per-rule tests | 6 |
 | **Special cases kept in one place** | **At risk.** Each false-positive fix adds a rule. The shared "random text" measure (`crates/waf/src/noise.rs`), used by every analyser, is the pattern to follow | 3.6, standing rule B |
@@ -78,7 +78,9 @@ Needs: 0, and a quiet machine (no other build running). Done when:
 machine.
 
 - 1.1 Throughput and p99 latency through the gateway (`crates/gateway/examples/loadtest.rs`),
-  three alternated runs, the same settings as the November figure.
+  three alternated runs, the same settings as the November figure. **Done 2026-12-10**
+  (`b9c9032`): 28 400–29 200 req/s on 4 CPUs, p99 3.3–4.0 ms
+  ([performance.md](../gateway/performance.md)).
 - 1.2 WAF cost per request (`inspect_bench`) and per body size (`body_size_bench`).
 - 1.3 Memory per client and per route under load.
 - 1.4 A profile of the request path, naming its three largest costs.

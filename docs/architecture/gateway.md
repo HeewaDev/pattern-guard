@@ -413,8 +413,8 @@ Runtime: tokio multi-threaded, hyper 1 server (HTTP/1.1; HTTP/2 too with `[tls]`
 pooled client (HTTP/1.1; HTTP/2 offered to an `https://` upstream with `upstream_http2`). WAF inspection
 cost ~17–20 µs per typical request when measured in November 2026 (not re-measured as an absolute
 figure since; the IIS 4/5 reading of 2026-12-09 added 0.9 % to a typical GET). The whole gateway was
-measured at ~28 000 requests per second, p99 ≈ 3.4 ms, on 4 vCPUs shared with the client and the
-upstream (`examples/loadtest.rs`), before the 2026-11 fixes; it has not been re-measured since.
+measured at 28 400–29 200 requests per second, p99 3.3–4.0 ms, on 4 CPUs shared with the client and the
+upstream (`examples/loadtest.rs`, 2026-12-10; about 28 000 in November).
 
 ## Observability
 

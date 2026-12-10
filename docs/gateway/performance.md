@@ -2,11 +2,19 @@
 
 ## Performance
 
-`cargo run --release -p pattern-guard-gateway --example loadtest` (`crates/gateway/examples/loadtest.rs`) (4 vCPU shared by load
-generator, gateway and upstream; every request fully inspected and proxied in detect mode):
-**~28 000 req/s, p50 ≈ 2.2 ms, p99 ≈ 3.4 ms**, against ~200 000 req/s for the bare upstream.
-These were measured in November 2026, before the 2026-11 fixes, and have not been
-re-measured since: read them as dated, not as the current build's figures.
+`cargo run --release -p pattern-guard-gateway --example loadtest -- 64 10`
+(`crates/gateway/examples/loadtest.rs`: 64 connections, every request fully inspected and
+proxied in detect mode; load generator, gateway and upstream share the CPUs), at `b9c9032`
+on 2026-12-10, three runs each:
+
+| CPUs | Through the gateway | p50 | p99 | Bare upstream |
+|---|---|---|---|---|
+| 4 (Linux VM on an Apple M1 Max, arm64) | **28 400–29 200 req/s** | 2.2 ms | 3.3–4.0 ms | ~177 000 req/s |
+| 10 (the M1 Max itself, macOS) | 34 500–34 900 req/s | 1.8 ms | 2.4–2.6 ms | ~84 000 req/s |
+
+November 2026, before the 2026-11 fixes, on 4 vCPU of another machine: ~28 000 req/s, p50
+2.2 ms, p99 3.4 ms. The CPUs differ, so read the two as the same order, not as proof that
+nothing changed.
 WAF inspection alone cost ~17 µs for a typical request and 0.35–0.5 ms for an 8 KiB
 value (`cargo bench -p pattern-guard-waf`), measured at the same time. Measured since: the
 IIS 4/5 reading (2026-12-09), against the code before it in alternated runs, adds at most

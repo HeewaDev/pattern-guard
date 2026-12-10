@@ -95,7 +95,7 @@ all 35 evaluation gates pass (`scripts/eval_gates.sh`); other rows carry their o
 | Behavioural engine, 1 h of simulated mixed traffic (seed 7) | 0.43 % of legitimate requests stopped (0.03 % blocked), 98.6 % of attack requests detected. **The live results above show the simulator is too kind:** its traffic is dense and its clients mostly browsers |
 | Red team: an agent that reads pages and solves proof-of-work, against a deliberately vulnerable shop (11 seeds, 2026-11-29) | From one address: banned before any vulnerability in 11 of 11 runs. From 256 rotating addresses: 2.8 of 6 vulnerabilities still found on average |
 | Proof-of-work challenge in real headless Chromium (2026-11-19) | Solved in 142 ms; curl without JavaScript stays blocked |
-| Throughput, full inspection | About 28 000 requests/s, p99 ≈ 3.4 ms (4 vCPU shared with client and upstream), measured before the 2026-11 fixes and not re-measured since |
+| Throughput, full inspection | 28 400–29 200 requests/s, p99 3.3–4.0 ms (4 CPUs shared with client and upstream, 2026-12-10; about 28 000 in November) |
 | Cost of inspection (`inspect_bench`, `body_size_bench`, 2026-12-09) | The IIS decoder adds at most 1.3 % in any case (a typical GET 0.9 %). The worst body (random text in one JSON string) costs about 31 ms per 64 KiB, so about 62 ms at the 128 KiB default |
 
 The evaluation data is fetched at pinned commits by `scripts/fetch_eval_data.sh`, and
@@ -194,8 +194,7 @@ What is not done yet:
 - **False positives:** 0.142 % of the open-appsec legitimate hold-out half (our replay,
   2026-12-10; halved that day from 0.295 %). 1.0 needs 0.1 % or less.
 - **Not re-run:** the open-appsec set through the running gateway since 2026-12-05
-  (`scripts/bench_openappsec.sh`), go-ftw since 2026-12-02, throughput since before the
-  2026-11 fixes.
+  (`scripts/bench_openappsec.sh`). go-ftw and throughput were re-run on 2026-12-10.
 - **Fuzzing:** the nightly runs pass, but the weekly 24-hour run has not yet finished
   without a crash (it failed on 2026-11-28 and 2026-12-05 from a fault in its harness,
   fixed 2026-12-08), so milestone M1's "24 h without crashes" is not met.

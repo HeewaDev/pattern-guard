@@ -317,10 +317,10 @@ Failing open trades protection for availability while the gateway is down: alert
 
 ## 6. Sizing
 
-- One instance did about 28 000 fully inspected req/s on 4 vCPU that it shared with the
-  load generator and the upstream (`crates/gateway/examples/loadtest.rs`), measured in
-  November 2026 before the 2026-11 fixes and not re-measured since. Measure on your own
-  hardware and traffic mix.
+- One instance did 28 400–29 200 fully inspected req/s on 4 CPUs that it shared with the
+  load generator and the upstream (`crates/gateway/examples/loadtest.rs`, 2026-12-10;
+  [gateway/performance.md](gateway/performance.md)). Measure on your own hardware and
+  traffic mix.
 - Memory is bounded by the LRU caps (`max_actors`, `adaptive.max_routes`,
   `max_fingerprints`, `max_subnets`), plus request buffers up to `max_body_bytes` per
   in-flight request.
