@@ -22,6 +22,9 @@
 
 use crate::decode::base64_variants;
 
+mod events;
+pub(crate) use events::sets_event_handler;
+
 /// What a value's markup holds.
 #[derive(Default)]
 pub(crate) struct Markup<'a> {

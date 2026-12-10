@@ -8,16 +8,8 @@ use regex::Regex;
 use super::Sql;
 use super::tokenize::Tok;
 use super::words::LOGIC;
+use crate::noise::{random_text, symbol};
 
-/// Characters per window in which random text is told from text with a structure.
-const WINDOW: usize = 64;
-/// Different symbols a window of random text holds at least: printable noise has about
-/// 16 in 64 characters (13 with a quote every few, 11 or 12 in tokens drawn mostly from
-/// letters), a binary body many more. JSON (`{":,[]}`), a URL (`:/?=&%.#`), prose and
-/// SQL injections use fewer than 9.
-const SYMBOLS: usize = 9;
-/// Shortest value read as random text: two windows.
-const MIN_LEN: usize = 2 * WINDOW;
 /// A string a quote closes that is shorter than this (an email address has at most 254
 /// characters) and holds fewer than [`VALUE_SYMBOLS`] different symbols (`.` `-` `+` `@`
 /// and one more) is a value an injection can follow (`admin'#`,
@@ -38,36 +30,6 @@ pub(crate) const PUNCTUATION_ONLY: &[&str] = &[
     "versioned_comment",
     "quote_tautology",
 ];
-
-/// Whether `v` is random text: at least [`MIN_LEN`] bytes, two in three of its windows
-/// of [`WINDOW`] characters holding [`SYMBOLS`] different symbols or more (characters
-/// that are no letter, digit, white space or `_`).
-pub(super) fn random_text(v: &str) -> bool {
-    if v.len() < MIN_LEN {
-        return false;
-    }
-    let (mut windows, mut noisy) = (0usize, 0usize);
-    let mut seen: Vec<char> = Vec::with_capacity(SYMBOLS);
-    let mut n = 0;
-    for c in v.chars() {
-        if symbol(c) && seen.len() < SYMBOLS && !seen.contains(&c) {
-            seen.push(c);
-        }
-        n += 1;
-        if n == WINDOW {
-            windows += 1;
-            noisy += usize::from(seen.len() >= SYMBOLS);
-            seen.clear();
-            n = 0;
-        }
-    }
-    windows >= 2 && noisy * 3 >= windows * 2
-}
-
-/// A character that is no letter, digit, white space or `_`.
-fn symbol(c: char) -> bool {
-    !(c.is_alphanumeric() || c.is_whitespace() || c == '_')
-}
 
 /// Whether the string a quote closes, `s`, is a value an injection can follow: short,
 /// with few different symbols (`admin`, `user@example.com`, `42`).
@@ -193,13 +155,15 @@ impl Sql {
 }
 
 /// `quote_tautology` (`indicators/sql.rs`) with `or` or `and` as a word, without its `||`
-/// and `&&` forms.
+/// and `&&` forms, and with an operand after the word: a name, a number or a quoted
+/// string (`' or x=`, `' or ''='`). `"or<` and `"or"=` (random text's quote, `or` and an
+/// operator) compare nothing: `or` then an operator is no SQL.
 pub(super) fn logic_tautology() -> Regex {
     Regex::new(concat!(
         r#"['"]\s*\)*\s*(?:or|and)\b\s*\(*\s*"#,
-        r#"(?:['"]?\w*['"]?\s*\)*\s*(?:=|<>|!=|<|>|\blike\b|\bis\s+(?:not\s+)?(?:null|true|false)\b)"#,
+        r#"(?:(?:['"]?\w+['"]?|'\w*'|"\w*")\s*\)*\s*(?:=|<>|!=|<|>|\blike\b|\bis\s+(?:not\s+)?(?:null|true|false)\b)"#,
         r#"|(?:'[\w\s]*'|"[\w\s]*"|\d+)\s*\)*\s*(?:\|\||[-*^&|+/%])\s*[-+~!]*\s*[\w'"(@]"#,
-        r#"|['"]?\w*['"]?\s*\)*\s*(?:\|\||[-*^&|+/%])\s*$)"#,
+        r#"|(?:['"]?\w+['"]?|'\w*'|"\w*")\s*\)*\s*(?:\|\||[-*^&|+/%])\s*$)"#,
     ))
     .expect("logic tautology pattern compiles")
 }

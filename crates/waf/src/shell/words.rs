@@ -141,6 +141,11 @@ pub(super) const PROBES: &[&str] = &[
     "netstat", "printenv", "lsof", "arp",
 ];
 
+/// Short commands an injection runs with arguments to read a file, list processes or
+/// reach a host, besides the probes and the dangerous ones: in random text, which spells
+/// other short names (`ss`, `ar`, `w`) between separators by chance, they count too.
+pub(super) const READERS: &[&str] = &["cat", "tac", "od", "nl", "ps", "dig"];
+
 /// Commands that run the command after them (with their own flags first).
 pub(super) const WRAPPERS: &[&str] = &[
     "time", "watch", "nice", "nohup", "timeout", "sudo", "doas", "xargs", "stdbuf", "ionice",

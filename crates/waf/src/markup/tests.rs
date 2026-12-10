@@ -185,3 +185,27 @@ fn breakouts_stand_in_text() {
         assert_eq!(read_both(v), (false, false), "{v}");
     }
 }
+
+/// An event handler a browser runs, rare ones included; not a made-up `on…` name
+/// (random text spells `<x/onabc=`), nor one glued to a word before it.
+#[test]
+fn event_handlers_are_the_ones_browsers_run() {
+    for v in [
+        "<img src=x onerror=alert(1)>",
+        "<div onpointerrawupdate=alert(1)>",
+        "<p popover onbeforetoggle = alert(1)>",
+        "\"/onanimationend=alert(1)",
+        "<svg><set onbegin=alert(1)>",
+    ] {
+        assert!(sets_event_handler(v), "{v}");
+    }
+    for v in [
+        "<x/onabc=1",
+        "<b ondrw=1>",
+        "buttonclick=1",
+        "xonerror=1",
+        "onerror",
+    ] {
+        assert!(!sets_event_handler(v), "{v}");
+    }
+}

@@ -17,6 +17,7 @@ use variants::Variants;
 mod analysers;
 mod context;
 mod matches;
+mod noise;
 mod variants;
 
 impl Inspector {

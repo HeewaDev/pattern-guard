@@ -22,6 +22,7 @@ mod lexicon;
 mod lookup;
 mod markup;
 mod multipart;
+mod noise;
 mod scanner;
 mod shell;
 mod sql;

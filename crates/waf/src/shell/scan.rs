@@ -1,10 +1,10 @@
 //! Scoring a value: the commands a shell would run in it, where each stands, and which
 //! of them a shell would run to an attacker's end.
 
-use super::Shell;
 use super::chars::file_chars;
 use super::command::Command;
 use super::words::{PROBES, WINDOWS, WINDOWS_LONG};
+use super::{Shell, command_line};
 
 /// Where a shell may start or end a command. `;`, `|`, `&` and a line break always
 /// separate commands; parentheses and braces only where the shell grammar makes them
@@ -35,6 +35,8 @@ struct Found {
     /// (`| id`, `127.0.0.1;pwd`, `127.0.0.1\nid`), or it is the whole of a substitution
     /// glued to that word (`127.0.0.1`pwd``)
     appended: bool,
+    /// it has arguments and its segment is a command line (`super::command_line`)
+    line: bool,
 }
 
 /// How a value starts, for a command line appended to it (see [`Found::appended`]).
@@ -301,6 +303,7 @@ impl Shell {
             let closed = before == Some(b'(') && after == Some(b')') && ends;
             if let Some(c) = command {
                 found.push(Found {
+                    line: c.has_args && command_line(segment),
                     c,
                     at_value_start: first,
                     segment: index,
@@ -324,6 +327,7 @@ impl Shell {
                 closed: false,
                 long_flag: false,
                 appended: whole && last,
+                line: false,
             }));
             if !first {
                 gap &= segment.trim().is_empty();
@@ -336,6 +340,12 @@ impl Shell {
                 Some(n) => rest = n,
                 None => break,
             }
+        }
+        // random text spells short names between separators (`(ss)`, `;w>j|`, `&ar;`):
+        // there only a command an injection runs counts (`Shell::runs_in_noise`)
+        let random = !found.is_empty() && crate::noise::random_text(value);
+        if random {
+            found.retain(|f| self.runs_in_noise(&f.c, f.closed));
         }
         // Which commands a shell would run to an attacker's end. A bare command whose
         // output is piped into something that is not a command (`brand|cat|facet`,
@@ -357,7 +367,11 @@ impl Shell {
                 && !f.c.wrapped
                 && !f.c.system_path
         };
-        let solid = |f: &Found| !short(f) || f.at_value_start || f.leading || f.last || f.closed;
+        // In random text every neighbour is noise: there a short command with arguments
+        // counts in a segment that is a command line (`…;sh -c id;…`).
+        let solid = |f: &Found| {
+            !short(f) || f.at_value_start || f.leading || f.last || f.closed || (random && f.line)
+        };
         // per segment: 1 = it starts with a command, 2 = one that counts on its own
         let mut mains = vec![0u8; index + 1];
         for f in found.iter().filter(|f| f.main) {

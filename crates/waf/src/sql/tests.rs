@@ -185,7 +185,7 @@ fn quotes_dashes_and_arrows_in_prose_stay_low() {
 /// injections hold few. A quote in random text breaks out only into SQL that carries SQL.
 #[test]
 fn random_text_is_told_from_text_with_a_structure() {
-    use super::noise::random_text;
+    use crate::noise::random_text;
     let noise = "k3;w&q9|ab x7;df@z|nl{;pr 5&ul|q~^*t]e=!h%c<.v>`(y)-o,[+#s/?$:i}\
                  z8!q%^m@[k3&;f~a|b`7{c}d<1>e(2)f-g+h=i/j?k,l.m#n$o:p*q[r]s^t_u";
     assert!(random_text(&noise.repeat(3)), "{noise}");
