@@ -208,10 +208,17 @@ impl Inspector {
         {
             add(PathTraversal, "encoded_traversal", 3.0);
         }
-        if decoded.contains("/*!") {
-            add(SqlInjection, "versioned_comment", 4.0);
-        } else if decoded.contains("/*") && decoded.contains("*/") {
-            add(SqlInjection, "inline_comment", 2.0);
+        // (random text spells `/*` and `*/` by chance: there a comment counts only
+        // beside a quote that breaks out into SQL, as in `matches.rs`)
+        let versioned = decoded.contains("/*!");
+        if (versioned || (decoded.contains("/*") && decoded.contains("*/")))
+            && !self.sql.random_quotes(decoded)
+        {
+            if versioned {
+                add(SqlInjection, "versioned_comment", 4.0);
+            } else {
+                add(SqlInjection, "inline_comment", 2.0);
+            }
         }
     }
 }

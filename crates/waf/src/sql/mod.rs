@@ -21,10 +21,13 @@ use regex::Regex;
 use crate::markup;
 
 mod breakout;
+mod noise;
 #[cfg(test)]
 mod tests;
 mod tokenize;
 mod words;
+
+pub(crate) use noise::PUNCTUATION_ONLY;
 
 use breakout::{Quote, breaks_out, comments_as_spaces, numeric_breakout, prose};
 use tokenize::Tok;
@@ -39,6 +42,7 @@ pub(crate) struct Sql {
     column_breakout: Regex,
     logic_breakout: Regex,
     glued_logic: Regex,
+    logic_tautology: Regex,
 }
 
 impl Sql {
@@ -76,6 +80,7 @@ impl Sql {
             // space (`the 'or' operator`)
             glued_logic: Regex::new(r#"(?:^|[^\s'"])['"](?:or|and|xor)['"][^\s'"]+$"#)
                 .expect("glued logic pattern compiles"),
+            logic_tautology: noise::logic_tautology(),
         }
     }
 
@@ -113,36 +118,7 @@ impl Sql {
         }
 
         // a quote breaks out of a string context into SQL
-        // (backticks are Markdown inline code far more often than MySQL identifiers)
-        let mut string_breakout = false;
-        let mut quoted = false;
-        for q in ['\'', '"'] {
-            if let Some(i) = value.find(q) {
-                quoted = true;
-                let after = &value[i + q.len_utf8()..];
-                let t = self.tokenize(after);
-                let mut quote = Quote {
-                    glued: after.starts_with(|c: char| !c.is_whitespace()),
-                    first: value[..i].trim().is_empty(),
-                    opens_value: false,
-                };
-                let mut broke = breaks_out(&t, quote);
-                if broke && value.contains('<') {
-                    quote.opens_value = markup::read(value).value_quotes.contains(&i);
-                    broke = breaks_out(&t, quote);
-                }
-                if broke {
-                    string_breakout = true;
-                    break;
-                }
-            }
-        }
-        let glued = || {
-            quoted
-                && (value.contains("or") || value.contains("and"))
-                && self.glued_logic.is_match(value)
-        };
-        if string_breakout || glued() {
+        if self.string_breakout(value) {
             push("sql_string_breakout", 7.0);
         }
         // a value starting with an operator or `)` continues a numeric context:
@@ -159,6 +135,40 @@ impl Sql {
             push("sql_numeric_breakout", 7.0);
         }
         out
+    }
+
+    /// Whether the first quote of a kind breaks out of the string it closes into SQL
+    /// (backticks are Markdown inline code far more often than MySQL identifiers), or a
+    /// string is closed, `or` follows and the query's own closing quote ends the string
+    /// after it (`a'or'a`). In random text the breakout must carry SQL
+    /// ([`Sql::breakout_in_text`]).
+    fn string_breakout(&self, value: &str) -> bool {
+        let mut quoted = false;
+        let mut random = None;
+        for q in ['\'', '"'] {
+            let Some(i) = value.find(q) else {
+                continue;
+            };
+            quoted = true;
+            let after = &value[i + q.len_utf8()..];
+            let t = self.tokenize(after);
+            let mut quote = Quote {
+                glued: after.starts_with(|c: char| !c.is_whitespace()),
+                first: value[..i].trim().is_empty(),
+                opens_value: false,
+            };
+            let mut broke = breaks_out(&t, quote);
+            if broke && value.contains('<') {
+                quote.opens_value = markup::read(value).value_quotes.contains(&i);
+                broke = breaks_out(&t, quote);
+            }
+            if broke && self.breakout_in_text(i, after, &t, &mut random, value) {
+                return true;
+            }
+        }
+        quoted
+            && (value.contains("or") || value.contains("and"))
+            && self.glued_logic.is_match(value)
     }
 
     /// A value is a SQL expression when every token is SQL, it contains a function

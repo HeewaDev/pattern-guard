@@ -180,3 +180,39 @@ fn quotes_dashes_and_arrows_in_prose_stay_low() {
         );
     }
 }
+
+/// Random text holds many different symbols in every stretch; JSON, URLs, code, prose and
+/// injections hold few. A quote in random text breaks out only into SQL that carries SQL.
+#[test]
+fn random_text_is_told_from_text_with_a_structure() {
+    use super::noise::random_text;
+    let noise = "k3;w&q9|ab x7;df@z|nl{;pr 5&ul|q~^*t]e=!h%c<.v>`(y)-o,[+#s/?$:i}\
+                 z8!q%^m@[k3&;f~a|b`7{c}d<1>e(2)f-g+h=i/j?k,l.m#n$o:p*q[r]s^t_u";
+    assert!(random_text(&noise.repeat(3)), "{noise}");
+    for v in [
+        "{\"user\":{\"id\":42,\"name\":\"ann\",\"tags\":[\"a\",\"b\"],\"ok\":true},\"page\":3}",
+        "https://www.example.com/shop/item?id=42&color=red&size=m#reviews",
+        "the quick brown fox, it's said, jumps over the lazy dog -- twice (or more).",
+        "1' and (select 2*(if((select * from (select concat(0x71,(select (elt(1=1,1))),",
+    ] {
+        assert!(!random_text(&v.repeat(3)), "{v}");
+    }
+    let s = Sql::new();
+    let head = "3;0;1;0;4210764;qxe+m0dzj5wthbslo3nyv8kr2ta1cgu7pe9fix4w6h0=;12,4,0,0,7,51;";
+    let noise = noise.replace(['\'', '"'], "").repeat(3);
+    for (tail, breakout) in [
+        // a comment, an operator into random text, a bracket: punctuation
+        ("~k-r\"#(c\"h%}/&#+5]c-#", false),
+        ("_qa-m) s3yh\"^:3\"a\"ze=zc+#=(kh", false),
+        ("w!p:r?z*)v'*y[ypwn#btg>']fv=n", false),
+        // SQL in random text
+        ("~k-r\" or 1=1--", true),
+        ("~k-r\"||1=1#", true),
+        ("~k-r'/**/union/**/select null--", true),
+        ("~k-r'|email-- ", true),
+    ] {
+        let v = format!("{head}{tail}{noise}");
+        let found = s.scan(&v).iter().any(|(n, _)| *n == "sql_string_breakout");
+        assert_eq!(found, breakout, "{tail}: {:?}", s.scan(&v));
+    }
+}

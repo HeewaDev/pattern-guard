@@ -16,6 +16,7 @@ use crate::inspect::limits::SET_BUDGET;
 use crate::inspect::scan::Scan;
 use crate::java_serial::{Streams, Verdict};
 use crate::markup;
+use crate::sql::PUNCTUATION_ONLY;
 
 impl Inspector {
     /// Indexes of the indicators matching `v`. The combined `RegexSet` is fastest on
@@ -55,6 +56,9 @@ impl Inspector {
         let (variants, n_basic) = (&found.variants, found.n_basic);
         let per_regex = scan.set_time.get() >= SET_BUDGET || variants.iter().any(|v| diverse(v));
         let started = (!per_regex).then(Instant::now);
+        // random text whose quotes break out into no SQL (`Sql::random_quotes`), read
+        // once a punctuation-only SQL indicator matched
+        let mut random_quotes = None;
         for (vi, v) in variants.iter().enumerate() {
             // identical variants (no comments, no lookups: the usual case) are scanned once
             if variants[..vi].contains(v) {
@@ -124,6 +128,17 @@ impl Inspector {
                 // `query q($where: Filter) { items(where: $where) }`: a GraphQL variable
                 // that happens to be called `where`, not Mongo's `$where` key
                 if name == "mongo_where" && graphql_where_variables(v) {
+                    continue;
+                }
+                // `"#`, `"/*`, `"@>"`, `"||x=` in a bot manager's sensor string or a binary
+                // body: random text spells a quote before a comment or an operator by
+                // chance. There they count only when a quote breaks out into SQL that
+                // carries SQL (`"||1=1--`, `' or x=`, `'/**/union/**/select`).
+                if class == SqlInjection
+                    && PUNCTUATION_ONLY.contains(&name)
+                    && (name != "quote_tautology" || !self.sql.quote_logic_word(v))
+                    && *random_quotes.get_or_insert_with(|| self.sql.random_quotes(&found.decoded))
+                {
                     continue;
                 }
                 // A Java serialized object (`rO0AB…`) is scored by the classes it names:
