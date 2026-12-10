@@ -124,7 +124,7 @@ impl Inspector {
                 }
             }
         }
-        if let Some(f) = self.session_fixation(&names, req.headers) {
+        if let Some(f) = self.session_fixation(path, &names, req.headers) {
             out.findings.push(f);
         }
         if scan.too_deep.get() {
