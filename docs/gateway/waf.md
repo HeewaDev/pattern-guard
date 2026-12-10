@@ -11,13 +11,15 @@
   (`coalesce(`), any call of a CRS high-risk PHP function, an `onxyz=` handler outside a
   tag, a DOM property on its own (`window.location`), `<style>@import`, Node.js code
   (`function() {`, `module.exports=`) and endless loops (`while(true);`). On the CRS
-  regression tests (rules at paranoia level 1) 80.2 % of attacks are blocked at 2, 72.8 %
-  at 1; the cost is code pasted into text fields: 11 of 1 730 code lines from
-  documentation are blocked (shell prompts like `> mkdir hello`, inline code in prose),
-  1 at level 1, and no name, English word or user agent at either. **On recorded traffic
-  of 185 real sites, level 2 blocks 41 % of legitimate requests** (level 1: 3.2 %;
-  [BENCHMARKS.md](../BENCHMARKS.md)): JSON-like values in cookies set by analytics, consent
-  and bot-management scripts read as shell brace expansion. Don't enforce level 2 on a
+  regression tests (rules at paranoia level 1) 83.6 % of attacks are blocked at 2, 76.9 %
+  at 1 (2026-12-09); the cost is code pasted into text fields: 0.3 % of 1 730 code lines
+  from documentation are blocked at 2 (shell prompts like `> mkdir hello`, inline code in
+  prose), 1 at level 1, and no name, English word or user agent at either. **On recorded
+  traffic of 185 real sites, level 2 blocked 41 % of legitimate requests** when measured
+  through the gateway on 2026-12-02 (level 1 then: 3.17 %; level 1 is at 0.295 % of the
+  hold-out half since 2026-12-09, level 2 not re-measured; [BENCHMARKS.md](../BENCHMARKS.md)):
+  JSON-like values in cookies set by analytics, consent and bot-management scripts read as
+  shell brace expansion. Don't enforce level 2 on a
   site with third-party scripts; try it with `detection_paranoia` first, and expect many
   notes. Levels 3 and 4 are reserved and act as 2 for now.
 * `detection_paranoia` (unset by default): a higher level to try on real traffic before
@@ -67,7 +69,7 @@
     inspect is refused each time, not banned.
   * If an API takes larger JSON or form bodies, raise `inspect_body_bytes` (CPU grows with
     it, linearly: about 31 ms per 64 KiB of random text in one JSON string, so 62 ms at the
-    default, and 4.5 ms per 64 KiB of prose; `body_size_bench`) or exempt the route with a
+    default, and 4.5 ms per 64 KiB of prose; `body_size_bench`, 2026-12-09) or exempt the route with a
     `skip_waf` rule. `exclude_params` can scope a long value (the finding is at its
     location) but not a long body: the uninspected rest may hold any parameter.
   * `false` restores the old behaviour. Both keys apply on reload.
