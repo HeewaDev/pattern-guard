@@ -16,8 +16,8 @@
   from documentation are blocked at 2 (shell prompts like `> mkdir hello`, inline code in
   prose), 1 at level 1, and no name, English word or user agent at either. **On recorded
   traffic of 185 real sites, level 2 blocked 41 % of legitimate requests** when measured
-  through the gateway on 2026-12-02 (level 1 then: 3.17 %; level 1 is at 0.295 % of the
-  hold-out half since 2026-12-09, level 2 not re-measured; [BENCHMARKS.md](../BENCHMARKS.md)):
+  through the gateway on 2026-12-02 (level 1 then: 3.17 %; level 1 is at 0.142 % of the
+  hold-out half since 2026-12-10, level 2 not re-measured; [benchmarks/openappsec.md](../benchmarks/openappsec.md)):
   JSON-like values in cookies set by analytics, consent and bot-management scripts read as
   shell brace expansion. Don't enforce level 2 on a
   site with third-party scripts; try it with `detection_paranoia` first, and expect many

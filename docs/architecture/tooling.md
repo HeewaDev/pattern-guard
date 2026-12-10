@@ -74,7 +74,7 @@ split into a development half and a hold-out half: the legitimate set by site (`
 attack set request by request (`split_attacks.py`, since 2026-12-09), each by the first byte of
 a SHA-256. `oa_replay` (`tools/redteam/src/bin/oa_replay/`) replays the requests through the
 gateway's WAF path offline, in seconds; `--diff` compares two runs. Results:
-[BENCHMARKS.md](../BENCHMARKS.md).
+[benchmarks/openappsec.md](../benchmarks/openappsec.md).
 
 ## Red team (`tools/redteam`, unpublished crate `pattern-guard-redteam`)
 

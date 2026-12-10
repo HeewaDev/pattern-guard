@@ -212,7 +212,7 @@ fn _assert_send_sync() {
 }
 
 /// Below this open-file limit the gateway warns at start: a container without
-/// `ulimits: nofile` gets 1 024, which a slow-read attack exhausts (docs/BENCHMARKS.md).
+/// `ulimits: nofile` gets 1 024, which a slow-read attack exhausts (docs/benchmarks/slowhttp.md).
 const LOW_OPEN_FILES: u64 = 4096;
 
 /// The process's soft limit on open files, where the system says it (Linux:

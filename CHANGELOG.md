@@ -192,14 +192,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The hold-out half fell less than the development half (28 % against 41 %): part of what
   was fixed is particular to the development half's sites
-  ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#after-the-path-traversal-work-of-2026-12-09)).
+  ([docs/benchmarks](docs/benchmarks/openappsec.md#after-the-path-traversal-work-of-2026-12-09)).
 - **JavaScript calls through `.call`, `.apply` and `.bind` count as calls** (WAF). Four XSS
   indicators (`js_string_breakout`, `js_exec_call`, `js_statement_breakout`,
   `js_call_value`) let `alert.call(null, 1)`, `confirm.apply(null, [1])` or
   `prompt.bind(null)(1)` through, though JavaScript runs them as `alert(1)`. Found by
   GoTestWAF, whose six API misses were all of this shape: 70.57 → 96.60 of 100 (grade C- →
   A), application attacks 82.3 % → 86.4 %, API 6 → 12 of 12, legitimate requests 141 of 141
-  passed before and after ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#gotestwaf-wallarm-mit-2026-12-10)).
+  passed before and after ([docs/benchmarks](docs/benchmarks/gotestwaf.md#gotestwaf-wallarm-mit-2026-12-10)).
   The fix was written from those misses, so the sets it came from are development data now.
   Nothing moved on our own data: both development halves of the open-appsec set 0 newly
   blocked and 0 no longer blocked, the 35 gates at the same values, the hold-out lists at
@@ -283,7 +283,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the hold-out half of its legitimate set 0.424 % of requests are blocked (0.437 % before);
   the hold-out attack lists 9 826 of 10 173 (9 809 before). These figures, by `oa_replay`
   and `eval_gates.sh`, include the Java and markup changes below
-  ([benchmarks](docs/BENCHMARKS.md#after-the-path-traversal-work-of-2026-12-09)).
+  ([benchmarks](docs/benchmarks/openappsec.md#after-the-path-traversal-work-of-2026-12-09)).
   - A path is read as a file API reads it: `\` as `/`, a run of separators as one
     (`/./etc/./passwd`, `\etc\passwd`, `/etc//passwd`).
   - Tomcat's `..;/` is a climb, also disguised; a climb that a filter stripping `../` once
@@ -326,7 +326,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (WAF). On the open-appsec attack set, which none of this work was tuned on, 85.50 % of
   the 73 924 attacks are blocked at paranoia 1 (83.37 % before); on the hold-out half of its
   legitimate set 0.437 % of requests are blocked (0.442 % before), both by `oa_replay`
-  ([benchmarks](docs/BENCHMARKS.md#after-the-waf-work-of-2026-12-09)).
+  ([benchmarks](docs/benchmarks/openappsec.md#after-the-waf-work-of-2026-12-09)).
   - File inclusion: a traversal's depth counts through doubled separators and `./` steps
     (`/..//..//`, `/./.././../`); a lone overlong lead byte before a dot or slash
     (`..%c0%2f`) is read as a lenient decoder reads it; every PHP stream wrapper an include
@@ -355,7 +355,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Far fewer false positives on recorded browsing** (WAF): on the hold-out half of the
   open-appsec legitimate set, 0.475 % of requests are blocked at paranoia 1 (2.67 % before),
   with the attack set, GoTestWAF and the hold-out attack lists unchanged or slightly up
-  ([benchmarks](docs/BENCHMARKS.md#after-the-false-positive-work-of-2026-12-04)). Shell
+  ([benchmarks](docs/benchmarks/openappsec.md#after-the-false-positive-work-of-2026-12-04)). Shell
   commands are read by a shell's grammar; SQL breakouts must go on as SQL; session fixation
   is flagged on navigations only; `javascript:void(0)`, a GraphQL `$where` variable, JSON-LD
   around a URL and a file name ending in a restricted one no longer count.

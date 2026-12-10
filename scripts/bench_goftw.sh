@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # OWASP CRS regression tests through the official runner, go-ftw, against the running
 # gateway (prevent mode, WAF at its defaults, every per-client layer off). Reproduces the
-# go-ftw section of docs/BENCHMARKS.md end to end and prints its numbers.
+# results in docs/benchmarks/goftw.md end to end and prints its numbers.
 #
 #   scripts/bench_goftw.sh
 #
