@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # open-appsec WAF Comparison Project (WCP) against the running gateway: its ~1 million
 # recorded legitimate requests (false positives) and its 73 924 malicious ones (attacks
-# blocked), sent and judged by the project's own code. Reproduces the open-appsec section
-# of docs/BENCHMARKS.md end to end and prints its numbers.
+# blocked), sent and judged by the project's own code. Reproduces the results
+# in docs/benchmarks/openappsec.md end to end and prints its numbers.
 #
 #   scripts/bench_openappsec.sh                     both data sets, [waf] paranoia 1 and 2
 #   PARANOIA=1 SETS=Malicious scripts/bench_openappsec.sh
@@ -72,7 +72,9 @@ fetch() { # URL SHA256 OUT
         curl -fSL --retry 3 -A "eval-client/1.0" -o "$3.part" "$1"
         mv "$3.part" "$3"
     fi
-    echo "$2  $3" | sha256sum --quiet -c
+    local sum
+    if command -v sha256sum >/dev/null; then sum=$(sha256sum "$3"); else sum=$(shasum -a 256 "$3"); fi
+    [[ "${sum%% *}" == "$2" ]] || { echo "$3: sha256 mismatch" >&2; exit 1; }
 }
 for set in $SETS; do
     zip="$DATA/sources/openappsec/zips/${set,,}.zip"
@@ -84,7 +86,17 @@ for set in $SETS; do
         touch "$OA/datasets/$set/.complete"
     fi
 done
-podman image exists "$WCP_IMAGE" || podman pull -q "$WCP_IMAGE" >/dev/null
+# The image is built for x86-64 only. On macOS podman runs containers in a Linux VM, whose
+# own loopback is not the Mac's: there the container reaches the gateway through
+# host.containers.internal instead of the host network, and volumes are not relabelled.
+# On an Apple-silicon Mac the image runs under emulation and crashes loading DuckDB
+# (2026-12-10): run this script on Linux x86-64.
+if [[ "$(uname -s)" == Darwin ]]; then
+    NET=(--security-opt label=disable) GW_HOST=host.containers.internal Z='' z=''
+else
+    NET=(--network host) GW_HOST=127.0.0.1 Z=':Z' z=',z'
+fi
+podman image exists "$WCP_IMAGE" || podman pull -q --platform linux/amd64 "$WCP_IMAGE" >/dev/null
 
 # --- build ----------------------------------------------------------------------------------
 cargo build -q --release -p pattern-guard-gateway
@@ -113,9 +125,9 @@ run_one() { # PARANOIA SET
     rm -rf "$run"
     mkdir -p "$run/results/datasets/Legitimate" "$run/results/datasets/Malicious"
     cp "$HERE/gateway.toml" "$HERE/engine.toml" "$run/"
-    sed -i -e "s/^paranoia = 1\$/paranoia = $pl/" -e "s/127.0.0.1:28080/127.0.0.1:$PORT/" \
+    sed -e "s/^paranoia = 1\$/paranoia = $pl/" -e "s/127.0.0.1:28080/127.0.0.1:$PORT/" \
         -e "s/127.0.0.1:28081/127.0.0.1:$UP_PORT/" -e "s/127.0.0.1:28082/127.0.0.1:$ADMIN_PORT/" \
-        "$run/gateway.toml"
+        "$HERE/gateway.toml" >"$run/gateway.toml"
     grep -q "^paranoia = $pl\$" "$run/gateway.toml"
     python3 -I "$ROOT/tools/eval/gotestwaf/upstream.py" "$UP_PORT" >"$run/upstream.log" 2>&1 &
     local up=$!
@@ -127,14 +139,17 @@ run_one() { # PARANOIA SET
         sleep 0.1
     done
     kill -0 "$gw" || { cat "$run/gateway.log" >&2; exit 1; }
+    kill -0 "$up" || { cat "$run/upstream.log" >&2; exit 1; }
+    code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")
+    [[ "$code" == 200 ]] || { echo "GET / through the gateway answers $code, not 200" >&2; exit 1; }
     echo "== [waf] paranoia = $pl, $set: running the WCP image ($WORKERS workers${FAST:+, --fast}) …"
     local start=$SECONDS
-    podman run --rm --name "$CONTAINER" --network host --userns=keep-id \
-        -v "$run/results:/app/results:Z" \
-        -v "$data:/app/results/datasets/$set:ro,z" \
-        -v "$HERE/wcp_driver.py:/opt/wcp/wcp_driver.py:ro,z" \
+    podman run --rm --name "$CONTAINER" "${NET[@]}" --userns=keep-id --platform linux/amd64 \
+        -v "$run/results:/app/results$Z" \
+        -v "$data:/app/results/datasets/$set:ro$z" \
+        -v "$HERE/wcp_driver.py:/opt/wcp/wcp_driver.py:ro$z" \
         --entrypoint python "$WCP_IMAGE" /opt/wcp/wcp_driver.py \
-        "pattern-guard paranoia $pl" "http://127.0.0.1:$PORT" "$WORKERS" ${FAST:+--fast} \
+        "pattern-guard paranoia $pl" "http://$GW_HOST:$PORT" "$WORKERS" ${FAST:+--fast} \
         >"$run/wcp.log" 2>&1 || { tail -n 20 "$run/wcp.log"; exit 1; }
     echo "   $((SECONDS - start)) s"
     local code
