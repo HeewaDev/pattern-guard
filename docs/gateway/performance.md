@@ -5,8 +5,14 @@
 `cargo run --release -p pattern-guard-gateway --example loadtest` (`crates/gateway/examples/loadtest.rs`) (4 vCPU shared by load
 generator, gateway and upstream; every request fully inspected and proxied in detect mode):
 **~28 000 req/s, p50 ≈ 2.2 ms, p99 ≈ 3.4 ms**, against ~200 000 req/s for the bare upstream.
-WAF inspection alone costs ~17 µs for a typical request and 0.35–0.5 ms for an 8 KiB
-value (`cargo bench -p pattern-guard-waf`).
+These were measured in November 2026, before the 2026-11 fixes, and have not been
+re-measured since: read them as dated, not as the current build's figures.
+WAF inspection alone cost ~17 µs for a typical request and 0.35–0.5 ms for an 8 KiB
+value (`cargo bench -p pattern-guard-waf`), measured at the same time. Measured since: the
+IIS 4/5 reading (2026-12-09), against the code before it in alternated runs, adds at most
+1.3 % in any `inspect_bench` case and 0.9 % to a typical GET; at the 128 KiB body default
+(`inspect_body_bytes`, 2026-12-09) the worst case, random text in one JSON string, costs
+about 62 ms (`body_size_bench`: about 31 ms per 64 KiB).
 The behavioural engine runs behind a single lock today; sharding it is the next
 performance step.
 
