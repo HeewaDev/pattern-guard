@@ -83,7 +83,12 @@ machine.
   ([performance.md](../gateway/performance.md)).
 - 1.2 WAF cost per request (`inspect_bench`) and per body size (`body_size_bench`).
 - 1.3 Memory per client and per route under load.
-- 1.4 A profile of the request path, naming its three largest costs.
+- 1.4 A profile of the request path, naming its three largest costs. **Done 2026-12-10**
+  (macOS `sample` during the load test): of the gateway's work per request, the WAF 38 %
+  (spread: shell 14 %, decoding 11 %, word lists 10 %, then SSRF, regex replacements and
+  SQL), HTTP parsing and socket I/O 21 %, the decision-log line 15 % (mostly masking the
+  URL; the load test's traffic looks like a bot, so every request is logged), forwarding
+  10 %, the behavioural engine about 5 %. Allocation and freeing: about 20 % of all busy time.
 
 ### Phase 2: Design
 
@@ -119,15 +124,35 @@ crate. Done when: every step is merged with its proof, and [layout.md](layout.md
 
 ### Phase 4: Speed
 
-Needs: 1; the fixes after 3. Done when: throughput is re-measured and published, and
-the budgets are checked in CI.
+Needs: 1; the fixes after 3. Done when: **50 000 requests/s on 4 CPUs given to the gateway
+alone** (the 1.0 target, 100 000 per 8), with every evaluation unchanged (the attack hold-out,
+the 35 gates, GoTestWAF, go-ftw), published, and the budgets checked in CI.
+
+Why it is within reach (estimate, 2026-12-10): the gateway costs about 116 µs of CPU per
+request today (28 800 req/s on 4 CPUs shared with a client and upstream that alone cost
+about 23 µs); 50 000 on 4 dedicated CPUs needs 80 µs. Steps 4.3 to 4.5 aim at about 10–17
+(decision log), 20–25 (WAF) and 5–10 µs (allocations). With the client on the same 4 CPUs,
+about 45 000–50 000.
 
 - 4.1 Budgets from the Phase 1 numbers. First a deterministic one, allocations per request
   through the WAF (shared CI machines are too noisy for time); CI fails a change that
   exceeds it.
-- 4.2 IP ranges by prefix lookup instead of one by one ([target.md](target.md) step 12).
-- 4.3 The behavioural engine sharded by actor, with lock-free reputation reads (M3).
-- 4.4 Allocations per request on the hot path removed where the profile shows them.
+- 4.2 A realistic load test: mostly allowed requests, plus a separate run under attack.
+  Today's makes every request a logged "would block" (1.4).
+- 4.3 The decision-log line made cheaper, the masking kept (15 % today).
+- 4.4 Each WAF analyser skipped for a value that holds nothing it could match (a value with
+  no shell punctuation and no command word gets no shell scan). The largest gain, and a
+  bypass risk: designed and reviewed first, proven by identical attack hold-out results.
+- 4.5 Allocations per request: text rewritten only when something changes, locations built
+  only for findings, headers borrowed (structure.md W2, W3); then an allocator built for
+  servers (mimalloc), which adds a dependency (the owner's decision).
+- 4.6 IP ranges by prefix lookup instead of one by one ([target.md](target.md) step 12).
+- 4.7 The behavioural engine sharded by actor, with lock-free reputation reads (M3): about
+  5 % at 4 CPUs today, so after the rest, measured again on more cores.
+
+Measured and not adopted: link-time optimisation with one code unit (`lto = "fat"`,
+`codegen-units = 1`): 30 125 against 30 590 req/s in four alternated pairs (2026-12-10), no
+gain for slower builds.
 
 ### Phase 5: Request-path safety
 

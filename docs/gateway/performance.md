@@ -14,7 +14,10 @@ on 2026-12-10, three runs each:
 
 November 2026, before the 2026-11 fixes, on 4 vCPU of another machine: ~28 000 req/s, p50
 2.2 ms, p99 3.4 ms. The CPUs differ, so read the two as the same order, not as proof that
-nothing changed.
+nothing changed. The load test's traffic looks like a bot to the behavioural engine, so in
+it every request is a logged "would block": closer to a gateway under attack than to a
+normal day. Where the time goes, and what was measured and not adopted:
+[standards.md](../architecture/standards.md) steps 1.4 and Phase 4.
 WAF inspection alone cost ~17 µs for a typical request and 0.35–0.5 ms for an 8 KiB
 value (`cargo bench -p pattern-guard-waf`), measured at the same time. Measured since: the
 IIS 4/5 reading (2026-12-09), against the code before it in alternated runs, adds at most

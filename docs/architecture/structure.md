@@ -329,6 +329,10 @@ open in `crates/waf`. Steps 12 and 5.x are speed work, not structure.
 
 ## 5. Structure items that matter for speed (measure in Phase 1; not benchmarked here)
 
+Measured since, on 2026-12-10 ([standards.md](standards.md) step 1.4): the engine's lock (item 1)
+is about 5 % of the gateway's work per request at 4 CPUs; the WAF (38 %), the decision-log
+line (15 %) and allocations (about 20 % of busy time, items 4) come first.
+
 1. **The engine's single lock.** `Mutex<State>` (`crates/engine/src/guard/mod.rs:43`) is taken in `assess`
    (:183, lock at :196) on every request (`gateway/src/proxy/pipeline/behaviour.rs:58`), and again in
    `observe_response` (:267/:273) from `proxy/settle.rs:189`. That is two acquisitions of one process-wide mutex
