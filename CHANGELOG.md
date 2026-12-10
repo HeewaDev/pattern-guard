@@ -144,6 +144,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **False positives on recorded real traffic down by 28 % on the hold-out half** (WAF):
+  1 468 → 1 055 of 497 064 legitimate requests blocked (0.295 % → 0.212 %); development half
+  1 692 → 991 (0.328 % → 0.192 %), none newly blocked. Attacks blocked unchanged on both
+  halves (hold-out 36 123 of 36 875, 97.96 %), the 35 gates at the same values. Three
+  changes, which share no request, each with attack tests that still block:
+  - **Random text** (`sql/noise.rs`): bot-manager sensor strings, random tokens and
+    compressed bodies sent as text spell SQL punctuation after a quote by chance (`"#`,
+    `'*y[q#`). In a value of 128 bytes or more whose 64-character stretches mostly hold 9 or
+    more different symbols, a quote's breakout counts only if what follows carries SQL (a
+    SQL word, a comparison of literals, `'|col--`) or it closes a plain value (under 256
+    characters, at most 4 kinds of symbol: a login, an email address), and the indicators
+    that read only punctuation count only beside such a breakout. Development half −364.
+  - **Session-id parameters** (`inspect/session.rs`): not counted when the browser marks
+    the request `Sec-Fetch-Site` `same-origin` or `same-site`; a generic name (`sessionid`,
+    `session_id`) in a frame another site embeds (payment, chat and fraud-check widgets)
+    scores 5, logged, unless a cookie of that name comes with it; `;jsessionid=` path
+    parameters are read, with another site's Referer. A Referer whose host only ended like
+    the Host (`othershop.example` for `shop.example`) counted as this site: a bypass, now
+    closed. **CSP violation reports** (`inspect/reports.rs`): in a body that is such a
+    report and nothing else, an internal address counts 4 at paranoia 1. Development half
+    −197.
+  - **`config.json` and `package.json` in a path** (`lexicon.rs`): data files that pages
+    fetch, restricted only at the web root, behind a climb or after a drive letter
+    (`/c:\inetpub\config.json`); every other name of the CRS list counts in any
+    directory. Development half −140.
+
+  The hold-out half fell less than the development half (28 % against 41 %): part of what
+  was fixed is particular to the development half's sites
+  ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#after-the-path-traversal-work-of-2026-12-09)).
 - **JavaScript calls through `.call`, `.apply` and `.bind` count as calls** (WAF). Four XSS
   indicators (`js_string_breakout`, `js_exec_call`, `js_statement_breakout`,
   `js_call_value`) let `alert.call(null, 1)`, `confirm.apply(null, [1])` or
