@@ -81,6 +81,19 @@ Only when detection changes (WAF or behavioural engine): `scripts/fetch_eval_dat
 per machine (large download), then `scripts/eval_gates.sh` (35 gates). For WAF changes also
 `oa_replay --diff` on the development half of the open-appsec set.
 
+## How much proof each change needs
+
+Test what you changed, with the cheapest check that proves it; never report work as done
+without the output that shows it.
+
+| Kind of change | Enough proof |
+| --- | --- |
+| Planning, docs, CHANGELOG | Read the code the text describes; no tests |
+| Config, Docker, Helm, CI files | `--check` on each changed config, or `docker compose up` |
+| Gateway code outside detection | The scoped test for that area, then the full checks once before pushing |
+| Detection (WAF, behavioural engine) | `scripts/eval_gates.sh` and before/after numbers, every time |
+| A security fix | A test that reproduces the problem first, then passes |
+
 ## Rules
 
 - No new feature or layer before 1.0 unless a live finding asks for one.
